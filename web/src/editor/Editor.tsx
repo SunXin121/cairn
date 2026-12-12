@@ -24,6 +24,7 @@ import { previewBlockKeys } from './previewBlocks'
 import { imageRatioRemark } from './imageRatio'
 import { htmlImagesRemark } from './htmlImages'
 import { htmlCompatPlugins } from './htmlCompat'
+import { softBreakPlugins } from './softBreak'
 import { Prec } from '@codemirror/state'
 import { textDiagramView } from './textDiagram'
 import { imageSizeView } from './imageBlockView'
@@ -337,6 +338,7 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
     crepe.editor.use(detailsPlugins)
     crepe.editor.use(htmlImagesRemark)
     crepe.editor.use(htmlCompatPlugins)
+    crepe.editor.use(softBreakPlugins)
     crepe.editor.use(imageRatioRemark)
     crepe.editor.use(calloutPlugin)
     // after Crepe's own code-block view: wraps it to give mermaid / dot blocks their own UI

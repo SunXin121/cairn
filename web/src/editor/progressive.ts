@@ -23,7 +23,7 @@ const HEADING = /^#{1,6}(?:[ \t]|$)/
 const TEXT_START = /^[\p{L}\p{Script=Han}]/u
 const FENCE = /^ *(`{3,}|~{3,})/
 const HTML_RAW_OPEN = /^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)/i
-const HTML_CONTAINER_TAG = /<(\/)?(details|div|center|table|figure|dl)(?:\s[^>]*)?>/gi
+const HTML_CONTAINER_TAG = /<(\/)?(details|div|center|table|figure|dl|section|article|aside|header|footer|nav|main|blockquote|ul|ol)(?:\s[^>]*)?>/gi
 
 /**
  * Split markdown into pieces of roughly `head` and then `chunk` characters, at line starts

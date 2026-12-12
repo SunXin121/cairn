@@ -4,10 +4,12 @@ import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
 import remarkStringify from 'remark-stringify'
 import { Clock, Container, Ctx } from '@milkdown/kit/ctx'
-import { commands, config, editorState, init, keymap, parser, parserCtx, pasteRule, schema, serializer, serializerCtx } from '@milkdown/kit/core'
+import { commands, config, editorState, init, keymap, parser, parserCtx, pasteRule, prosePluginsCtx, schema, serializer, serializerCtx } from '@milkdown/kit/core'
 import { commonmark } from '@milkdown/kit/preset/commonmark'
 import { gfm } from '@milkdown/kit/preset/gfm'
-import { convertDetails, detailsPlugins, remarkDetails } from './details'
+import { EditorState, TextSelection } from '@milkdown/kit/prose/state'
+import { convertDetails, detailsKey, detailsPlugins, remarkDetails } from './details'
+import { htmlCompatPlugins } from './htmlCompat'
 import { convertHtmlImages } from './htmlImages'
 
 function wrapBlockHtmlLikeMilkdown(node: any) {
@@ -257,6 +259,147 @@ describe('details remark plugin', () => {
       const openDoc = parse(openSample)
       expect(openDoc.firstChild!.attrs.open).toBe(true)
       expect(serialize(openDoc)).toBe(openSample)
+    } finally {
+      g.addEventListener = prevAdd
+      g.removeEventListener = prevRem
+      g.dispatchEvent = prevDisp
+    }
+  })
+
+  it('handles details inside aligned div and keeps details inside HTML table blocks intact', async () => {
+    const et = new EventTarget()
+    const g = globalThis as any
+    const prevAdd = g.addEventListener
+    const prevRem = g.removeEventListener
+    const prevDisp = g.dispatchEvent
+    g.addEventListener = et.addEventListener.bind(et)
+    g.removeEventListener = et.removeEventListener.bind(et)
+    g.dispatchEvent = et.dispatchEvent.bind(et)
+    try {
+      const ctx = new Ctx(new Container(), new Clock())
+      const plugins = [
+        init({} as any),
+        config(() => {}),
+        schema,
+        parser,
+        serializer,
+        commands,
+        keymap,
+        pasteRule,
+        editorState,
+        ...commonmark,
+        ...gfm,
+        ...detailsPlugins,
+        ...htmlCompatPlugins,
+      ].flat()
+      const runners = plugins.map((p) => p(ctx))
+      await Promise.all(runners.map((r) => r()))
+
+      const parse = ctx.get(parserCtx)
+
+      const alignedDetails = parse('<div align="center">\n<details>\n<summary>居中</summary>\n内容\n</details>\n</div>\n')
+      expect(alignedDetails.childCount).toBe(1)
+      expect(alignedDetails.child(0).type.name).toBe('html_align')
+      expect(alignedDetails.child(0).childCount).toBe(1)
+      expect(alignedDetails.child(0).child(0).type.name).toBe('details')
+
+      const tableWithDetails = parse('<table>\n<tr><td><details><summary>表内</summary>内容</details></td></tr>\n</table>\n')
+      expect(tableWithDetails.childCount).toBe(1)
+      expect(tableWithDetails.child(0).type.name).toBe('html_block')
+
+      const detailsWithTableNoBlank = parse('<details>\n<summary>含表</summary>\n\n<table>\n<tr><td>1</td></tr>\n</table>\n</details>\n')
+      expect(detailsWithTableNoBlank.childCount).toBe(1)
+      expect(detailsWithTableNoBlank.child(0).type.name).toBe('details')
+      expect(detailsWithTableNoBlank.child(0).child(1).type.name).toBe('html_block')
+    } finally {
+      g.addEventListener = prevAdd
+      g.removeEventListener = prevRem
+      g.dispatchEvent = prevDisp
+    }
+  })
+
+  it('tracks collapse and summary edit state across toggles, edits above details, and body collapse', async () => {
+    const et = new EventTarget()
+    const g = globalThis as any
+    const prevAdd = g.addEventListener
+    const prevRem = g.removeEventListener
+    const prevDisp = g.dispatchEvent
+    g.addEventListener = et.addEventListener.bind(et)
+    g.removeEventListener = et.removeEventListener.bind(et)
+    g.dispatchEvent = et.dispatchEvent.bind(et)
+    try {
+      const ctx = new Ctx(new Container(), new Clock())
+      const plugins = [
+        init({} as any),
+        config(() => {}),
+        schema,
+        parser,
+        serializer,
+        commands,
+        keymap,
+        pasteRule,
+        editorState,
+        ...commonmark,
+        ...gfm,
+        ...detailsPlugins,
+      ].flat()
+      const runners = plugins.map((p) => p(ctx))
+      await Promise.all(runners.map((r) => r()))
+
+      const parse = ctx.get(parserCtx)
+      const pmPlugins = ctx.get(prosePluginsCtx).filter((p) => p.spec.key === detailsKey)
+      expect(pmPlugins).toHaveLength(1)
+
+      const doc = parse('第一段\n\n<details>\n<summary>点击查看答案</summary>\n\n答案内容\n\n</details>\n')
+      let state = EditorState.create({ doc, plugins: pmPlugins })
+
+      const findDetailsPos = (d: typeof state.doc) => {
+        let found = -1
+        d.descendants((node, pos) => {
+          if (found < 0 && node.type.name === 'details') found = pos
+          return found < 0
+        })
+        return found
+      }
+
+      const pos0 = findDetailsPos(state.doc)
+      expect(pos0).toBeGreaterThan(0)
+      expect(detailsKey.getState(state)!.toggled.has(pos0)).toBe(false)
+      expect(detailsKey.getState(state)!.editingSummary).toBeNull()
+
+      // Toggle open
+      state = state.apply(state.tr.setMeta(detailsKey, { toggle: pos0 }))
+      expect(detailsKey.getState(state)!.toggled.has(pos0)).toBe(true)
+
+      // Insert text in paragraph before details: toggled position maps to new details pos
+      state = state.apply(state.tr.insertText('新增前缀', 1))
+      const pos1 = findDetailsPos(state.doc)
+      expect(pos1).toBe(pos0 + 4)
+      expect(detailsKey.getState(state)!.toggled.has(pos1)).toBe(true)
+      expect(detailsKey.getState(state)!.toggled.has(pos0)).toBe(false)
+
+      // Toggle closed at mapped pos while selection moves out of body: does not lock into editingSummary
+      const detailsNode = state.doc.nodeAt(pos1)!
+      const summaryEnd = pos1 + 1 + detailsNode.firstChild!.nodeSize
+      state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, summaryEnd + 2)))
+      state = state.apply(
+        state.tr
+          .setSelection(TextSelection.create(state.doc, summaryEnd - 1))
+          .setMeta(detailsKey, { toggle: pos1 }),
+      )
+      expect(detailsKey.getState(state)!.toggled.has(pos1)).toBe(false)
+      expect(detailsKey.getState(state)!.editingSummary).toBeNull()
+
+      // Explicitly entering summary edit mode sets editingSummary and Escape/blur clears it
+      state = state.apply(
+        state.tr
+          .setSelection(TextSelection.create(state.doc, summaryEnd - 1))
+          .setMeta(detailsKey, { editSummary: pos1 }),
+      )
+      expect(detailsKey.getState(state)!.editingSummary).toBe(pos1)
+
+      state = state.apply(state.tr.setMeta(detailsKey, { editSummary: null }))
+      expect(detailsKey.getState(state)!.editingSummary).toBeNull()
     } finally {
       g.addEventListener = prevAdd
       g.removeEventListener = prevRem

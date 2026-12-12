@@ -1098,6 +1098,10 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
   editBtn.addEventListener('mousedown', (e) => {
     e.preventDefault()
     e.stopPropagation()
+  })
+  editBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
     openEditor()
   })
 
@@ -1110,6 +1114,10 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
   })
 
   doneBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+  })
+  doneBtn.addEventListener('click', (e) => {
     e.preventDefault()
     e.stopPropagation()
     commit()
@@ -1138,7 +1146,12 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
       return true
     },
     stopEvent(event) {
-      return editing || (event.target instanceof Node && (editBtn.contains(event.target) || editorWrap.contains(event.target)))
+      if (editing) return true
+      if (!(event.target instanceof Node)) return false
+      if (editBtn.contains(event.target) || editorWrap.contains(event.target)) return true
+      const el = event.target instanceof Element ? event.target : event.target.parentElement
+      if (el && preview.contains(el) && el.closest('summary, details, video, audio, a[href]')) return true
+      return false
     },
     ignoreMutation: () => true,
   }
