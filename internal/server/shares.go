@@ -1,8 +1,13 @@
 package server
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +30,7 @@ type Share struct {
 	TargetID      string  `json:"target_id"`
 	ViewID        *string `json:"view_id"`
 	HasPassword   bool    `json:"has_password"`
+	Password      string  `json:"password,omitempty"`
 	AllowIndexing bool    `json:"allow_indexing"`
 	ExpiresAt     *int64  `json:"expires_at"`
 	Enabled       bool    `json:"enabled"`
@@ -40,10 +46,60 @@ type Share struct {
 	TargetAlive bool   `json:"target_alive"`
 
 	passwordHash string
+	passwordEnc  string
 }
 
 type shareOptions struct {
-	AllowIndexing bool `json:"allow_indexing,omitempty"`
+	AllowIndexing bool   `json:"allow_indexing,omitempty"`
+	PasswordEnc   string `json:"password_enc,omitempty"`
+}
+
+func (s *Server) sharePasswordKey() []byte {
+	sum := sha256.Sum256(append([]byte("share-password-v1|"), s.secret...))
+	return sum[:]
+}
+
+func (s *Server) encryptSharePassword(pw string) (string, error) {
+	if pw == "" {
+		return "", nil
+	}
+	block, err := aes.NewCipher(s.sharePasswordKey())
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	ct := gcm.Seal(nonce, nonce, []byte(pw), nil)
+	return base64.RawStdEncoding.EncodeToString(ct), nil
+}
+
+func (s *Server) decryptSharePassword(enc string) string {
+	if enc == "" {
+		return ""
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(enc)
+	if err != nil {
+		return ""
+	}
+	block, err := aes.NewCipher(s.sharePasswordKey())
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(raw) < gcm.NonceSize() {
+		return ""
+	}
+	pt, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	if err != nil {
+		return ""
+	}
+	return string(pt)
 }
 
 func (sh *Share) expired() bool {
@@ -66,7 +122,7 @@ LEFT JOIN nodes n ON s.target_type = 'node' AND n.id = s.target_id
 LEFT JOIN repos nr ON nr.id = n.repo_id
 LEFT JOIN repos r ON s.target_type = 'repo' AND r.id = s.target_id`
 
-func scanShare(row rowScanner) (*Share, error) {
+func (s *Server) scanShare(row rowScanner) (*Share, error) {
 	var sh Share
 	var enabled, alive int
 	var rawOpts string
@@ -79,11 +135,15 @@ func scanShare(row rowScanner) (*Share, error) {
 	_ = json.Unmarshal([]byte(rawOpts), &opts)
 	sh.Enabled, sh.TargetAlive, sh.HasPassword = enabled == 1, alive == 1, sh.passwordHash != ""
 	sh.AllowIndexing = opts.AllowIndexing && !sh.HasPassword
+	sh.passwordEnc = opts.PasswordEnc
+	if sh.HasPassword && sh.passwordEnc != "" {
+		sh.Password = s.decryptSharePassword(sh.passwordEnc)
+	}
 	return &sh, nil
 }
 
 func (s *Server) loadShare(token string) (*Share, error) {
-	return scanShare(s.db.QueryRow(shareSelect+` WHERE s.token = ?`, token))
+	return s.scanShare(s.db.QueryRow(shareSelect+` WHERE s.token = ?`, token))
 }
 
 // ---------- admin API ----------
@@ -103,7 +163,7 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []*Share{}
 	for rows.Next() {
-		sh, err := scanShare(rows)
+		sh, err := s.scanShare(rows)
 		if err != nil {
 			serverError(w, r, err)
 			return
@@ -154,15 +214,22 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := ""
+	pwEnc := ""
 	if in.Password != "" {
 		h, err := hashPassword(in.Password)
 		if err != nil {
 			serverError(w, r, err)
 			return
 		}
+		enc, err := s.encryptSharePassword(in.Password)
+		if err != nil {
+			serverError(w, r, err)
+			return
+		}
 		hash = h
+		pwEnc = enc
 	}
-	optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: in.AllowIndexing && hash == ""})
+	optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: in.AllowIndexing && hash == "", PasswordEnc: pwEnc})
 	t := now()
 	token := randString(22)
 	if in.TargetType != "node" {
@@ -198,6 +265,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	sets := []string{}
 	args := []any{}
 	hasPw := cur.HasPassword
+	pwEnc := cur.passwordEnc
 	allowIdx := cur.AllowIndexing
 	optsChanged := false
 	if raw, ok := in["password"]; ok {
@@ -213,14 +281,24 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 				serverError(w, r, err)
 				return
 			}
+			enc, err := s.encryptSharePassword(pw)
+			if err != nil {
+				serverError(w, r, err)
+				return
+			}
 			hash = h
+			pwEnc = enc
 			hasPw = true
+			optsChanged = true
 			if allowIdx {
 				allowIdx = false
-				optsChanged = true
 			}
 		} else {
 			hasPw = false
+			if pwEnc != "" {
+				pwEnc = ""
+				optsChanged = true
+			}
 		}
 		sets, args = append(sets, "password_hash = ?"), append(args, hash)
 	}
@@ -234,7 +312,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 		optsChanged = true
 	}
 	if optsChanged {
-		optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: allowIdx})
+		optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: allowIdx, PasswordEnc: pwEnc})
 		sets, args = append(sets, "options = ?"), append(args, string(optsRaw))
 	}
 	if raw, ok := in["expires_at"]; ok {

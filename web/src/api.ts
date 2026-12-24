@@ -88,6 +88,7 @@ export interface Share {
   view_id: string | null
   node_type: string
   has_password: boolean
+  password?: string
   allow_indexing: boolean
   expires_at: number | null
   enabled: boolean
@@ -386,6 +387,11 @@ export function resetConfig() {
 }
 
 export const shareURL = (token: string) => `${location.origin}/s/${token}`
+
+export function shareCopyText(sh: Pick<Share, 'token' | 'password'>) {
+  const url = shareURL(sh.token)
+  return sh.password ? `${url}\n访问密码：${sh.password}` : url
+}
 
 export function uploadFile(file: Blob, name?: string, onProgress?: (ratio: number) => void): Promise<Attachment> {
   return new Promise((resolve, reject) => {

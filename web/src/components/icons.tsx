@@ -173,22 +173,33 @@ export const IconSlash = wrap(Slash)
 export const IconFullWidth = wrap(UnfoldHorizontal)
 export const IconStandardWidth = wrap(FoldHorizontal)
 
-/** Brand mark: Cairn — three balanced warm stone pebbles on a Notion ivory tile. */
+/** Brand mark: Cairn — isometric stepped stone & page monument crowned with a beacon capstone. */
 export function Logo({ size = 26, className }: { size?: number; className?: string }) {
-  const gradId = useId()
+  const id = useId()
+  const bgId = `${id}-bg`
+  const rimId = `${id}-rim`
   return (
     <svg className={'shrink-0 ' + (className ?? '')} width={size} height={size} viewBox="0 0 64 64" aria-hidden>
       <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#F7F6F3" />
+        <linearGradient id={bgId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#393731" />
+          <stop offset="100%" stopColor="#24221E" />
+        </linearGradient>
+        <linearGradient id={rimId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FAF8F3" stopOpacity="0.26" />
+          <stop offset="100%" stopColor="#FAF8F3" stopOpacity="0.12" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="14" fill={`url(#${gradId})`} />
-      <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#37352F" strokeOpacity="0.16" strokeWidth="1" />
-      <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#9B9A97" />
-      <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#64625D" />
-      <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#37352F" />
+      <rect width="64" height="64" rx="14.5" fill={`url(#${bgId})`} />
+      <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.75" fill="none" stroke={`url(#${rimId})`} strokeWidth="1.5" />
+      <path d="M12.8 41.5L32 49.5V54.3L12.8 46.3Z" fill="#CFC9BC" />
+      <path d="M32 49.5L51.2 41.5V46.3L32 54.3Z" fill="#9E988C" />
+      <path d="M21.1 38.04L32 42.6L42.9 38.04L51.2 41.5L32 49.5L12.8 41.5Z" fill="#EBE6DD" />
+      <path d="M18.2 30.2L32 36V40.6L18.2 34.8Z" fill="#DDD7CA" />
+      <path d="M32 36L45.8 30.2V34.8L32 40.6Z" fill="#ABA598" />
+      <path d="M32 24.4L45.8 30.2L32 36L18.2 30.2Z" fill="#F6F3EC" />
+      <path d="M32 9.7L32 22.8L22.5 18.8Z" fill="#FFFFFF" />
+      <path d="M32 9.7L41.5 18.8L32 22.8Z" fill="#D8D2C5" />
     </svg>
   )
 }

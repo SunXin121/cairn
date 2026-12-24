@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { api, formatTime, nodePath, shareURL, type Share } from '../api'
+import { api, formatTime, nodePath, shareCopyText, type Share } from '../api'
 import { confirmDialog, copyText, openMenu, toast } from '../components/dialog'
 import {
   IconBook,
@@ -32,7 +32,11 @@ export default function Shares() {
 
   const menu = (el: HTMLElement, sh: Share) =>
     openMenu(el, [
-      { label: '复制分享链接', icon: <IconCopy />, onClick: () => copyText(shareURL(sh.token), '链接已复制') },
+      {
+        label: sh.password ? '复制链接和密码' : '复制分享链接',
+        icon: <IconCopy />,
+        onClick: () => copyText(shareCopyText(sh), sh.password ? '已复制链接和密码' : '链接已复制'),
+      },
       {
         label: '分享设置',
         icon: <IconSettings />,
@@ -107,13 +111,26 @@ export default function Shares() {
                       {sh.allow_indexing && <Badge tone="success">SEO</Badge>}
                       <span>{sh.target_type === 'repo' ? '知识库' : sh.repo_name}</span>
                       <span>{formatExpiry(sh)}</span>
+                      {sh.password && (
+                        <button
+                          type="button"
+                          title="点击复制访问密码"
+                          onClick={() => copyText(sh.password!, '密码已复制')}
+                          className="inline-flex items-center gap-1 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                        >
+                          密码：{sh.password}
+                        </button>
+                      )}
                       <span className="tabular inline-flex items-center gap-1">
                         <IconEye width={12} height={12} /> {sh.view_count}
                       </span>
                       <span className="max-sm:hidden">创建于 {formatTime(sh.created_at)}</span>
                     </div>
                   </div>
-                  <IconButton label="复制链接" onClick={() => copyText(shareURL(sh.token), '链接已复制')}>
+                  <IconButton
+                    label={sh.password ? '复制链接和密码' : '复制链接'}
+                    onClick={() => copyText(shareCopyText(sh), sh.password ? '已复制链接和密码' : '链接已复制')}
+                  >
                     <IconCopy width={15} height={15} />
                   </IconButton>
                   <IconButton label="更多操作" onClick={(e) => menu(e.currentTarget, sh)}>

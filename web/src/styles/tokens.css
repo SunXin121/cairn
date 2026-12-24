@@ -2,7 +2,7 @@
    Cairn — Notion-inspired design tokens
    Warm paper & stone-grey surfaces, #37352f warm charcoal ink, subtle translucent
    dividers, Notion Blue (#2383e2) action accent, and Notion's native UI font stack
-   with fixed reading metrics (16px body, 1.5 line-height).
+   with fixed reading metrics (16px body, 2.0 line-height).
    ===================================================================== */
 :root {
   --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', Helvetica,
@@ -34,7 +34,7 @@
   /* Fixed Notion reading & writing metrics; only --prose-width toggles (708px / 100%). */
   --prose-font: var(--font-ui);
   --prose-size: 16px;
-  --prose-line: 1.5;
+  --prose-line: 2;
   --prose-width: 708px;
 
   --safe-b: env(safe-area-inset-bottom, 0px);

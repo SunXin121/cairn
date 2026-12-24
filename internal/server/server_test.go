@@ -112,10 +112,14 @@ func TestShareDocWithPassword(t *testing.T) {
 	_, other := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "type": "doc", "title": "secret"})
 
 	code, sh := e.do(e.admin, "POST", "/api/shares", map[string]any{"target_type": "node", "target_id": docID, "password": "1234"})
-	if code != 201 || sh["has_password"] != true {
+	if code != 201 || sh["has_password"] != true || sh["password"] != "1234" {
 		t.Fatalf("create share: %d %v", code, sh)
 	}
 	token := sh["token"].(string)
+	_, listWithPw := e.raw(e.admin, "GET", "/api/shares?target_type=node&target_id="+docID, nil)
+	if !strings.Contains(string(listWithPw), `"password":"1234"`) {
+		t.Fatalf("list shares should return persisted password: %s", listWithPw)
+	}
 	visitor := newClient()
 
 	if code, m := e.do(visitor, "GET", "/api/s/"+token, nil); code != 401 || m["need_password"] != true {
@@ -130,6 +134,9 @@ func TestShareDocWithPassword(t *testing.T) {
 	code, info := e.do(visitor, "GET", "/api/s/"+token, nil)
 	if code != 200 || info["doc_id"] != docID {
 		t.Fatalf("info: %d %v", code, info)
+	}
+	if _, leaked := info["password"]; leaked {
+		t.Fatalf("visitor info must not expose password: %v", info)
 	}
 	if code, d := e.do(visitor, "GET", "/api/s/"+token+"/docs/"+docID, nil); code != 200 || d["markdown"] != "# hello" {
 		t.Fatalf("doc: %d %v", code, d)
@@ -146,13 +153,25 @@ func TestShareDocWithPassword(t *testing.T) {
 		t.Fatalf("visitor reached admin API: %d", code)
 	}
 
-	// changing the password invalidates the visitor's cookie
-	e.do(e.admin, "PATCH", "/api/shares/"+token, map[string]any{"password": "5678"})
+	// changing the password invalidates the visitor's cookie and updates the persisted password
+	code, upd := e.do(e.admin, "PATCH", "/api/shares/"+token, map[string]any{"password": "5678"})
+	if code != 200 || upd["password"] != "5678" || upd["has_password"] != true {
+		t.Fatalf("update password: %d %v", code, upd)
+	}
 	if code, _ := e.do(visitor, "GET", "/api/s/"+token, nil); code != 401 {
 		t.Fatalf("old cookie still valid after password change: %d", code)
 	}
-	// removing the password opens it up
-	e.do(e.admin, "PATCH", "/api/shares/"+token, map[string]any{"password": ""})
+	// regenerating keeps the password intact
+	code, rePw := e.do(e.admin, "POST", "/api/shares/"+token+"/regenerate", nil)
+	if code != 200 || rePw["password"] != "5678" || rePw["has_password"] != true {
+		t.Fatalf("regenerate share should preserve password: %d %v", code, rePw)
+	}
+	token = rePw["token"].(string)
+	// removing the password opens it up and clears stored password
+	code, clr := e.do(e.admin, "PATCH", "/api/shares/"+token, map[string]any{"password": ""})
+	if code != 200 || clr["has_password"] != false || clr["password"] != nil {
+		t.Fatalf("clear password: %d %v", code, clr)
+	}
 	if code, _ := e.do(newClient(), "GET", "/api/s/"+token, nil); code != 200 {
 		t.Fatalf("passwordless share: %d", code)
 	}

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, formatTime, shareURL, type Share } from '../api'
+import { api, formatTime, shareCopyText, shareURL, type Share } from '../api'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, toast } from './dialog'
 import { IconCopy, IconExternal } from './icons'
 import { Badge, Button, cn, inputClass, Loading, Switch, type Tone } from './ui'
@@ -10,10 +10,13 @@ const selectClass = cn(
 )
 const SHARE_TONE: Record<string, Tone> = { on: 'accent', off: 'neutral', warn: 'warn' }
 
-function SettingRow({ title, children }: { title: ReactNode; children?: ReactNode }) {
+function SettingRow({ title, desc, children }: { title: ReactNode; desc?: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 border-t border-line-subtle py-3">
-      <div className="min-w-0 text-[13px] font-medium text-ink">{title}</div>
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-ink">{title}</div>
+        {desc && <div className="mt-0.5 text-[11.5px] text-ink-4">{desc}</div>}
+      </div>
       {children && <div className="flex shrink-0 items-center gap-1.5">{children}</div>}
     </div>
   )
@@ -109,7 +112,6 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
   const [custom, setCustom] = useState('')
   const [editingPw, setEditingPw] = useState(false)
   const [editPreset, setEditPreset] = useState<Preset>('')
-  const [lastPw, setLastPw] = useState('')
   const [viewId, setViewId] = useState('')
 
   useEffect(() => {
@@ -147,7 +149,6 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
         expires_at: presetExpiry(preset, custom),
         view_id: viewId || null,
       })
-      setLastPw(usePw ? password : '')
       setPassword('')
       return sh
     })
@@ -220,14 +221,19 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
     )
   } else {
     const url = shareURL(share.token)
+    const pw = share.password ?? ''
     const st = shareState(share)
     body = (
       <>
         <ModalBody className="flex flex-col">
           <div className="flex gap-2">
             <input className={cn(inputClass, 'h-10 min-w-0 flex-1 bg-inset font-mono text-[12px] md:h-9')} readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
-            <Button variant="primary" icon={<IconCopy width={14} height={14} />} onClick={() => copyText(lastPw ? `${url}\n访问密码：${lastPw}` : url, lastPw ? '已复制链接和密码' : '链接已复制')}>
-              {lastPw ? '复制链接和密码' : '复制链接'}
+            <Button
+              variant="primary"
+              icon={<IconCopy width={14} height={14} />}
+              onClick={() => copyText(shareCopyText(share), pw ? '已复制链接和密码' : '链接已复制')}
+            >
+              {pw ? '复制链接和密码' : '复制链接'}
             </Button>
           </div>
           <div className="mt-2.5 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-3">
@@ -250,9 +256,20 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
             </SettingRow>
           )}
 
-          <SettingRow title="访问密码">
+          <SettingRow title="访问密码" desc={!editingPw && share.has_password && !pw ? '已设置（旧版未保存，修改后可查看）' : undefined}>
             {!editingPw && (
               <>
+                {share.has_password && pw && (
+                  <button
+                    type="button"
+                    title="点击复制访问密码"
+                    onClick={() => copyText(pw, '密码已复制')}
+                    className="inline-flex h-8 max-w-[140px] items-center gap-1.5 rounded-sm border border-line-subtle bg-inset px-2 font-mono text-[12.5px] tracking-wider text-ink transition-colors hover:border-line-strong hover:bg-hover md:h-7"
+                  >
+                    <span className="truncate select-all">{pw}</span>
+                    <IconCopy width={12} height={12} className="shrink-0 text-ink-3" />
+                  </button>
+                )}
                 <Button
                   size="sm"
                   onClick={() => {
@@ -266,12 +283,7 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        setLastPw('')
-                        return api.updateShare(share.token, { password: '' })
-                      })
-                    }
+                    onClick={() => run(() => api.updateShare(share.token, { password: '' }))}
                   >
                     移除
                   </Button>
@@ -287,7 +299,6 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
                 if (!password) return
                 run(async () => {
                   const sh = await api.updateShare(share.token, { password })
-                  setLastPw(password)
                   setPassword('')
                   setEditingPw(false)
                   toast('密码已更新')
@@ -353,7 +364,6 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
                 if (!(await confirmDialog('删除后链接将永久失效。确定删除这个分享吗？', { danger: true, okText: '删除' }))) return
                 run(async () => {
                   await api.deleteShare(share.token)
-                  setLastPw('')
                   return null
                 })
               }}

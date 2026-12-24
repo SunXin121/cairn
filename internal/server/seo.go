@@ -847,7 +847,7 @@ func (s *Server) indexableShares() ([]*Share, error) {
 	defer rows.Close()
 	var out []*Share
 	for rows.Next() {
-		sh, err := scanShare(rows)
+		sh, err := s.scanShare(rows)
 		if err != nil {
 			return nil, err
 		}

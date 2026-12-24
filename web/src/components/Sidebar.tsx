@@ -126,7 +126,7 @@ export default function Sidebar() {
     >
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
         <Link to="/" className="-ml-1 flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover" title="返回 Cairn 首页">
-          <Logo size={24} className="rounded-[6px] shadow-[0_1px_2px_rgb(15_30_46/0.08)]" />
+          <Logo size={24} className="rounded-[6px] shadow-sm" />
           <span className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink">Cairn</span>
         </Link>
         <div className="flex items-center gap-0.5">

@@ -3,7 +3,7 @@
   --callout: var(--c-info);
   --callout-bg: var(--c-info-bg);
   padding: 12px 16px;
-  margin: 8px 0;
+  margin: 14px 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: var(--callout-bg);
@@ -30,7 +30,7 @@
   border-color: var(--border-subtle);
 }
 .ink-editor .milkdown .ProseMirror blockquote.ink-callout > p {
-  margin: 4px 0;
+  margin: 6px 0;
 }
 .ink-callout-title {
   position: relative;
@@ -145,14 +145,14 @@
 /* ---------- HTML <details> / <summary> blocks ---------- */
 .ink-editor .milkdown .ProseMirror .ink-details {
   padding: 12px 16px;
-  margin: 8px 0;
+  margin: 14px 0;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--c-surface);
   box-sizing: border-box;
 }
 .ink-editor .milkdown .ProseMirror .ink-details > p {
-  margin: 4px 0;
+  margin: 6px 0;
 }
 .ink-editor .milkdown .ProseMirror .ink-details-summary {
   position: relative;
@@ -247,7 +247,7 @@
 }
 .qj-share-md .ProseMirror details {
   padding: 12px 16px;
-  margin: 8px 0;
+  margin: 14px 0;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--c-surface);
