@@ -1,68 +1,132 @@
 package server
 
 import (
-	"bytes"
 	"compress/gzip"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 )
 
-// The embedded frontend is immutable, so each compressible file is gzipped at most once
-// and kept in memory (only files that are actually requested).
-var gzCache sync.Map // path → []byte
+var compressible = map[string]bool{".js": true, ".mjs": true, ".css": true, ".html": true, ".svg": true, ".json": true, ".wasm": true, ".txt": true, ".map": true}
 
-var compressible = map[string]bool{".js": true, ".css": true, ".html": true, ".svg": true, ".json": true, ".wasm": true, ".txt": true, ".map": true}
+// Explicit MIME fallbacks so `FROM scratch` containers without /etc/mime.types always serve exact types.
+var builtinMimeTypes = map[string]string{
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".html":  "text/html; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".json":  "application/json",
+	".map":   "application/json",
+	".wasm":  "application/wasm",
+	".woff2": "font/woff2",
+	".woff":  "font/woff",
+	".png":   "image/png",
+	".ico":   "image/x-icon",
+	".webp":  "image/webp",
+	".txt":   "text/plain; charset=utf-8",
+	".xml":   "application/xml; charset=utf-8",
+}
 
+func staticMimeType(ext string) string {
+	if ct := builtinMimeTypes[strings.ToLower(ext)]; ct != "" {
+		return ct
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+// hasStaticFile reports whether fsys holds name (or its build-time pre-compressed name+".gz").
+func hasStaticFile(fsys fs.FS, name string) bool {
+	for _, candidate := range []string{name + ".gz", name} {
+		if f, err := fsys.Open(candidate); err == nil {
+			st, statErr := f.Stat()
+			f.Close()
+			if statErr == nil && !st.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// serveStaticFile serves pre-compressed `<name>.gz` assets directly from embed.FS `.rodata`
+// with zero Go heap caching (and streams on-the-fly gunzip for clients not accepting gzip).
+// Uncompressed assets (such as index.html, binaries, or unit-test MapFS files) stream without
+// retaining an unbounded in-memory cache.
 func serveStaticFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) {
 	ext := path.Ext(name)
-	if !compressible[ext] || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	acceptsGzip := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+
+	if gzFile, err := fsys.Open(name + ".gz"); err == nil {
+		defer gzFile.Close()
+		if st, err := gzFile.Stat(); err == nil && !st.IsDir() {
+			h := w.Header()
+			h.Set("Content-Type", staticMimeType(ext))
+			h.Add("Vary", "Accept-Encoding")
+			if acceptsGzip {
+				h.Set("Content-Encoding", "gzip")
+				h.Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+				if r.Method == http.MethodHead {
+					return
+				}
+				_, _ = io.Copy(w, gzFile)
+				return
+			}
+			zr, err := gzip.NewReader(gzFile)
+			if err != nil {
+				serverError(w, r, err)
+				return
+			}
+			defer zr.Close()
+			if r.Method == http.MethodHead {
+				return
+			}
+			_, _ = io.Copy(w, zr)
+			return
+		}
+	}
+
+	if !compressible[ext] || !acceptsGzip {
 		http.ServeFileFS(w, r, fsys, name)
 		return
 	}
-	var data []byte
-	if v, ok := gzCache.Load(name); ok {
-		data = v.([]byte)
-	} else {
-		f, err := fsys.Open(name)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		raw, err := io.ReadAll(f)
-		f.Close()
-		if err != nil {
-			serverError(w, r, err)
-			return
-		}
-		var buf bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		zw.Write(raw)
-		zw.Close()
-		data = buf.Bytes()
-		gzCache.Store(name, data)
+
+	f, err := fsys.Open(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
 	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+
 	h := w.Header()
-	ct := mime.TypeByExtension(ext)
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	h.Set("Content-Type", ct)
+	h.Set("Content-Type", staticMimeType(ext))
 	h.Set("Content-Encoding", "gzip")
 	h.Add("Vary", "Accept-Encoding")
 	if r.Method == http.MethodHead {
 		return
 	}
-	w.Write(data)
+	zw := gzipPool.Get().(*gzip.Writer)
+	zw.Reset(w)
+	_, _ = io.Copy(zw, f)
+	_ = zw.Close()
+	gzipPool.Put(zw)
 }
 
 // gzipJSON compresses JSON API responses for clients that accept gzip. Tables and
 // directory trees are sent whole, and JSON of a big table shrinks to about a tenth.
-// Other responses (files, exports, the frontend, which has its own cache) pass through.
+// Other responses (files, exports, the frontend) pass through.
 func gzipJSON(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

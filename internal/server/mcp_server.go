@@ -181,7 +181,7 @@ func (s *Server) dispatchMCPRequest(r *http.Request, grant *MCPGrant, req rpcReq
 				"name":    "qingjian",
 				"version": nonEmpty(s.cfg.Version, "dev"),
 			},
-			"instructions": "青简（Qingjian）私有知识库 MCP 服务。使用 search 与 fetch/read_doc 检索和分段读取文档；更新文档时请传入 read_doc 返回的 base_updated_at 以启用乐观并发保护。",
+			"instructions": "Cairn 私有知识库 MCP 服务。使用 search 与 fetch/read_doc 检索和分段读取文档；更新文档时请传入 read_doc 返回的 base_updated_at 以启用乐观并发保护。",
 		})
 
 	case "ping":
@@ -270,7 +270,7 @@ func mcpToolCatalog() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "search",
-			Description: "全文搜索青简中的文档与多维表格，返回匹配的 ID、标题、所属知识库、摘要片段与链接。",
+			Description: "全文搜索 Cairn 中的文档与多维表格，返回匹配的 ID、标题、所属知识库、摘要片段与链接。",
 			Scope:       ScopeMCPRead,
 			Annotations: ro,
 			InputSchema: map[string]any{
@@ -555,13 +555,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		if limit <= 0 || limit > 50 {
 			limit = 20
 		}
-		var hits []SearchHit
-		var err error
-		if minTermLen(q) >= 3 {
-			hits, err = s.searchFTS(q)
-		} else {
-			hits, err = s.searchLike(q)
-		}
+		hits, err := s.searchDocs(q)
 		if err != nil {
 			return mcpToolError("搜索失败"), 0, ""
 		}
@@ -717,13 +711,16 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		err := scanRows(s.db, func(rows *sql.Rows) error {
 			var b Backlink
 			var md string
-			if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &md); err != nil {
+			if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
 				return err
 			}
-			b.Snippet = linkSnippet(md, in.NodeID)
+			if b.Snippet == "" && md != "" {
+				b.Snippet = linkSnippet(md, in.NodeID)
+			}
 			backlinks = append(backlinks, b)
 			return nil
-		}, `SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, c.markdown
+		}, `SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
+  CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l JOIN nodes n ON n.id = l.src JOIN repos rp ON rp.id = n.repo_id JOIN doc_contents c ON c.node_id = n.id
 WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 100`, in.NodeID)
 		if err != nil {
@@ -777,20 +774,17 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.TableID) == "" {
 			return mcpToolError("请提供 table_id"), 0, ""
 		}
-		t, err := s.loadTableData(s.db, in.TableID)
-		if err != nil {
-			return mcpToolError("多维表格不存在"), 0, ""
-		}
 		limit := in.Limit
 		if limit <= 0 || limit > 200 {
 			limit = 50
 		}
 		offset := max(0, in.Offset)
-		total := len(t.Records)
-		var page []Record
-		if offset < total {
-			page = t.Records[offset:min(total, offset+limit)]
-		} else {
+		t, total, err := s.loadTableDataPage(s.db, in.TableID, offset, limit)
+		if err != nil {
+			return mcpToolError("多维表格不存在"), 0, ""
+		}
+		page := t.Records
+		if page == nil {
 			page = []Record{}
 		}
 		return mcpToolResult(map[string]any{

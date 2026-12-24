@@ -1,55 +1,173 @@
-# 青简 Qingjian
+<div align="center">
 
-个人自托管的在线知识库：打开网页就能记笔记，原生 Markdown + 所见即所得，桌面和手机都能看、能写。
+<img src="web/public/favicon.svg" width="76" height="76" alt="Cairn Logo" />
 
-- **编辑器**：Markdown 快捷语法、`/` 斜杠菜单、块拖拽、表格、任务列表、代码高亮、LaTeX 公式
-- **绘图**：Mermaid、Graphviz、PlantUML 文本绘图（实时预览，PlantUML 需另外运行渲染服务），Excalidraw 手绘画板（支持中文手写字体），draw.io 流程图，思维导图
-- **提示块 / 折叠块**：信息、警告、成功、错误四种提示块和可折叠块，存储为 Obsidian / GitHub 兼容的 `> [!INFO]` 语法
-- **附件**：粘贴 / 拖拽 / 菜单上传图片和任意文件，按内容去重
-- **组织**：多知识库（图标可选全部 Unicode 表情、Lucide / Tabler / Remix Icon 图标库或上传图片，表情支持中文搜索）、多级目录树（桌面拖拽，手机菜单移动）、分组
-- **双链**：输入 `[[`（或 `【【`）搜索并链接到其他文档 / 多维表格，没有就直接新建文档；点击链接直接跳转；文档底部（多维表格在页头）列出所有链接到它的文档（反向链接）。链接按 ID 指向目标，移动不会失效，改名后链接文字自动跟着更新（自己改过文字的链接保持不变）
-- **多维表格**：目录中新建「多维表格」，20 种字段（文本、数字、单选 / 多选、日期、复选框、链接、附件、自动编号、创建 / 修改时间、评分、进度、电话、邮箱，以及关联（单向 / 双向）、查找引用、汇总、公式），表格视图（冻结列、列宽、隐藏字段、统计栏、分组）、看板视图（拖拽卡片）、画册视图（附件图片作封面）、日历视图（按日期排布，可拖动改期）和甘特视图（日 / 周 / 月刻度，拖动条形改期、拖动两端调整起止，按单选着色、显示进度，用关联本表的字段表示前置任务并画出依赖箭头），每个视图独立的筛选 / 排序 / 分组；记录详情卡片（含修改记录）、键盘导航、拖拽整行调整顺序、表内搜索（Ctrl+F）、与 Excel 互相复制粘贴、填充柄、撤销 / 重做、CSV / Excel 导入导出；可用 `/` 菜单把某个视图嵌入文档
-- **文档站级分享与 SEO**：单篇文档、多维表格（可限定只看某个视图）、单个分组（文件夹）或整个知识库生成只读链接（带可折叠目录、目录检索、上下篇导航与深浅色切换），可设访问密码、有效期，随时关闭或重新生成；无密码分享自动注入 Open Graph / Twitter Card / JSON-LD 社交摘要卡片，默认 `noindex` 保护隐私，也可按需开启搜索引擎收录并自动生成 `sitemap.xml`
-- **私有远程 MCP**：内置 `/mcp` Streamable HTTP 服务端，支持带 PKCE 的 OAuth 2.1 动态客户端授权、可撤销的 `qj_...` API Key、标准的 `search` / `fetch`、分段有界读取、基于 `base_updated_at` 的版本安全写入，以及独立的回收站权限（`mcp:read` / `mcp:write` / `mcp:trash`）与授权管理（「设置 → MCP」）
-- **安全网**：自动保存、多标签页冲突检测、历史版本（预览 / 差异对比 / 恢复）、回收站（30 天）
-- **搜索**：文档标题 + 正文、多维表格标题 + 记录内容全文搜索，支持中文，`Ctrl/⌘ + K`
-- **导入**：在目录的「+」菜单、节点菜单或知识库首页导入 Markdown 文件（可多选）、整个文件夹或 zip 包，也可以把文件 / 文件夹直接拖到侧边栏目录上。文件夹变成分组（`a.md` 旁边的 `a/` 文件夹会成为它的子文档，与导出格式一致，导出的 zip 可原样导回），文档之间的相对链接变成双链，引用的图片和附件自动上传，支持 Obsidian 的 `[[双链]]` / `![[嵌入]]`、YAML front matter 中的标题以及 GBK 编码的文件
-- **网页剪藏**：基于 EdgeEver 剪藏插件，支持 Chrome / Edge / Firefox、正文与区域选择、右键选区 / 图片、25 类站点适配、图片转附件和视频字幕；内容直接保存到扩展中指定的知识库或分组目录（[安装与功能说明](extension/README.md)）
-- **导出**：单篇 Markdown，或整个知识库导出为 zip（Markdown + 附件，画板 / 流程图 / 思维导图转为 SVG 图片，多维表格导出为 CSV，文档中嵌入的表格转为 Markdown 表格，文档之间的链接转为相对路径）；配置图床后可选择把图片上传到图床，直接导出引用图床链接的 Markdown
-- **外观**：深色模式默认跟随系统，也可以固定为浅色或深色；7 种主题色或自定义颜色、暖纸 / 纯白两种背景，正文字体（无衬线 / 衬线）、字号、行高和内容宽度可调（「设置 → 外观」）
-- **添加到主屏幕**：带 Web App Manifest，手机浏览器里可以「添加到主屏幕」当作应用打开
-- **轻量**：Go 单二进制 + SQLite，运行时内存约 20MB
+# Cairn
 
-需求与路线图见 [docs/PRD.md](docs/PRD.md)。
+**轻量、自托管的在线知识库**  
+原生 Markdown 所见即所得 · 飞书风格多维表格 · 25+ 平台网页剪藏 · 私有远程 MCP
 
-## 部署
+[![CI](https://github.com/SunXin121/qingjian/actions/workflows/ci.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/ci.yml)
+[![Docker Image](https://github.com/SunXin121/qingjian/actions/workflows/docker.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/docker.yml)
+[![Web Clipper](https://github.com/SunXin121/qingjian/actions/workflows/extension.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/extension.yml)
+[![Latest Release](https://img.shields.io/github/v/release/SunXin121/qingjian?label=Release&color=0ea5e9)](https://github.com/SunXin121/qingjian/releases)
+[![Docker Pulls](https://img.shields.io/badge/GHCR-ghcr.io%2Fsunxin121%2Fqingjian-0369a1?logo=docker&logoColor=white)](https://github.com/SunXin121/qingjian/pkgs/container/qingjian)
+[![Footprint](https://img.shields.io/badge/Scratch_Image-~19.3_MB-0f766e)](Dockerfile)
 
-推送 `v*` 标签时（例如 `git tag v1.2.3 && git push origin v1.2.3`），GitHub Actions 会自动构建 `linux/amd64` 和 `linux/arm64` 两种架构的镜像：
+[界面预览](#-界面预览) · [核心特性](#-核心特性) · [快速部署](#-快速部署) · [网页剪藏](#-网页剪藏扩展) · [远程 MCP](#-私有远程-mcp-与-ai-接入) · [配置参考](#️-环境变量配置) · [备份与离线](#-备份图床与离线扩展) · [本地开发](#️-本地开发)
 
-| 仓库 | 镜像 | 说明 |
-|---|---|---|
-| GitHub Container Registry | `ghcr.io/sunxin121/qingjian` | 默认推送，不需要额外配置 |
-| Docker Hub | `<用户名>/qingjian` | 在仓库 Secrets 中配置 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN` 后自动推送 |
+</div>
 
-普通推送不会触发构建，也可以在 Actions 页面手动运行。标签规则：`v1.2.3` 标签会生成 `1.2.3`、`1.2` 和 `latest`，另外附带一个 `sha-xxxxxxx` 标签。
+<br />
 
-### Docker Compose
+![Cairn 所见即所得 Markdown 编辑器与实时绘图预览](docs/images/editor.webp)
+
+---
+
+## ✨ 为什么选择 Cairn？
+
+| 设计目标 | Cairn 的实现方式 |
+| :--- | :--- |
+| **极致轻量，单文件交付** | Go 单二进制 + 纯 Go SQLite（WAL 模式）+ 构建期 `gzip -9` 静态预压缩；`FROM scratch` 生产容器镜像仅 **~19.3 MB**，空闲常驻内存约 **20 MB**，低配 VPS 与家庭 NAS 均可轻松常驻。 |
+| **原生 Markdown + 多维表格** | 兼顾沉浸式长文写作（Milkdown 所见即所得、双链、LaTeX、六类画板/图表）与结构化数据管理（20 种字段、5 类视图、DAG 脏行增量计算引擎）。 |
+| **AI 原生与私有远程 MCP** | 内置标准 `/mcp` Streamable HTTP 服务端，支持带 PKCE 的 OAuth 2.1 动态授权、可撤销 `qj_...` 密钥与乐观锁防覆盖；公开分享原生支持 `.md` 与 `/llms.txt`。 |
+| **100% 数据主权，来去自由** | 全部数据仅存于单个 `data/` 目录（`qingjian.db` + SHA-256 去重附件库）；支持 Obsidian 目录/双链导入，以及标准 Markdown + SVG + CSV + 图床外链无损导出。 |
+
+---
+
+## 📸 界面预览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/bitable-grid.webp" alt="飞书风格多维表格网格视图" />
+      <p align="center"><sub><b>多维表格 · 分组网格视图</b>：20 种字段、冻结列、公式推导与底部汇总统计</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/bitable-gantt.webp" alt="多维表格排期甘特图" />
+      <p align="center"><sub><b>多维表格 · 甘特排期视图</b>：拖拽改期、状态着色、进度填充与前置任务依赖箭头</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/share-dark.webp" alt="零编辑器极速公开文档站深色模式" />
+      <p align="center"><sub><b>文档站级公开分享（深色模式）</b>：零编辑器轻量渲染核、目录检索、大纲与 SEO 支持</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/mcp-settings.webp" alt="私有远程 MCP 授权与密钥管理" />
+      <p align="center"><sub><b>私有远程 MCP 中心</b>：一键复制客户端配置、OAuth 2.1 授权与细粒度 API Key 撤销</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🧩 系统架构
+
+```mermaid
+flowchart TB
+  subgraph Clients["多端入口与生态接入"]
+    Web["桌面 / 移动浏览器 & PWA<br/>(Milkdown 编辑器 · Glide 多维表格)"]
+    Clip["浏览器网页剪藏扩展<br/>(Chrome · Edge · Firefox · 25+ 站点适配)"]
+    AI["AI Agents (Claude · Cursor)<br/>(/mcp Streamable HTTP · /llms.txt)"]
+  end
+
+  subgraph Core["Cairn 单二进制服务 (~19 MB Scratch Image)"]
+    Router["鉴权网关 · Origin 校验 · 限流 · 零拷贝 Gzip 静态服务"]
+    DocEng["文档引擎<br/>行级 Delta 自动保存 · 历史版本压缩 · 双链与反链摘要"]
+    TabEng["多维表格引擎<br/>事务化 Ops · 双向关联同步 · 行级变更历史"]
+    ShareEng["公开分享与 SEO 引擎<br/>视图边界裁剪 · OG/JSON-LD · Markdown 内容协商"]
+    SearchEng["全文检索与引用追踪<br/>FTS5 混合检索 · 增量脏行索引 · 附件触发器统计"]
+  end
+
+  subgraph Storage["单目录持久化 (data/)"]
+    DB[("qingjian.db<br/>SQLite WAL")]
+    Files[("files/<br/>SHA-256 去重附件库")]
+  end
+
+  subgraph Optional["可选外部 / 离线组件"]
+    Draw["离线 draw.io / Excalidraw 资源"]
+    PUML["PlantUML 渲染容器"]
+    Bed["CloudFlare ImgBed 图床导出"]
+  end
+
+  Web & Clip & AI --> Router
+  Router --> DocEng & TabEng & ShareEng & SearchEng
+  DocEng & TabEng & ShareEng & SearchEng --> DB & Files
+  Core -.-> Optional
+```
+
+---
+
+## 🌟 核心特性
+
+### 1. 所见即所得写作与全能绘图
+- **沉浸式编辑器**：原生 Markdown 快捷语法、`/` 斜杠命令菜单、块级拖拽、GFM 表格、任务列表、多语言代码高亮、LaTeX 数学公式，以及长文档行级增量（Line-Delta）自动保存。
+- **六位一体图形能力**：内置 **Mermaid**、**Graphviz (DOT)**、**PlantUML** 文本实时绘图，以及 **Excalidraw** 手绘画板（支持中文手写字体）、**draw.io** 专业流程图与**思维导图**。
+- **提示块与折叠块**：支持信息、提示、警告、成功、危险及可折叠语法块，底层存储为兼容 GitHub / Obsidian 的 `> [!INFO]` / `> [!FOLD]-` 与原生 `<details>` 标准语法。
+- **内容哈希去重附件**：支持剪贴板粘贴、拖拽或菜单上传图片与任意文件，按 SHA-256 自动去重存储。
+
+### 2. 多知识库组织与双向链接
+- **多层级目录树**：支持多知识库隔离管理（图标可选全量 Unicode 表情并支持中文检索、Lucide / Tabler / Remix Icon 矢量图标库或自定义上传图片），桌面端拖拽排序、移动端菜单归档。
+- **永不失效的双链系统**：输入 `[[`（或中文 `【【`）即时检索并关联任意文档或多维表格，也可直接回车新建目标；按节点唯一 ID 绑定，移动目录不失效，目标改名后引用文本自动同步更新；文末（表格在页头）实时展示带上下文摘要的**反向链接**。
+
+### 3. 飞书风格多维表格（Bitable）
+- **20 种字段类型**：文本、多行文本、数字、单选、多选、日期时间、复选框、超链接、附件、评分、进度条、电话、邮箱、自动编号、创建/修改时间，以及**单/双向关联**、**查找引用（Lookup）**、**汇总（Rollup）**与**公式（Formula）**。
+- **5 类交互视图**：
+  - **表格视图**：列冻结、自由列宽、字段显隐、多级分组、底部统计汇总栏、填充柄、与 Excel 双向复制粘贴。
+  - **看板视图**：按单选或公式字段分组卡片，拖拽流转状态。
+  - **画册视图**：以附件图片作为卡片封面网格展示。
+  - **日历视图**：按起止日期排布日程，支持拖拽改期。
+  - **甘特视图**：日 / 周 / 月时间刻度，拖拽条形改期或拉动两端调整工期，支持状态着色、条内进度条与本表关联前置任务的**依赖箭头绘制**。
+- **高性能与完备交互**：基于字段依赖 DAG 的脏行增量派生计算，万行级连续单格编辑响应在毫秒级；配备记录详情抽屉（含字段级变更审计历史）、表内搜索（`Ctrl/⌘ + F`）、撤销/重做、CSV / XLSX 导入导出，并可通过 `/` 菜单将指定视图直接嵌入文档正文。
+
+### 4. 文档站级公开分享、SEO 与 AI 读取
+- **灵活粒度与权限**：支持将单篇文档、多维表格（可锁定仅公开单一视图并在服务端严格裁剪隐藏字段与过滤条件）、单个分组文件夹或整个知识库生成只读分享链接；支持访问密码（PBKDF2 + 限流保护）、自定义有效期、随时启停或重置令牌。
+- **极速零编辑器渲染**：访客端采用轻量只读渲染管线（无需下载重型富文本编辑器核），自带可折叠目录树、目录过滤、章节大纲、上下篇导航与深浅色主题切换。
+- **隐私优先的按需 SEO 与 Agent 协议**：默认注入 `noindex, nofollow` 保护私有内容；无密码分享可按需开启搜索引擎收录（自动注入 Open Graph / Twitter Card / JSON-LD 结构化摘要并写入 `/sitemap.xml`），同时支持 URL 追加 `.md`、`Accept: text/markdown` 请求头，以及 `/s/{token}/llms.txt` 与 `/s/{token}/llms-full.txt` 供大模型直接抓取纯净原文。
+
+### 5. 全文搜索、安全网与开放迁移
+- **全局秒级检索**：`Ctrl/⌘ + K` 呼出命令与搜索面板，基于 SQLite FTS5 + 增量缓存索引同时检索文档标题、正文及多维表格记录内容，原生优化中文长短词混合匹配。
+- **多重数据安全网**：多标签页编辑冲突检测、历史版本快照（支持只读预览、渐进式行/字符级差异对比与一键回滚）、30 天回收站保护。
+- **无损导入与导出**：支持批量导入 Markdown、文件夹或 ZIP 包（自动识别 Obsidian `[[双链]]` / `![[嵌入]]`、YAML Front Matter 标题、相对路径图片附件及 GBK 编码）；支持导出单篇 Markdown 或整库 ZIP（画板/流程图/思维导图自动转为矢量 SVG，多维表格导出为 CSV，内部双链转为相对路径），亦可联动图床直接导出外链 Markdown。
+- **精致个性化外观**：7 款清爽主题色（默认冰瓷晴蓝）+ 自定义取色、冰瓷 / 纯白双背景质感，深浅色可跟随系统或手动锁定，正文字体（无衬线 / 衬线 / 在线字体）、字号、行高与版心宽度均可微调，并内置 PWA Manifest 支持添加到手机/桌面主屏幕。
+
+需求背景与演进规划详见 [docs/PRD.md](docs/PRD.md)。
+
+---
+
+## 🚀 快速部署
+
+每当推送 `v*` 版本标签时，GitHub Actions（[`.github/workflows/docker.yml`](.github/workflows/docker.yml)）会自动交叉构建 `linux/amd64` 与 `linux/arm64` 多架构极简镜像：
+
+| 镜像仓库 | 镜像地址 | 说明 |
+| :--- | :--- | :--- |
+| **GitHub Container Registry** | `ghcr.io/sunxin121/qingjian` | 默认自动发布，支持 `latest`、`x.y.z`、`x.y`、`sha-*` 标签 |
+| **Docker Hub** | `<用户名>/qingjian` | 仓库配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后自动同步推送 |
+
+### 方式一：Docker Compose（推荐生产环境）
 
 ```bash
-mkdir qingjian && cd qingjian
-# 下载 docker-compose.yml 和 .env.example，然后：
-cp .env.example .env      # 至少修改 QINGJIAN_ADMIN_PASSWORD
+mkdir cairn && cd cairn
+curl -fsSLO https://raw.githubusercontent.com/SunXin121/qingjian/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/SunXin121/qingjian/main/.env.example -o .env
+
+# 编辑 .env，至少将 QINGJIAN_ADMIN_PASSWORD 修改为高强度密码
+vim .env
+
 docker compose pull
 docker compose up -d
 ```
 
-默认只监听 `127.0.0.1:8080`，需要你在前面配一个反向代理来提供 HTTPS。管理密码会通过网络传输，所以**不要在公网上用明文 HTTP 访问**。如果镜像是私有的，先执行 `docker login ghcr.io`。
+> [!IMPORTANT]
+> 默认仅绑定本机回环地址 `127.0.0.1:8080`。由于管理密码通过 HTTP 请求传输，**请勿在公网使用明文 HTTP 直接暴露服务**，务必在前端配置支持 HTTPS 的反向代理，并在 `.env` 中保持 `QINGJIAN_TRUST_PROXY=1`。
 
-### 反向代理示例
+<details>
+<summary><b>展开查看 Caddy / Nginx HTTPS 反向代理配置示例</b></summary>
 
-Caddy：
+**Caddy（自动签发 HTTPS 证书）：**
 
-```
+```caddyfile
 note.example.com {
 	encode zstd gzip
 	request_body {
@@ -59,7 +177,7 @@ note.example.com {
 }
 ```
 
-Nginx：
+**Nginx：**
 
 ```nginx
 server {
@@ -67,6 +185,7 @@ server {
     server_name note.example.com;
     # ssl_certificate / ssl_certificate_key ...
     client_max_body_size 120m;
+
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
@@ -76,126 +195,170 @@ server {
 }
 ```
 
-使用反向代理时，在 `.env` 里设置 `QINGJIAN_TRUST_PROXY=1`。
+</details>
 
-## 配置
-
-| 环境变量 | 默认值 | 说明 |
-|---|---|---|
-| `QINGJIAN_ADMIN_PASSWORD` | （空） | 管理密码。未设置时首次启动会随机生成一个并打印在日志中 |
-| `QINGJIAN_ADDR` | `:8080` | 监听地址 |
-| `QINGJIAN_DATA` | `./data` | 数据目录 |
-| `QINGJIAN_MAX_UPLOAD_MB` | `100` | 单个附件大小上限 |
-| `QINGJIAN_TRUST_PROXY` | （空） | 在反向代理后面运行时设为 `1`，用于识别真实 IP 和 HTTPS |
-| `QINGJIAN_TRASH_DAYS` | `30` | 回收站保留天数 |
-| `QINGJIAN_DRAWIO_URL` | `https://embed.diagrams.net/` | draw.io 编辑器地址，可换成自建的 draw.io |
-| `QINGJIAN_DRAWIO_DIR` | （空） | 本地 draw.io 静态文件目录，设置后由青简在 `/drawio/` 下提供，完全离线可用（见下文） |
-| `QINGJIAN_PLANTUML_URL` | （空） | PlantUML 渲染服务地址，如 `http://plantuml:8080`；为空时不提供 PlantUML（见下文） |
-
-修改管理密码后，所有已登录的会话都会失效。
-
-## 备份
-
-全部数据都在 `data/` 目录下：
-
-```
-data/
-├── qingjian.db       # SQLite（文档、多维表格、目录、版本、分享、索引）
-└── files/            # 附件，按 sha256 分目录存放
-```
-
-备份时停止服务后整体复制 `data/` 即可；也可以在线备份：用 `sqlite3 data/qingjian.db ".backup backup.db"` 备份数据库，再把 `files/` 一起打包。
-
-恢复：停止服务，把备份的数据库放回 `data/qingjian.db`，把 `files/` 整个目录复制到 `data/files/`，再启动即可。
-
-> 数据库包含管理密码哈希和会话密钥，请妥善保管备份。
-
-### 附件清理
-
-删除文档里的图片后，附件文件不会立刻删除（历史版本可能还在引用）。在「设置 → 存储空间」可以看到未被任何文档、回收站和历史版本引用的附件，并一键清理。
-
-## 图床
-
-在「设置 → 图床」中填写 [CloudFlare ImgBed](https://cfbed.sanyue.de/) 的站点地址，以及上传认证码或带 `upload` 权限的 API Token（未开启上传认证时都可留空），还可以指定上传渠道、渠道名称、上传目录和文件命名方式。
-
-配置后，导出文档或知识库时可以选择「上传图片到图床」：文档里的图片、画板 / 流程图 / 思维导图的预览图和附件会上传到图床，导出的 Markdown 直接引用图床链接——导出单篇文档得到一个 `.md` 文件，导出知识库得到只含 Markdown / CSV 的压缩包。已上传的文件会被记住，重复导出不会重复上传；如果图床上的文件被删了，在设置里「清除上传记录」后重新导出即可。
-
-## 分享
-
-在文档页右上角的分享按钮、目录中分组的「⋯」菜单，或知识库的「⋯」菜单中创建分享链接。访客只能只读浏览：
-
-- 分享知识库时，访客看到带目录的文档站，文档之间的内部链接会自动跳转到分享页内。
-- 分享分组时同样是文档站，目录只包含这个分组下的文档、表格和子分组；之后放进分组的内容自动可见，移出分组的不再可见。
-- 分享多维表格时可以限定只公开某一个视图；访客可以在页面上临时筛选、排序，但不会保存，也不能修改数据。分享的文档里嵌入的表格对访客同样可见。
-- 可设置访问密码（修改密码后已登录的访客需要重新输入）和有效期（永久 / 1 天 / 7 天 / 30 天 / 自定义）。
-- 可以随时关闭、重新开启或重新生成链接（旧链接立即失效）；「分享管理」页列出所有分享和访问次数。
-- 文档被删除后，分享自动失效；彻底删除时分享记录一并清除。
-- 默认带 `noindex, nofollow` 防止被搜索引擎收录；无密码公开分享可在分享设置中按需开启「搜索引擎收录 (SEO)」，开启后将加入 `/sitemap.xml` 并允许索引。
-- 无密码公开分享支持附加 `.md` 后缀、携带 `Accept: text/markdown` 请求头，或访问 `/s/{token}/llms.txt` 与 `/s/{token}/llms-full.txt` 直接供 AI Agent 读取干净的 Markdown 原文。
-
-## draw.io 离线部署
-
-默认使用官方的 `embed.diagrams.net` 嵌入式编辑器，图表数据只在你的浏览器和青简之间传递，不会上传到 draw.io。如果需要完全离线：
-
-1. 从 [jgraph/drawio releases](https://github.com/jgraph/drawio/releases) 下载 `draw.war`，用 unzip 解压到某个目录（例如 `./drawio`）。
-2. 挂载到容器并设置 `QINGJIAN_DRAWIO_DIR=/drawio`，青简会在 `/drawio/` 下提供这些静态文件。
-
-或者运行官方的 `jgraph/drawio` 镜像，把 `QINGJIAN_DRAWIO_URL` 指向它。
-
-## PlantUML
-
-PlantUML 依赖 Java，体积较大，所以默认不启用。需要时在 `docker-compose.yml` 里取消 `plantuml` 服务的注释，并在 `.env` 中设置 `QINGJIAN_PLANTUML_URL=http://plantuml:8080`，然后 `docker compose up -d`。
-
-- 浏览器只和青简通信，由青简转发给 PlantUML 服务渲染成 SVG，所以 PlantUML 服务不需要对外暴露端口。
-- 渲染结果在内存中缓存；分享页的访客只能渲染分享文档里出现过的图表，不能把服务当作公共渲染接口使用。
-- 在文本绘图块的语言切换中选择 PlantUML，或直接写 ```` ```plantuml ```` 代码块（`puml` 也可以）。
-- 如果图中的中文显示为方框，说明 PlantUML 镜像里缺少中文字体，可以基于官方镜像安装 `fonts-noto-cjk` 后使用。
-
-## 开发
-
-需要 Go 1.26+ 和 Node.js 22.18+（CI 使用 Node 22）。Web 使用 npm 和 `web/package-lock.json`；剪藏扩展使用 Bun 1.4.4 和 `extension/bun.lock`，以应用上游补丁，不能用 npm 替换扩展的安装步骤。
+### 方式二：Docker 单命令本机快速体验
 
 ```bash
+docker run -d \
+  --name cairn \
+  -p 127.0.0.1:8080:8080 \
+  -e QINGJIAN_ADMIN_PASSWORD="change-me-please" \
+  -v "$(pwd)/data:/data" \
+  --restart unless-stopped \
+  ghcr.io/sunxin121/qingjian:latest
+```
+
+启动后浏览器访问 `http://127.0.0.1:8080` 即可登录使用。
+
+### 方式三：源码编译单二进制运行
+
+需要 Go 1.26+ 与 Node.js 22.18+：
+
+```bash
+git clone https://github.com/SunXin121/qingjian.git
+cd qingjian
+make build
+QINGJIAN_ADMIN_PASSWORD="change-me-please" ./bin/qingjian
+```
+
+---
+
+## 🧩 网页剪藏扩展
+
+Cairn 提供基于 EdgeEver 深度适配的浏览器剪藏扩展，支持 **Chrome / Edge / Brave / Arc** 与 **Firefox**，无需打开知识库页面即可一键将网页正文、选区、图片或视频字幕直接归档至指定知识库与分组目录。
+
+- **开箱即用安装包**：前往 [GitHub Releases](https://github.com/SunXin121/qingjian/releases) 下载最新版本的 `cairn-web-clipper-chromium-v*.zip`（Chromium 内核加载解压目录）或 `cairn-web-clipper-firefox-v*.zip`（Firefox 载入附加组件）。每次发布 `v*` 标签时由 [`.github/workflows/extension.yml`](.github/workflows/extension.yml) 自动构建校验。
+- **25+ 站点深度专用适配**：内置微信公众号、知乎、小红书、掘金、少数派、豆瓣、即刻、雪球、V2EX、小宇宙、BOSS 直聘、GitHub、Hacker News、Reddit、X / Twitter、Medium、Substack、LinkedIn、Threads、Bluesky、Facebook、Instagram，以及 **YouTube / Bilibili 视频章节与时间轴字幕**提取器。
+- **多种采集形态与本地化图片归档**：支持整页提取、悬停交互式区域点选（键盘方向键缩放层级）、右键冻结选区剪藏、右键单图归档；正文中的外链图片会自动下载转存为 Cairn 本地去重附件（自动处理豆瓣/少数派等防盗链 Referer，且在手动编辑冲突时保护用户修改不被覆盖）。
+
+详细安装步骤、认证机制与站点适配清单见 **[extension/README.md](extension/README.md)**。
+
+---
+
+## 🤖 私有远程 MCP 与 AI 接入
+
+Cairn 原生内置 `/mcp` **Streamable HTTP** 服务端，可在「设置 → MCP」中统一管理客户端授权：
+
+1. **两种安全认证方式**：
+   - **OAuth 2.1 + PKCE 动态授权**：支持兼容远程 MCP OAuth 发现协议（`/.well-known/oauth-authorization-server`）的客户端直接在浏览器弹窗确认范围后接入。
+   - **可随时撤销的 API Key**：一键签发 `qj_...` 密钥，支持按客户端勾选最小权限集合：
+     - `mcp:read`：全文搜索、目录树读取、文档分段有界读取、多维表格 SQL 分页查询；
+     - `mcp:write`：创建与更新文档/表格（强制基于 `base_updated_at` 乐观锁校验，防止覆盖最新人工编辑）；
+     - `mcp:trash`：将节点移入回收站（30 天内可在网页端无损恢复）。
+2. **通用客户端配置示例（Claude / Cursor / MCP Inspector）**：
+
+```json
+{
+  "mcpServers": {
+    "cairn": {
+      "url": "https://note.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer qj_your_api_key_here"
+      }
+    }
+  }
+}
+```
+
+---
+
+## ⚙️ 环境变量配置
+
+> [!NOTE]
+> 为保证已有部署平滑升级与历史数据完全兼容，环境变量前缀（`QINGJIAN_*`）、默认数据库文件名（`qingjian.db`）与 MCP 密钥前缀（`qj_`）保持不变。
+
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `QINGJIAN_ADMIN_PASSWORD` | `（空）` | 管理密码。未设置时首次启动会自动生成随机密码并输出至日志；修改密码后所有旧登录会话立即失效 |
+| `QINGJIAN_ADDR` | `:8080` | HTTP 监听地址 |
+| `QINGJIAN_DATA` | `./data` | 持久化数据目录路径 |
+| `QINGJIAN_MAX_UPLOAD_MB` | `100` | 单个上传附件大小上限（MB） |
+| `QINGJIAN_TRUST_PROXY` | `（空）` | 部署在反向代理后方时设为 `1`，用于正确识别客户端真实 IP 与 HTTPS 协议头 |
+| `QINGJIAN_TRASH_DAYS` | `30` | 回收站自动清理保留天数 |
+| `QINGJIAN_DRAWIO_URL` | `https://embed.diagrams.net/` | draw.io 嵌入式编辑器地址，可替换为自建实例地址 |
+| `QINGJIAN_DRAWIO_DIR` | `（空）` | 本地 draw.io 静态文件目录，设置后由 Cairn 在 `/drawio/` 下托管，实现完全离线绘图 |
+| `QINGJIAN_EXCALIDRAW_URL` | `（CDN 默认地址）` | 自定义 Excalidraw 字体与静态资源根路径 |
+| `QINGJIAN_EXCALIDRAW_DIR` | `（空）` | 本地 Excalidraw 静态资源目录，设置后由 Cairn 在 `/excalidraw-assets/` 下离线提供 |
+| `QINGJIAN_PLANTUML_URL` | `（空）` | PlantUML 渲染服务内网地址（如 `http://plantuml:8080`）；留空则禁用 PlantUML |
+
+---
+
+## 💾 备份、图床与离线扩展
+
+### 数据目录与在线备份
+所有持久化状态均收敛在单一 `data/` 目录下：
+
+```text
+data/
+├── qingjian.db       # SQLite 数据库（文档、多维表格、目录树、历史版本、分享、全文索引）
+└── files/            # 上传附件与剪藏图片，按 SHA-256 分片目录存储
+```
+
+- **停机备份 / 迁移**：停止服务后直接复制整个 `data/` 目录即可在新机器原样恢复。
+- **不停机热备份**：执行 `sqlite3 data/qingjian.db ".backup backup.db"` 安全导出一致性快照，再将 `backup.db` 与 `data/files/` 一并归档。
+- **孤立附件清理**：删除文档中的图片后文件不会立即物理移除（以便历史版本回滚）；可在「设置 → 存储空间」查看未被任何现存文档、历史版本和回收站引用的孤立附件并一键释放磁盘空间。
+
+> [!CAUTION]
+> `qingjian.db` 内含管理密码哈希、会话签名密钥与 MCP 凭证哈希，请对备份文件妥善加密保管。
+
+### CloudFlare ImgBed 图床联动
+在「设置 → 图床」中填入 [CloudFlare ImgBed](https://cfbed.sanyue.de/) 站点地址及上传认证码 / API Token（支持配置上传渠道、目标目录与命名策略）。开启后导出文档或整库时可勾选**「上传图片到图床」**：正文中引用的附件与画板/思维导图预览图会自动上传并替换为图床外链，且已上传文件会自动记忆避免重复传输。
+
+### draw.io / Excalidraw 完全离线化
+- **draw.io**：默认加载官方 `embed.diagrams.net`（图表数据仅通过浏览器 `postMessage` 与你的 Cairn 实例交互，不上传第三方服务器）。如需纯内网离线运行，从 [jgraph/drawio releases](https://github.com/jgraph/drawio/releases) 下载 `draw.war` 解压至 `./drawio`，挂载进容器并设置 `QINGJIAN_DRAWIO_DIR=/drawio` 即可。
+- **Excalidraw**：默认按需从 jsDelivr / esm.sh 加载中文手写分片字体以保持单二进制体积精简；纯内网环境可将 `@excalidraw/excalidraw/dist/prod` 目录挂载进容器并设置 `QINGJIAN_EXCALIDRAW_DIR`。
+
+### PlantUML 容器协同
+PlantUML 渲染依赖 Java 运行时，默认按需启用：取消 `docker-compose.yml` 中 `plantuml` 服务的注释，并在 `.env` 中设置 `QINGJIAN_PLANTUML_URL=http://plantuml:8080` 后执行 `docker compose up -d`。浏览器仅与 Cairn 通信，无需对外暴露 PlantUML 端口；分享页访客仅可渲染分享文档内已存在的图表源码，杜绝被滥用为公共渲染节点（若中文渲染为方框，可在 PlantUML 镜像中安装 `fonts-noto-cjk`）。
+
+---
+
+## 🛠️ 本地开发
+
+需要 **Go 1.26+** 与 **Node.js 22.18+**（CI 运行于 Node 22）。Web 前端使用 `npm` 与 `web/package-lock.json`；浏览器剪藏扩展使用 **Bun 1.4.4** 与 `extension/bun.lock`（用于自动应用上游 GFM 表格补丁，不可用 npm 替代扩展依赖安装）。
+
+```bash
+# 安装前端依赖
 cd web && npm ci && cd ..
-make dev-server     # 终端 1：后端 :8080（默认密码 dev）
-make dev-web        # 终端 2：前端 :5173，接口代理到 :8080
-make build          # 生成 bin/qingjian（已内嵌前端）
-make test           # 后端与前端单元测试，不扫描 node_modules 中的 Go 包
-make lint           # gofmt、go vet、TypeScript、ESLint（不允许警告）
+
+# 双终端热重载开发
+make dev-server     # 终端 1：启动 Go 后端 :8080（默认管理密码 dev）
+make dev-web        # 终端 2：启动 Vite 前端 :5173（自动代理 API 至 :8080）
+
+# 构建与质量门禁
+make build          # 构建前端预压缩资源并编译单二进制 bin/qingjian
+make test           # 运行 Go 服务端与前端 Vitest 单元测试
+make lint           # 运行 gofmt、go vet、TypeScript 类型检查与零警告 ESLint
 ```
 
-推送到 `main` 或提交 PR 时，GitHub Actions（`.github/workflows/ci.yml`）会运行 gofmt / go vet / go test，以及前端的 lint、单元测试和构建。
+架构目录概览：
 
-Web 当前使用 TypeScript 5.9 / React 19.3，扩展使用 TypeScript 6 / React 19.2；两个独立构建保留各自锁文件，升级时分别验证。`lodash` 和 `react-responsive-carousel` 是 Glide Data Grid 的 peer 依赖，即使业务代码没有直接导入也需要保留。
-
-Web 直接依赖 Mermaid 12，Excalidraw 的转换库声明依赖 Mermaid 11；在转换库支持新主版本并完成转换回归前不强制覆盖。单二进制包含编辑器、字体与图形库资源，产物大小随这些资源增长；“单二进制”描述部署方式，不表示前端资源体积很小。
-
-CSS 逐组件迁移顺序、模块拆分与依赖升级的后续工作见 [维护约定](docs/maintenance.md)。
-
-## 目录结构
-
-```
-cmd/qingjian/        程序入口
-internal/server/     HTTP API、鉴权、SQLite、附件、搜索、导出、分享、图床
-web/                 React + Vite 前端（构建产物通过 embed 打包进二进制）
-  src/editor/        Milkdown Crepe 编辑器、绘图预览、Excalidraw / draw.io / 思维导图、提示块
-  src/table/         多维表格：数据模型与撤销、筛选排序分组引擎、公式 / 关联 / 查找引用 / 汇总计算、Glide 表格视图、看板 / 画册 / 日历、记录卡片、Excel、文档嵌入
-  src/styles/        设计变量（tokens.css：配色、主题色、动效）与 Tailwind 主题映射（app.css）；其余为编辑器、绘图和多维表格沿用的样式（顺序见 src/styles.css）
-  src/components/    界面组件，用 Tailwind 编写；通用控件在 ui.tsx，页面骨架在 page.tsx
-  src/pages/         首页 / 知识库 / 文档 / 多维表格 / 分享页 / 分享管理 / 设置 / 回收站 / 登录
-docs/PRD.md          需求文档
+```text
+cmd/qingjian/        单二进制入口、环境变量装配与内置 -healthcheck 探针
+internal/server/     HTTP API、鉴权、SQLite 迁移与增量触发器、全文检索、多维表格、分享 SEO、远程 MCP、剪藏接口
+web/                 React 19 + TypeScript + Tailwind + Vite 前端（构建产物预压缩后通过 embed.FS 嵌入）
+  src/editor/        Milkdown Crepe 编辑器、Mermaid/DOT/PlantUML 预览、Excalidraw/draw.io/思维导图、提示块与详情块
+  src/table/         多维表格模型、O(1) 索引与 DAG 脏行增量计算、Glide 网格及看板/画册/日历/甘特视图、XLSX/CSV
+  src/components/    通用 UI 组件、零编辑器分享渲染器（ShareMarkdownView）、渐进式版本差异视图（DiffView）
+  src/pages/         首页 / 知识库 / 文档 / 多维表格 / 公开分享 / 分享管理 / 设置 / 回收站 / 登录 / OAuth 授权
+extension/           Chrome / Edge / Firefox 网页剪藏扩展构建、品牌定制与 Playwright 端到端回归测试
+docs/                需求文档（PRD.md）、字体说明（fonts.md）与维护约定（maintenance.md）
 ```
 
-## 安全说明
+CSS 迁移规范、模块拆分约定及 Mermaid 依赖兼容说明请查阅 [docs/maintenance.md](docs/maintenance.md)。
 
-- 除登录、健康检查和分享页接口外，所有接口都需要登录；写操作还会校验 Origin，防止跨站请求。
-- 分享链接使用 22 位随机 token；分享接口只返回该分享范围内的文档，密码用 PBKDF2 存储，验证失败同样受登录限流保护。
-- 限定视图分享和分享文档中嵌入的表格在服务端筛选记录、删除隐藏字段；主字段与编辑器一致始终可见。普通字段筛选支持 AND / OR、文本、数字、选项、日期、复选框及附件名。表达式和计算字段筛选尚未在服务端实现，遇到这些条件返回 422，分享者需要改用普通字段筛选；删除被分享的视图也会停止返回数据，不会回退到整表。相对日期按服务端时区计算。整个表格、知识库或文件夹分享仍按其完整授权范围返回数据。
-- 附件通过 20 位随机 ID 访问，响应带有 `CSP: sandbox` 和 `nosniff`，上传的 SVG 或 HTML 无法执行脚本。
-- 附件链接本身就是访问凭证（知道链接即可访问），不要把附件链接公开发布。关闭或删除分享后，访客已经拿到的附件链接仍然可以访问，直到附件被清理。
-- 应用页面带有 Content-Security-Policy：脚本只允许来自本站（不允许内联脚本），只允许嵌入 draw.io 编辑器的页面；图片和媒体不限来源，因为文档里可以引用外部图片。
-- 登录限流按 IP 计数。在反向代理后面（`QINGJIAN_TRUST_PROXY=1`）使用 `X-Forwarded-For` 的最后一段，也就是代理自己看到的地址；如果前面有多层代理，请让最外层之后的代理覆盖而不是追加这个头。
+---
 
-## 许可证
+## 🔒 安全说明
 
-剪藏扩展的上游源码及修改遵循 AGPL-3.0-only，见 `extension/vendor/edgeever/LICENSE` 和 `extension/MODIFICATIONS.md`。根项目目前尚未声明许可证；扩展的许可证不自动成为其余代码的授权声明，发布根项目许可证前需要由版权人确定授权方式。
+- **认证与防跨站保护**：除登录、健康检查与公开分享只读接口外，所有管理接口均强制校验会话或凭证；所有状态修改请求校验 `Origin` 头阻断跨站伪造。
+- **视图级数据边界**：限定视图分享及分享文档内嵌多维表格均在**服务端**执行记录过滤与隐藏字段剥离；服务端尚未实现的表达式/计算字段筛选条件会明确返回 `422` 拒绝而非回退整表，被分享视图删除后立即停止返回数据。
+- **附件沙箱隔离**：附件通过 20 位高熵随机 ID 访问，响应强制附带 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`，上传的 SVG / HTML 无法在同源上下文中执行脚本。请注意附件 URL 本身具备访问能力，切勿将私有附件直链公开发布；取消分享后已泄露的直链需通过清理孤立附件彻底失效。
+- **严格页面 CSP 与反代限流**：主应用启用严格 Content-Security-Policy（禁止内联脚本，仅允许本站脚本与配置的 draw.io 框架源）；登录与分享密码验证均按 IP 限流，开启 `QINGJIAN_TRUST_PROXY=1` 时取 `X-Forwarded-For` 末尾代理观测地址（多层代理架构请确保内层代理覆盖而非追加该头）。
+
+---
+
+## 📄 许可证
+
+浏览器剪藏扩展（`extension/`）的上游源码及适配修改遵循 **AGPL-3.0-only** 许可证，详见 [`extension/vendor/edgeever/LICENSE`](extension/vendor/edgeever/LICENSE) 与 [`extension/MODIFICATIONS.md`](extension/MODIFICATIONS.md)。根项目其余代码目前尚未声明开源许可证（扩展的许可证不自动延伸至根项目其余代码，正式授权方式由版权人另行确定与发布）。

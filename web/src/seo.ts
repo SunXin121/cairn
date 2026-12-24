@@ -1,4 +1,4 @@
-const DEFAULT_DESC = '青简 Qingjian — 个人自托管的在线知识库，原生 Markdown、多维表格与结构化绘图。'
+const DEFAULT_DESC = 'Cairn — 个人自托管的在线知识库，原生 Markdown、多维表格与结构化绘图。'
 
 function upsertMeta(attr: 'name' | 'property', key: string, content: string) {
   let el = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`)
@@ -34,7 +34,7 @@ export interface PageMetaOptions {
 
 /** Synchronises document title, description, robots directive and canonical/alternate links on SPA navigation. */
 export function setPageMeta({ title, description, robots = 'noindex, nofollow', canonical = null, markdownAlternate = null }: PageMetaOptions) {
-  const fullTitle = title.includes('青简') ? title : `${title} - 青简`
+  const fullTitle = title.includes('Cairn') ? title : `${title} - Cairn`
   document.title = fullTitle
   const desc = description?.trim() || DEFAULT_DESC
   upsertMeta('name', 'description', desc)

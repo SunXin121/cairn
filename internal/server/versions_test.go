@@ -244,6 +244,46 @@ func TestAPIGzip(t *testing.T) {
 	}
 }
 
+func TestLineDeltaAutosave(t *testing.T) {
+	e := newEnv(t)
+	base := strings.Repeat("固定段落内容，用于验证按行增量自动保存。\n", 300)
+	id := e.newDoc(base)
+	_, d := e.do(e.admin, "GET", "/api/docs/"+id, nil)
+	baseRev := int64(d["content_updated_at"].(float64))
+
+	next := base + "新增的一行尾部笔记内容。\n"
+	delta := makeDelta(base, next)
+	if len(delta) >= 200 {
+		t.Fatalf("expected tiny delta, got %d bytes", len(delta))
+	}
+
+	// Wrong delta_base_len fails closed with 412 so client falls back to full markdown
+	code, _ := e.do(e.admin, "PUT", "/api/docs/"+id, map[string]any{
+		"delta":            delta,
+		"delta_base_len":   len(base) + 5,
+		"delta_target_len": len(next),
+		"base_updated_at":  baseRev,
+	})
+	if code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 on base length mismatch, got %d", code)
+	}
+
+	// Matching delta applies cleanly
+	code, saved := e.do(e.admin, "PUT", "/api/docs/"+id, map[string]any{
+		"delta":            delta,
+		"delta_base_len":   len(base),
+		"delta_target_len": len(next),
+		"base_updated_at":  baseRev,
+	})
+	if code != http.StatusOK || int64(saved["updated_at"].(float64)) <= baseRev {
+		t.Fatalf("delta save failed: %d %v", code, saved)
+	}
+	_, after := e.do(e.admin, "GET", "/api/docs/"+id, nil)
+	if after["markdown"] != next {
+		t.Fatalf("stored markdown mismatch after delta save")
+	}
+}
+
 func mustJSON(t *testing.T, raw []byte, v any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, v); err != nil {

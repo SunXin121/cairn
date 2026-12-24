@@ -416,7 +416,7 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	isCollection := sh.TargetType == "repo" || sh.NodeType == "group"
 	if isCollection {
 		name := sh.Title
-		desc := "由青简（Qingjian）分享的知识库目录索引。"
+		desc := "由 Cairn 分享的知识库目录索引。"
 		if sh.TargetType == "repo" {
 			if repo, err := s.loadRepo(sh.TargetID); err == nil {
 				name = nonEmpty(repo.Name, "未命名知识库")
@@ -440,7 +440,7 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	} else {
 		title := shareNodeDisplayTitle(sh.NodeType, sh.Title)
 		b.WriteString("# " + title + "\n\n")
-		b.WriteString("> 由青简（Qingjian）分享的只读内容。\n\n")
+		b.WriteString("> 由 Cairn 分享的只读内容。\n\n")
 		b.WriteString("## 内容原文\n\n")
 		b.WriteString(fmt.Sprintf("- [%s](%s.md)\n", title, shareBase))
 	}
@@ -593,8 +593,8 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 		canonical += "/" + html.EscapeString(itemID)
 	}
 	fallback := shareSEOMeta{
-		Title:        "青简 Qingjian",
-		Description:  "由青简（Qingjian）提供的在线知识库分享页面。",
+		Title:        "Cairn",
+		Description:  "由 Cairn 提供的在线知识库分享页面。",
 		CanonicalURL: canonical,
 		OGType:       "website",
 		OGImage:      origin + "/icon-512.png",
@@ -603,13 +603,13 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 
 	sh, err := s.loadShare(token)
 	if err != nil || !sh.Enabled || !sh.TargetAlive || sh.expired() {
-		fallback.Title = "分享不可用 - 青简"
+		fallback.Title = "分享不可用 - Cairn"
 		fallback.Description = "该分享链接不存在、已关闭或已过期。"
 		return fallback
 	}
 	// Never leak any title or content metadata for password-protected shares.
 	if sh.HasPassword {
-		fallback.Title = "受密码保护的分享 - 青简"
+		fallback.Title = "受密码保护的分享 - Cairn"
 		fallback.Description = "此分享内容受访问密码保护，请输入密码后查看。"
 		return fallback
 	}
@@ -633,7 +633,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 					title := shareNodeDisplayTitle("doc", d.Title)
 					desc := markdownExcerpt(d.Markdown, 155)
 					if desc == "" {
-						desc = title + " — 由青简知识库分享的文档。"
+						desc = title + " — 由 Cairn 知识库分享的文档。"
 					}
 					ogImg := origin + "/icon-512.png"
 					if m := reFirstImage.FindStringSubmatch(d.Markdown); m != nil {
@@ -657,7 +657,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 						"mainEntityOfPage": canonical,
 						"publisher": map[string]any{
 							"@type": "Organization",
-							"name":  "青简 Qingjian",
+							"name":  "Cairn",
 						},
 					})
 					ns := fmt.Sprintf(
@@ -667,7 +667,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 						html.EscapeString(altMD),
 					)
 					return shareSEOMeta{
-						Title:         title + " - 青简",
+						Title:         title + " - Cairn",
 						Description:   desc,
 						CanonicalURL:  canonical,
 						AlternateMD:   altMD,
@@ -682,7 +682,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 				}
 			case "table":
 				title := shareNodeDisplayTitle("table", n.Title)
-				desc := title + " — 由青简知识库分享的多维表格。"
+				desc := title + " — 由 Cairn 知识库分享的多维表格。"
 				modISO := time.UnixMilli(n.UpdatedAt).UTC().Format(time.RFC3339)
 				altMD := "/s/" + sh.Token + ".md"
 				if isCollection {
@@ -703,7 +703,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 					html.EscapeString(altMD),
 				)
 				return shareSEOMeta{
-					Title:        title + " - 青简",
+					Title:        title + " - Cairn",
 					Description:  desc,
 					CanonicalURL: canonical,
 					AlternateMD:  altMD,
@@ -745,7 +745,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 			}
 		}
 		if desc == "" {
-			desc = fmt.Sprintf("%s — 共包含 %d 篇公开文档与表格，由青简知识库分享。", name, docCount)
+			desc = fmt.Sprintf("%s — 共包含 %d 篇公开文档与表格，由 Cairn 知识库分享。", name, docCount)
 		}
 		modISO := time.UnixMilli(updatedAt).UTC().Format(time.RFC3339)
 		ld, _ := json.Marshal(map[string]any{
@@ -765,7 +765,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 			linksHTML.String(),
 		)
 		return shareSEOMeta{
-			Title:         name + " - 青简",
+			Title:         name + " - Cairn",
 			Description:   desc,
 			CanonicalURL:  canonical,
 			AlternateMD:   "/s/" + sh.Token + ".md",
@@ -806,7 +806,7 @@ func (s *Server) serveShareHTML(w http.ResponseWriter, r *http.Request, token, i
 	headExtra.WriteString("<title>" + html.EscapeString(meta.Title) + "</title>\n")
 	headExtra.WriteString(`    <meta name="description" content="` + html.EscapeString(meta.Description) + `" />` + "\n")
 	headExtra.WriteString(`    <link rel="canonical" href="` + html.EscapeString(meta.CanonicalURL) + `" />` + "\n")
-	headExtra.WriteString(`    <meta property="og:site_name" content="青简 Qingjian" />` + "\n")
+	headExtra.WriteString(`    <meta property="og:site_name" content="Cairn" />` + "\n")
 	headExtra.WriteString(`    <meta property="og:locale" content="zh_CN" />` + "\n")
 	headExtra.WriteString(`    <meta property="og:type" content="` + html.EscapeString(meta.OGType) + `" />` + "\n")
 	headExtra.WriteString(`    <meta property="og:title" content="` + html.EscapeString(meta.Title) + `" />` + "\n")
@@ -831,7 +831,7 @@ func (s *Server) serveShareHTML(w http.ResponseWriter, r *http.Request, token, i
 		headExtra.WriteString(`    <script type="application/ld+json">` + meta.JSONLD + `</script>`)
 	}
 
-	page = strings.Replace(page, "<title>青简 Qingjian</title>", headExtra.String(), 1)
+	page = strings.Replace(page, "<title>Cairn</title>", headExtra.String(), 1)
 	if meta.NoscriptHTML != "" {
 		page = strings.Replace(page, `<div id="root"></div>`, `<div id="root"></div>`+"\n    "+meta.NoscriptHTML, 1)
 	}
@@ -941,7 +941,7 @@ func (s *Server) serveRootLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	shares, _ := s.indexableShares()
 
 	var b strings.Builder
-	b.WriteString("# 青简 Qingjian\n\n")
+	b.WriteString("# Cairn\n\n")
 	b.WriteString("> 个人自托管的在线知识库：原生 Markdown、多维表格与结构化绘图。\n\n")
 	b.WriteString("## Agent 与 MCP 访问\n\n")
 	b.WriteString("- **私有远程 MCP**：支持通过 `" + origin + "/mcp`（Streamable HTTP，兼容 OAuth 2.1 + PKCE 及可撤销的 `qj_...` API Key，支持 `mcp:read`、`mcp:write`、`mcp:trash` 细粒度权限）接入授权 AI 客户端。\n")

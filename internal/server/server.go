@@ -27,6 +27,9 @@ type Config struct {
 	// the draw.io webapp, which is then served from /drawio/.
 	DrawioURL string
 	DrawioDir string
+	// Excalidraw assets (fonts): either a CDN/base URL or a local directory served from /excalidraw-assets/.
+	ExcalidrawURL string
+	ExcalidrawDir string
 	// PlantUML: base URL of a plantuml-server (e.g. http://plantuml:8080); empty disables it.
 	PlantUMLURL string
 }
@@ -196,6 +199,9 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.DrawioDir != "" {
 		mux.Handle("GET /drawio/", http.StripPrefix("/drawio/", http.FileServer(http.Dir(s.cfg.DrawioDir))))
 	}
+	if s.cfg.ExcalidrawDir != "" {
+		mux.Handle("GET /excalidraw-assets/", http.StripPrefix("/excalidraw-assets/", http.FileServer(http.Dir(s.cfg.ExcalidrawDir))))
+	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { httpError(w, http.StatusNotFound, "not found") })
@@ -224,18 +230,14 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if p != "" {
-		if f, err := s.static.Open(p); err == nil {
-			st, _ := f.Stat()
-			f.Close()
-			if st != nil && !st.IsDir() {
-				if strings.HasPrefix(p, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if strings.HasPrefix(p, "icons/") {
-					w.Header().Set("Cache-Control", "public, max-age=86400")
-				}
-				serveStaticFile(w, r, s.static, p)
-				return
+		if hasStaticFile(s.static, p) {
+			if strings.HasPrefix(p, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if strings.HasPrefix(p, "icons/") {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
 			}
+			serveStaticFile(w, r, s.static, p)
+			return
 		}
 		if strings.HasPrefix(p, "assets/") {
 			http.NotFound(w, r)
@@ -294,14 +296,20 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 	if drawio == "" {
 		drawio = "https://embed.diagrams.net/"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"version":       s.cfg.Version,
 		"drawio_url":    drawio,
 		"max_upload_mb": s.cfg.MaxUploadMB,
 		"trash_days":    s.cfg.TrashDays,
 		"plantuml":      s.cfg.PlantUMLURL != "",
 		"imgbed":        s.imgbedConfig().enabled(),
-	})
+	}
+	if s.cfg.ExcalidrawDir != "" {
+		out["excalidraw_url"] = "/excalidraw-assets/"
+	} else if s.cfg.ExcalidrawURL != "" {
+		out["excalidraw_url"] = s.cfg.ExcalidrawURL
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) housekeeping() {

@@ -17,6 +17,61 @@ interface HistoryEntry {
   inverse: Op[]
 }
 
+export interface TableTransition {
+  prev: TableData
+  schemaChanged: boolean
+  linkedChanged: boolean
+  orderOrMembershipChanged: boolean
+  dirtyRecIds: Set<string>
+  deletedRecIds: Set<string>
+  dirtyFieldIds: Set<string> | 'all'
+}
+
+interface TableLookup {
+  fieldById: Map<string, Field>
+  viewById: Map<string, View>
+  recById: Map<string, Rec>
+  recIndexById: Map<string, number>
+  maxSeq: number
+}
+
+const transitions = new WeakMap<TableData, TableTransition>()
+const lookups = new WeakMap<TableData, TableLookup>()
+
+export function getTableTransition(t: TableData): TableTransition | undefined {
+  return transitions.get(t)
+}
+
+export function tableLookup(t: TableData): TableLookup {
+  let hit = lookups.get(t)
+  if (!hit) {
+    const recById = new Map<string, Rec>()
+    const recIndexById = new Map<string, number>()
+    let maxSeq = 0
+    for (let i = 0; i < t.records.length; i++) {
+      const r = t.records[i]
+      recById.set(r.id, r)
+      recIndexById.set(r.id, i)
+      if (r.seq > maxSeq) maxSeq = r.seq
+    }
+    hit = {
+      fieldById: new Map(t.fields.map((f) => [f.id, f])),
+      viewById: new Map(t.views.map((v) => [v.id, v])),
+      recById,
+      recIndexById,
+      maxSeq,
+    }
+    lookups.set(t, hit)
+  }
+  return hit
+}
+
+const sameCellJSON = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 const clone = <T,>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
 
 function bySortSeq(a: Rec, b: Rec) {
@@ -83,9 +138,25 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
   let views = t.views
   let records = t.records
   let recordsDirty = false
-  let index: Map<string, number> | null = null
-  const recIndex = () => (index ??= new Map(records.map((r, i) => [r.id, i])))
+  const prevLookup = lookups.get(t)
+  let index: Map<string, number> | null = prevLookup ? prevLookup.recIndexById : null
+  let indexShared = index !== null
+  const recIndex = () => {
+    if (!index) {
+      index = new Map(records.map((r, i) => [r.id, i]))
+      indexShared = false
+    }
+    return index
+  }
   const now = Date.now()
+  let schemaChanged = false
+  let membershipChanged = false
+  const dirtyRecIds = new Set<string>()
+  const deletedRecIds = new Set<string>()
+  let dirtyFieldIds: Set<string> | 'all' = new Set<string>()
+  const markFieldDirty = (fid: string) => {
+    if (dirtyFieldIds !== 'all') dirtyFieldIds.add(fid)
+  }
   // record value changes of two-way link fields, mirrored into linked tables at the end
   const hasPairs = !!t.linked && t.fields.some((f) => f.type === 'link' && f.options.pair)
   const linkChanges: { rec: string; before: Record<string, any>; after: Record<string, any> }[] = []
@@ -93,6 +164,8 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
     switch (op.op) {
       case 'field.create':
         fields = [...fields, { id: op.id, name: op.name, type: op.type, options: op.options ?? {}, sort: op.sort }].sort((a, b) => a.sort - b.sort)
+        schemaChanged = true
+        dirtyFieldIds = 'all'
         break
       case 'field.update':
         fields = fields
@@ -102,6 +175,8 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
               : f,
           )
           .sort((a, b) => a.sort - b.sort)
+        schemaChanged = true
+        dirtyFieldIds = 'all'
         break
       case 'field.delete':
         fields = fields.filter((f) => f.id !== op.id)
@@ -112,6 +187,9 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
           return { ...r, data }
         })
         index = null
+        indexShared = false
+        schemaChanged = true
+        dirtyFieldIds = 'all'
         break
       case 'view.create':
         views = [...views, { id: op.id, name: op.name, type: op.type, config: op.config ?? {}, sort: op.sort }].sort((a, b) => a.sort - b.sort)
@@ -126,11 +204,29 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
         break
       case 'record.create': {
         const data: Record<string, any> = {}
-        for (const [k, v] of Object.entries(op.data)) if (v !== null && v !== undefined) data[k] = v
+        for (const [k, v] of Object.entries(op.data)) {
+          if (v !== null && v !== undefined) data[k] = v
+          markFieldDirty(k)
+        }
+        for (const f of fields) {
+          if (f.type === 'autonumber' || f.type === 'created_time' || f.type === 'modified_time') markFieldDirty(f.id)
+        }
         if (hasPairs) linkChanges.push({ rec: op.id, before: {}, after: data })
-        records = [...records, { id: op.id, seq: op.seq, data, sort: op.sort, created_at: op.created_at ?? now, updated_at: now }]
+        const created: Rec = { id: op.id, seq: op.seq, data, sort: op.sort, created_at: op.created_at ?? now, updated_at: now }
+        if (records === t.records) records = [...records]
+        const newIdx = records.length
+        records.push(created)
+        if (index) {
+          if (indexShared) {
+            index = new Map(index)
+            indexShared = false
+          }
+          index.set(op.id, newIdx)
+        }
         recordsDirty = true
-        index = null
+        membershipChanged = true
+        deletedRecIds.delete(op.id)
+        dirtyRecIds.add(op.id)
         break
       }
       case 'record.update': {
@@ -138,29 +234,66 @@ export function applyOps(t: TableData, ops: Op[]): TableData {
         if (i === undefined) break
         const r = records[i]
         const data = { ...r.data }
-        for (const [k, v] of Object.entries(op.data ?? {})) {
-          if (v === null || v === undefined) delete data[k]
-          else data[k] = v
+        if (op.data) {
+          for (const [k, v] of Object.entries(op.data)) {
+            if (v === null || v === undefined) delete data[k]
+            else data[k] = v
+            markFieldDirty(k)
+          }
+          for (const f of fields) if (f.type === 'modified_time') markFieldDirty(f.id)
         }
         if (records === t.records) records = [...records]
         if (hasPairs && op.data) linkChanges.push({ rec: r.id, before: r.data, after: data })
         // a move (sort only) is not a modification
         records[i] = { ...r, data, updated_at: op.data ? now : r.updated_at, ...(op.sort !== undefined && { sort: op.sort }) }
         if (op.sort !== undefined) recordsDirty = true
+        dirtyRecIds.add(r.id)
         break
       }
       case 'record.delete': {
         const i = recIndex().get(op.id)
         if (hasPairs && i !== undefined) linkChanges.push({ rec: op.id, before: records[i].data, after: Object.fromEntries(Object.keys(records[i].data).map((k) => [k, null])) })
+        if (i !== undefined) {
+          dirtyRecIds.delete(op.id)
+          deletedRecIds.add(op.id)
+          membershipChanged = true
+          dirtyFieldIds = 'all'
+        }
         records = records.filter((r) => r.id !== op.id)
         index = null
+        indexShared = false
         break
       }
     }
   }
   if (recordsDirty) records = [...records].sort(bySortSeq)
   const linked = linkChanges.length ? mirrorLinks(t, fields, linkChanges) : t.linked
-  return { ...t, fields, views, records, linked }
+  const out: TableData = { ...t, fields, views, records, linked }
+  transitions.set(out, {
+    prev: t,
+    schemaChanged,
+    linkedChanged: linked !== t.linked,
+    orderOrMembershipChanged: recordsDirty || membershipChanged,
+    dirtyRecIds,
+    deletedRecIds,
+    dirtyFieldIds,
+  })
+  // Fast O(|dirty|) lookup inheritance when only in-place cell updates occurred
+  if (prevLookup && !schemaChanged && !recordsDirty && !membershipChanged && views === t.views && dirtyRecIds.size * 4 < records.length) {
+    const recById = new Map(prevLookup.recById)
+    for (const id of dirtyRecIds) {
+      const idx = prevLookup.recIndexById.get(id)
+      if (idx !== undefined) recById.set(id, records[idx])
+    }
+    lookups.set(out, {
+      fieldById: prevLookup.fieldById,
+      viewById: prevLookup.viewById,
+      recById,
+      recIndexById: prevLookup.recIndexById,
+      maxSeq: prevLookup.maxSeq,
+    })
+  }
+  return out
 }
 
 export interface CellChange {
@@ -198,7 +331,7 @@ export class TableModel {
 
   /** A field with its runtime info (link titles, formula kind…). */
   dataField(id: string) {
-    return this.data.fields.find((f) => f.id === id)
+    return tableLookup(this.data).fieldById.get(id)
   }
 
   private loadingLinked = new Map<string, Promise<void>>()
@@ -243,13 +376,13 @@ export class TableModel {
   }
 
   field(id: string) {
-    return this.state.fields.find((f) => f.id === id)
+    return tableLookup(this.state).fieldById.get(id)
   }
   view(id: string) {
-    return this.state.views.find((v) => v.id === id)
+    return tableLookup(this.state).viewById.get(id)
   }
   record(id: string) {
-    return this.state.records.find((r) => r.id === id)
+    return tableLookup(this.state).recById.get(id)
   }
 
   private txn: HistoryEntry[] | null = null
@@ -355,39 +488,45 @@ export class TableModel {
   // ---------- records ----------
 
   nextSeq() {
-    return this.state.records.reduce((m, r) => Math.max(m, r.seq), 0) + 1
+    return tableLookup(this.state).maxSeq + 1
   }
 
   /** Sets cell values; undefined / empty clears. Changes to computed fields are ignored. */
   setCells(changes: CellChange[], extraForward: Op[] = [], extraInverse: Op[] = []) {
+    const lk = tableLookup(this.state)
     const fwd = new Map<string, Record<string, any>>()
     const inv = new Map<string, Record<string, any>>()
     for (const c of changes) {
-      const f = this.field(c.field)
-      const r = this.record(c.rec)
+      const f = lk.fieldById.get(c.field)
+      const r = lk.recById.get(c.rec)
       if (!f || !r || isComputed(f.type)) continue
       const next = isEmptyValue(c.value) ? null : c.value
       const prev = r.data[f.id] ?? null
-      if (JSON.stringify(next) === JSON.stringify(prev)) continue
-      if (!fwd.has(r.id)) {
-        fwd.set(r.id, {})
-        inv.set(r.id, {})
+      if (sameCellJSON(next, prev)) continue
+      let fRec = fwd.get(r.id)
+      let iRec = inv.get(r.id)
+      if (!fRec) {
+        fwd.set(r.id, (fRec = {}))
+        inv.set(r.id, (iRec = {}))
       }
-      fwd.get(r.id)![f.id] = next
-      inv.get(r.id)![f.id] = prev
+      fRec[f.id] = next
+      iRec![f.id] = prev
       this.sticky.add(r.id)
     }
-    const forward: Op[] = [...extraForward, ...[...fwd].map(([id, data]) => ({ op: 'record.update' as const, id, data }))]
-    const inverse: Op[] = [...extraInverse, ...[...inv].map(([id, data]) => ({ op: 'record.update' as const, id, data }))]
+    const forward: Op[] = [...extraForward]
+    for (const [id, data] of fwd) forward.push({ op: 'record.update', id, data })
+    const inverse: Op[] = [...extraInverse]
+    for (const [id, data] of inv) inverse.push({ op: 'record.update', id, data })
     if (fwd.size || extraForward.length) this.apply(forward, inverse)
   }
 
   /** Inserts records after `after` (or at the end). Returns the new ids. */
   addRecords(datas: Record<string, any>[], after?: string, extraForward: Op[] = [], extraInverse: Op[] = []): string[] {
     const recs = this.state.records
+    const lk = tableLookup(this.state)
     let lo: number
     let hi: number
-    const i = after ? recs.findIndex((r) => r.id === after) : -1
+    const i = after ? (lk.recIndexById.get(after) ?? -1) : -1
     if (i >= 0) {
       lo = recs[i].sort
       hi = recs[i + 1]?.sort ?? lo + datas.length + 1

@@ -34,7 +34,8 @@ func linkTargets(md string) []string {
 	return out
 }
 
-// updateLinks replaces the outgoing links recorded for document id.
+// updateLinks replaces the outgoing links recorded for document id, pre-computing snippets
+// on write so reading backlinks never has to load and regex-scan 500 full Markdown documents.
 func updateLinks(tx *sql.Tx, id, md string) error {
 	if _, err := tx.Exec(`DELETE FROM doc_links WHERE src = ?`, id); err != nil {
 		return err
@@ -43,7 +44,7 @@ func updateLinks(tx *sql.Tx, id, md string) error {
 		if dst == id {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO doc_links(src, dst) VALUES(?, ?)`, id, dst); err != nil {
+		if _, err := tx.Exec(`INSERT INTO doc_links(src, dst, snippet) VALUES(?, ?, ?)`, id, dst, linkSnippet(md, dst)); err != nil {
 			return err
 		}
 	}
@@ -108,7 +109,8 @@ type Backlink struct {
 // backlinks lists the documents (not in the trash) linking to a node.
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, c.markdown
+	rows, err := s.db.Query(`SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
+  CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l
 JOIN nodes n ON n.id = l.src
 JOIN repos rp ON rp.id = n.repo_id
@@ -124,11 +126,13 @@ ORDER BY n.updated_at DESC LIMIT 500`, id)
 	for rows.Next() {
 		var b Backlink
 		var md string
-		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &md); err != nil {
+		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
 			serverError(w, r, err)
 			return
 		}
-		b.Snippet = linkSnippet(md, id)
+		if b.Snippet == "" && md != "" {
+			b.Snippet = linkSnippet(md, id)
+		}
 		out = append(out, b)
 	}
 	if err := rows.Err(); err != nil {

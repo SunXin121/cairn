@@ -22,6 +22,7 @@ import PageHeader, { Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
 import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import VersionsPanel from '../components/VersionsPanel'
+import { makeLineDelta, utf8ByteLength } from '../delta'
 import Editor from '../editor/Editor'
 import { setPageMeta } from '../seo'
 import { nodeTitle, useStore } from '../store'
@@ -147,9 +148,28 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         return
       }
       setStatus('saving')
-      const body = { markdown, title, base_updated_at: base.current, ...opts }
-      const p = api
-        .saveDoc(docId, body)
+      const sendSave = async () => {
+        if (!opts.force && base.current > 0 && savedMd.current.length >= 4096 && markdown !== savedMd.current) {
+          const delta = makeLineDelta(savedMd.current, markdown)
+          if (delta.length < markdown.length * 0.5) {
+            try {
+              return await api.saveDoc(docId, {
+                delta,
+                delta_base_len: utf8ByteLength(savedMd.current),
+                delta_target_len: utf8ByteLength(markdown),
+                title,
+                base_updated_at: base.current,
+                ...opts,
+              })
+            } catch (e) {
+              // 412 indicates delta precondition mismatch; fall back to sending full markdown
+              if (!(e instanceof ApiError && e.status === 412)) throw e
+            }
+          }
+        }
+        return api.saveDoc(docId, { markdown, title, base_updated_at: base.current, ...opts })
+      }
+      const p = sendSave()
         .then((r) => {
           savedMd.current = markdown
           savedTitle.current = title
@@ -214,7 +234,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   }, [save])
 
   useEffect(() => {
-    if (doc) setPageMeta({ title: `${title.trim() || '无标题文档'} - 青简` })
+    if (doc) setPageMeta({ title: `${title.trim() || '无标题文档'} - Cairn` })
   }, [title, doc])
 
   useEffect(

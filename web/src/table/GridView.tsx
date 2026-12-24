@@ -52,11 +52,13 @@ import {
   summarize,
   summaryKinds,
   viewRecords,
+  viewWatchedFields,
   visibleFields,
   type GridRow,
 } from './engine'
+import { getDerivedTransition } from './compute'
 import { openFieldEditor } from './FieldEditor'
-import { choiceOps, orderIds, type CellChange, type TableModel } from './model'
+import { choiceOps, orderIds, tableLookup, type CellChange, type TableModel } from './model'
 import { palette, useGridTheme } from './theme'
 import type { Field, FieldType, Rec, TableData, View } from './types'
 import { baseField, isComputed, rowHeightInfo } from './types'
@@ -131,7 +133,62 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
   const cfg = view.config
   const recRowH = rowHeightInfo(cfg.rowHeight).px
   const fields = useMemo(() => visibleFields(table, view), [table, view])
-  const records = useMemo(() => viewRecords(table, view, model.sticky), [table, view, model])
+  const prevViewCache = useRef<{
+    table: TableData
+    view: View
+    records: Rec[]
+    indexById: Map<string, number>
+  } | null>(null)
+  const records = useMemo(() => {
+    const prev = prevViewCache.current
+    const trans = getDerivedTransition(table)
+    if (
+      prev &&
+      prev.view.id === view.id &&
+      prev.view.config === view.config &&
+      trans &&
+      trans.prev === prev.table &&
+      !trans.orderOrMembershipChanged &&
+      trans.changedFieldIds !== 'all'
+    ) {
+      const watched = viewWatchedFields(table, view)
+      let touchesFilter = watched.volatileFilter
+      let touchesSort = watched.volatileSort
+      if (!touchesFilter) {
+        for (const fid of trans.changedFieldIds) {
+          if (watched.filterFields.has(fid)) {
+            // If every edited record is already sticky, filter membership still cannot drop them;
+            // only non-sticky or previously filtered-out rows could enter if they changed.
+            touchesFilter = true
+            break
+          }
+        }
+      }
+      if (!touchesSort) {
+        for (const fid of trans.changedFieldIds) {
+          if (watched.sortFields.has(fid)) {
+            touchesSort = true
+            break
+          }
+        }
+      }
+      if (!touchesFilter && !touchesSort) {
+        // O(|changedRecIds|) in-place pointer substitution — skips full-table filter & O(N log N) Collator sort!
+        const lk = tableLookup(table)
+        const next = [...prev.records]
+        for (const id of trans.changedRecIds) {
+          const pos = prev.indexById.get(id)
+          const rec = lk.recById.get(id)
+          if (pos !== undefined && rec) next[pos] = rec
+        }
+        prevViewCache.current = { table, view, records: next, indexById: prev.indexById }
+        return next
+      }
+    }
+    const full = viewRecords(table, view, model.sticky)
+    prevViewCache.current = { table, view, records: full, indexById: new Map(full.map((r, i) => [r.id, i])) }
+    return full
+  }, [table, view, model])
   const collapsed = useMemo(() => new Set(cfg.collapsed ?? []), [cfg.collapsed])
   const rows = useMemo(() => groupRows(table, records, cfg.groups ?? [], collapsed), [table, records, cfg.groups, collapsed])
   const ordinal = useMemo(() => new Map(records.map((r, i) => [r.id, i + 1])), [records])
@@ -272,17 +329,42 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
   )
   const freeze = 1 + Math.max(0, Math.min(cfg.frozen ?? 1, fields.length))
 
-  // summary row texts: computed once per data change
-  const summaries = useMemo(
-    () =>
-      fields.map((f, i) => {
-        const text = summarize(f, cfg.summary?.[f.id] ?? (i === 0 ? 'count' : 'none'), records)
-        if (!text) return { label: '', value: '' }
-        const sp = text.indexOf(' ')
-        return sp > 0 ? { label: text.slice(0, sp), value: text.slice(sp + 1) } : { label: '', value: text }
-      }),
-    [fields, records, cfg.summary],
-  )
+  // summary row texts: incrementally recomputed only for columns whose data changed
+  const prevSummaryCache = useRef<{
+    table: TableData
+    recordsLen: number
+    summaryCfg: View['config']['summary']
+    byField: Map<string, { field: Field; kind: string; item: { label: string; value: string } }>
+  } | null>(null)
+  const summaries = useMemo(() => {
+    const prev = prevSummaryCache.current
+    const trans = getDerivedTransition(table)
+    const canReuseUnchanged =
+      !!prev &&
+      !!trans &&
+      trans.prev === prev.table &&
+      !trans.orderOrMembershipChanged &&
+      prev.recordsLen === records.length &&
+      trans.changedFieldIds !== 'all'
+    const nextByField = new Map<string, { field: Field; kind: string; item: { label: string; value: string } }>()
+    const out = fields.map((f, i) => {
+      const kind = cfg.summary?.[f.id] ?? (i === 0 ? 'count' : 'none')
+      if (canReuseUnchanged && !(trans!.changedFieldIds as Set<string>).has(f.id)) {
+        const hit = prev!.byField.get(f.id)
+        if (hit && hit.kind === kind && hit.field.options === f.options && hit.field.type === f.type) {
+          nextByField.set(f.id, hit)
+          return hit.item
+        }
+      }
+      const text = summarize(f, kind, records)
+      const sp = text.indexOf(' ')
+      const item = !text ? { label: '', value: '' } : sp > 0 ? { label: text.slice(0, sp), value: text.slice(sp + 1) } : { label: '', value: text }
+      nextByField.set(f.id, { field: f, kind, item })
+      return item
+    })
+    prevSummaryCache.current = { table, recordsLen: records.length, summaryCfg: cfg.summary, byField: nextByField }
+    return out
+  }, [table, fields, records, cfg.summary])
 
   const fieldAt = (col: number): Field | undefined => fields[col - 1]
   const recAt = (row: number): Rec | undefined => {

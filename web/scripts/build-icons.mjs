@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'icons')
+const legacyExcalidraw = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'excalidraw-assets')
 const read = (p) => JSON.parse(readFileSync(require.resolve(p), 'utf8'))
 
 // icon sets: Iconify package name → shown in the picker in this order
 const SETS = ['lucide', 'tabler', 'ri']
 
+rmSync(legacyExcalidraw, { recursive: true, force: true })
 rmSync(out, { recursive: true, force: true })
 mkdirSync(out, { recursive: true })
 
@@ -29,7 +31,7 @@ for (const prefix of SETS) {
   const w = data.width ?? 16
   const h = data.height ?? 16
   const icons = {}
-  for (const [name, icon] of Object.entries(data.icons)) {
+  for (const [name, icon] of Object.entries(data.icons).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (icon.hidden) continue
     const iw = icon.width ?? w
     const ih = icon.height ?? h

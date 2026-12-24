@@ -98,8 +98,8 @@ export default function Sidebar() {
     >
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
         <Link to="/" className="-ml-1 flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover">
-          <Logo size={24} className="rounded-[7px] shadow-[0_1px_2px_rgb(0_0_0/0.12)]" />
-          <span className="font-serif text-[17px] font-bold tracking-[0.08em] text-ink">青简</span>
+          <Logo size={24} className="rounded-[6px] shadow-[0_1px_2px_rgb(15_30_46/0.08)]" />
+          <span className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink">Cairn</span>
         </Link>
         <IconButton label="收起侧边栏 (Ctrl+\\)" size="sm" className="max-md:hidden" onClick={() => setSidebarCollapsed(true)}>
           <IconSidebarClose width={15} height={15} />

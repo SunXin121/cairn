@@ -1,6 +1,6 @@
 /* =====================================================================
-   青简 — design tokens
-   Neutral paper greys with an ink-black (松烟) accent.
+   Cairn — legacy token aliases
+   Porcelain & Nordic slate greys with a Fjord Sky primary accent.
    ===================================================================== */
 /* =====================================================================
    Legacy variable names, kept as aliases of the design tokens (tokens.css) for the
@@ -56,12 +56,12 @@
   --logo: var(--text-primary);
   --on-logo: var(--bg-editor);
   /* repo accent tones */
-  --tone-0: #6b6a66;
-  --tone-1: #2f64b8;
-  --tone-2: #b4436a;
-  --tone-3: #b8621f;
-  --tone-4: #2f7f4c;
-  --tone-5: #8d6a17;
+  --tone-0: #4b6178;
+  --tone-1: #0284c7;
+  --tone-2: #6344f5;
+  --tone-3: #0d8a6a;
+  --tone-4: #2563eb;
+  --tone-5: #b46914;
   --radius-sm: var(--r-sm);
   --radius: var(--r-md);
   --radius-lg: var(--r-lg);
@@ -72,12 +72,12 @@
 }
 :root[data-theme='dark'] {
   --c-primary-shadow: oklch(0% 0 0 / 35%);
-  --tone-0: #b4b5b9;
-  --tone-1: #7eaaf0;
-  --tone-2: #e88aab;
-  --tone-3: #e9a06a;
-  --tone-4: #7cc796;
-  --tone-5: #d9b468;
+  --tone-0: #9bb0c7;
+  --tone-1: #38bdf8;
+  --tone-2: #a78bfa;
+  --tone-3: #34d399;
+  --tone-4: #60a5fa;
+  --tone-5: #f5b864;
 }
 
 kbd {

@@ -17,7 +17,7 @@ func newEnvWithStatic(t *testing.T) *testEnv {
 	t.Helper()
 	static := fstest.MapFS{
 		"index.html": &fstest.MapFile{
-			Data: []byte("<!doctype html>\n<html lang=\"zh-CN\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"robots\" content=\"noindex, nofollow\" />\n    <title>青简 Qingjian</title>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n  </body>\n</html>"),
+			Data: []byte("<!doctype html>\n<html lang=\"zh-CN\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"robots\" content=\"noindex, nofollow\" />\n    <title>Cairn</title>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n  </body>\n</html>"),
 		},
 	}
 	cfg := Config{DataDir: t.TempDir(), AdminPassword: "pw", MaxUploadMB: 10, TrashDays: 30, Version: "1.2.0"}
@@ -82,8 +82,8 @@ func TestShareSEOAndMarkdown(t *testing.T) {
 		t.Fatalf("share HTML: %d %q", code, hdr.Get("X-Robots-Tag"))
 	}
 	for _, want := range []string{
-		"<title>部署指南 - 青简</title>",
-		`property="og:title" content="部署指南 - 青简"`,
+		"<title>部署指南 - Cairn</title>",
+		`property="og:title" content="部署指南 - Cairn"`,
 		`type="text/markdown"`,
 		"容器化部署说明",
 		`application/ld+json`,

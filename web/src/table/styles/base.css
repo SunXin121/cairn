@@ -1,5 +1,5 @@
 /* =====================================================================
-   多维表格 — follows Qingjian's appearance tokens (--accent, --bg-*, --border-*)
+   多维表格 — follows Cairn's appearance tokens (--accent, --bg-*, --border-*)
    ===================================================================== */
 :root {
   --bt-blue: var(--accent);

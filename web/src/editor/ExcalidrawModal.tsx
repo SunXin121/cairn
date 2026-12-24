@@ -1,15 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { uploadFile } from '../api'
+import { getConfig, uploadFile } from '../api'
 import { confirmDialog, toast } from '../components/dialog'
 import { parseDrawing, prefersDark } from './previews'
 
 type ExcalidrawModule = typeof import('@excalidraw/excalidraw')
 
+const DEFAULT_EXCALIDRAW_CDN = 'https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.18.1/dist/prod/'
+
 let modP: Promise<ExcalidrawModule> | null = null
-function loadExcalidraw() {
-  ;(window as any).EXCALIDRAW_ASSET_PATH = '/excalidraw-assets/'
-  modP ??= Promise.all([import('@excalidraw/excalidraw'), import('@excalidraw/excalidraw/index.css')]).then(([m]) => m)
+async function loadExcalidraw() {
+  if (!modP) {
+    let assetUrl = DEFAULT_EXCALIDRAW_CDN
+    try {
+      const cfg = await getConfig()
+      if (cfg.excalidraw_url) assetUrl = cfg.excalidraw_url
+    } catch {
+      /* use default CDN (Excalidraw also includes built-in esm.sh fallback per font face) */
+    }
+    ;(window as any).EXCALIDRAW_ASSET_PATH = assetUrl
+    modP = Promise.all([import('@excalidraw/excalidraw'), import('@excalidraw/excalidraw/index.css')]).then(([m]) => m)
+  }
   return modP
 }
 

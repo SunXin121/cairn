@@ -24,6 +24,7 @@ import {
   RepoMark,
 } from '../components/icons'
 import Outline, { parseHeadings } from '../components/Outline'
+import ShareMarkdownView from '../components/ShareMarkdownView'
 import { Crumb } from '../components/page'
 import { Crumbs } from '../components/PageHeader'
 import { Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
@@ -31,10 +32,8 @@ import { useWindowed } from '../components/useWindowed'
 import { onAppEvent } from '../events'
 import { plainExcerpt, setPageMeta } from '../seo'
 import { childrenMap, nodeTitle, untitled } from '../store'
-import { setEmbedSource } from '../table/embed'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
 
-const Editor = lazy(() => import('../editor/Editor'))
 const SharedTable = lazy(() => import('../table/SharedTable'))
 
 const reInternalDoc = /^\/r\/[^/]+\/[dt]\/([0-9a-z]+)\/?$/
@@ -45,13 +44,6 @@ export default function SharePage() {
   const [state, setState] = useState<'loading' | 'password' | 'error' | 'ready'>('loading')
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    setEmbedSource(
-      (id, viewId) => shareApi.table(token, id, viewId),
-      () => null,
-    )
-  }, [token])
-
   const load = useCallback(async () => {
     try {
       const i = await shareApi.info(token)
@@ -60,11 +52,11 @@ export default function SharePage() {
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 401) {
         setState('password')
-        setPageMeta({ title: '受密码保护的分享 - 青简' })
+        setPageMeta({ title: '受密码保护的分享 - Cairn' })
       } else {
         setError(e.message)
         setState('error')
-        setPageMeta({ title: '无法访问分享 - 青简' })
+        setPageMeta({ title: '无法访问分享 - Cairn' })
       }
     }
   }, [token])
@@ -264,8 +256,8 @@ function SharedDoc({
         const title = untitled(d.title)
         const path = isCollection ? `/s/${token}/${docId}` : `/s/${token}`
         setPageMeta({
-          title: repoHomeTitle ? `${title} · ${repoHomeTitle} - 青简` : `${title} - 青简`,
-          description: plainExcerpt(d.markdown) || `${title} — 青简分享文档。`,
+          title: repoHomeTitle ? `${title} · ${repoHomeTitle} - Cairn` : `${title} - Cairn`,
+          description: plainExcerpt(d.markdown) || `${title} — Cairn 分享文档。`,
           robots: allowIndexing ? 'index, follow' : 'noindex, nofollow',
           canonical: `${location.origin}${path}`,
           markdownAlternate: `${path}.md`,
@@ -324,9 +316,7 @@ function SharedDoc({
               <div className="mb-8 flex items-center gap-3 text-[12px] text-ink-4">
                 <time dateTime={new Date(doc.updated_at).toISOString()}>更新于 {formatTime(doc.updated_at)}</time>
               </div>
-              <Suspense fallback={<Loading />}>
-                <Editor key={doc.id} value={doc.markdown} readonly />
-              </Suspense>
+              <ShareMarkdownView key={doc.id} markdown={doc.markdown} shareToken={token} />
 
               {(prevDoc || nextDoc) && (
                 <nav aria-label="上下篇文档导航" className="mt-16 grid gap-3 border-t border-line-subtle pt-6 sm:grid-cols-2">
@@ -390,8 +380,8 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
     setSidebarOpen(false)
     if (!docId) {
       setPageMeta({
-        title: `${repoName} - 青简`,
-        description: info.repo?.description || `${repoName} — 青简分享目录。`,
+        title: `${repoName} - Cairn`,
+        description: info.repo?.description || `${repoName} — Cairn 分享目录。`,
         robots: allowIndexing ? 'index, follow' : 'noindex, nofollow',
         canonical: `${location.origin}/s/${token}`,
         markdownAlternate: `/s/${token}.md`,
@@ -406,9 +396,11 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
   const current = nodes?.find((n) => n.id === docId)
 
   useEffect(() => {
-    setEmbedSource(
-      (id, viewId) => shareApi.table(token, id, viewId),
-      (t, view) => (ids.has(t.id) ? `${base}/${t.id}?view=${view}` : null),
+    import('../table/embed').then((m) =>
+      m.setEmbedSource(
+        (id, viewId) => shareApi.table(token, id, viewId),
+        (t, view) => (ids.has(t.id) ? `${base}/${t.id}?view=${view}` : null),
+      ),
     )
     return onAppEvent('qj-nav', (path) => navigate(path))
   }, [token, ids, base, navigate])
@@ -596,7 +588,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           )}
         </div>
         <div className="flex h-10 shrink-0 items-center justify-center gap-1.5 border-t border-line-subtle pb-(--safe-b) text-[11.5px] text-ink-4">
-          <Logo size={14} className="rounded-[4px]" /> 青简 · 只读
+          <Logo size={14} className="rounded-[4px]" /> Cairn · 只读
         </div>
       </aside>
       <div className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')} onClick={() => setSidebarOpen(false)} />

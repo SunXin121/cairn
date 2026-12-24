@@ -99,7 +99,7 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
   }
 
   useEffect(() => {
-    setPageMeta({ title: `${table.title.trim() || '未命名表格'} - 青简` })
+    setPageMeta({ title: `${table.title.trim() || '未命名表格'} - Cairn` })
   }, [table.title])
 
   useEffect(() => {

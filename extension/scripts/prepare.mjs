@@ -1,12 +1,17 @@
 import { symlink, lstat, readlink, readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Upstream bundle tests resolve tools from the original monorepo root. Keep the
 // source tree unchanged and point that root at this extension's installed tools.
 const path = fileURLToPath(new URL('../vendor/edgeever/node_modules', import.meta.url))
+const expectedTarget = resolve(dirname(path), '../../node_modules')
 try {
   const stat = await lstat(path)
-  if (!stat.isSymbolicLink() || await readlink(path) !== '../../node_modules') throw new Error('Unexpected vendor node_modules; refusing to overwrite')
+  const actualTarget = resolve(dirname(path), await readlink(path))
+  if (!stat.isSymbolicLink() || actualTarget.toLowerCase() !== expectedTarget.toLowerCase()) {
+    throw new Error('Unexpected vendor node_modules; refusing to overwrite')
+  }
 } catch (error) {
   if (error.code !== 'ENOENT') throw error
   await symlink('../../node_modules', path, 'junction')

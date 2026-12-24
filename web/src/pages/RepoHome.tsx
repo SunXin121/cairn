@@ -49,7 +49,7 @@ export default function RepoHome() {
   }, [repoId])
 
   useEffect(() => {
-    if (repo) setPageMeta({ title: `${repo.name} - 青简`, description: repo.description })
+    if (repo) setPageMeta({ title: `${repo.name} - Cairn`, description: repo.description })
   }, [repo])
 
   const nodes = useMemo(() => (treeRepoId === repoId ? tree : []), [treeRepoId, repoId, tree])

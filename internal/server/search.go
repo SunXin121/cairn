@@ -39,14 +39,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if r := []rune(q); len(r) > 200 {
 		q = string(r[:200])
 	}
-	var hits []SearchHit
-	var err error
-	// trigram tokenizer needs >= 3 characters per term; fall back to LIKE for short queries
-	if minTermLen(q) >= 3 {
-		hits, err = s.searchFTS(q)
-	} else {
-		hits, err = s.searchLike(q)
-	}
+	hits, err := s.searchDocs(q)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -55,6 +48,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		out = hits
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) searchDocs(q string) ([]SearchHit, error) {
+	if minTermLen(q) >= 3 {
+		return s.searchFTS(q)
+	}
+	return s.searchLike(q)
 }
 
 func minTermLen(q string) int {
@@ -95,15 +95,42 @@ FROM docs_fts f`+searchJoin+` AND docs_fts MATCH ? ORDER BY bm25(docs_fts, 0, 8,
 
 func (s *Server) searchLike(q string) ([]SearchHit, error) {
 	terms := strings.Fields(q)
+	var longTerms []string
+	var shortTerms []string
+	for _, t := range terms {
+		if utf8.RuneCountInString(t) >= 3 {
+			longTerms = append(longTerms, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
+		} else {
+			shortTerms = append(shortTerms, t)
+		}
+	}
 	where := ""
 	args := []any{}
-	for _, t := range terms {
-		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(t)
-		where += ` AND (f.title LIKE ? ESCAPE '\' OR f.body LIKE ? ESCAPE '\')`
-		args = append(args, "%"+esc+"%", "%"+esc+"%")
+	// When a query mixes >=3-char terms and 1-2 char CJK terms (e.g. "性能优化 方案"),
+	// intersect with FTS5 trigram MATCH first so SQLite narrows candidates via the inverted index!
+	if len(longTerms) > 0 {
+		where += ` AND docs_fts MATCH ?`
+		args = append(args, strings.Join(longTerms, " "))
 	}
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, f.body, n.updated_at FROM docs_fts f`+searchJoin+where+
-		` ORDER BY (f.title LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 50`, append(args, args[0])...)
+	likeRepl := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	firstLike := "%" + likeRepl.Replace(terms[0]) + "%"
+	for _, t := range shortTerms {
+		pat := "%" + likeRepl.Replace(t) + "%"
+		where += ` AND (f.title LIKE ? ESCAPE '\' OR f.body LIKE ? ESCAPE '\')`
+		args = append(args, pat, pat)
+	}
+	// Extract only a bounded ~240-character window around the first match inside SQLite in C
+	// instead of transferring 50 multi-megabyte document bodies into Go heap memory!
+	queryArgs := append([]any{terms[0], terms[0]}, args...)
+	queryArgs = append(queryArgs, firstLike)
+	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
+  CASE
+    WHEN instr(lower(f.body), lower(?)) > 80 THEN '…' || substr(f.body, instr(lower(f.body), lower(?)) - 60, 220)
+    ELSE substr(f.body, 1, 240)
+  END,
+  n.updated_at
+FROM docs_fts f`+searchJoin+where+
+		` ORDER BY (f.title LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 50`, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -111,11 +138,11 @@ func (s *Server) searchLike(q string) ([]SearchHit, error) {
 	var out []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var body string
-		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Type, &body, &h.UpdatedAt); err != nil {
+		var window string
+		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Type, &window, &h.UpdatedAt); err != nil {
 			return nil, err
 		}
-		h.Snippet = makeSnippet(body, terms[0])
+		h.Snippet = makeSnippet(window, terms[0])
 		out = append(out, h)
 	}
 	return out, rows.Err()

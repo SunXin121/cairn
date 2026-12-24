@@ -1,8 +1,10 @@
 package server
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"regexp"
@@ -10,56 +12,173 @@ import (
 	"sync"
 )
 
-// Icon sets ship with the frontend as icons/<prefix>.json (see web/scripts/build-icons.mjs):
+// Icon sets ship with the frontend as icons/<prefix>.json (or pre-compressed .json.gz):
 // {"width":24,"height":24,"icons":{"name":"<svg body>" | ["<body>",w,h,left,top]}}.
-// A knowledge base icon "prefix:name" is rendered from there as a standalone SVG.
+// Instead of unmarshalling entire multi-MB icon dictionaries (~6,000+ entries) into permanent
+// Go heap maps, we stream tokens on demand and cache only the tiny (~300 B) rendered SVGs.
 
 var reIconPart = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-type iconSet struct {
-	width, height float64
-	icons         map[string]json.RawMessage
-}
+const maxCachedIconSVGs = 256
 
 type iconSets struct {
-	mu   sync.Mutex
-	sets map[string]*iconSet // nil value: set missing
+	mu   sync.RWMutex
+	svgs map[string]string // "prefix:name" -> rendered <svg>
 }
 
-func (c *iconSets) get(static fs.FS, prefix string) *iconSet {
+func (c *iconSets) svg(static fs.FS, prefix, name string) string {
+	if static == nil {
+		return ""
+	}
+	key := prefix + ":" + name
+	c.mu.RLock()
+	if hit, ok := c.svgs[key]; ok {
+		c.mu.RUnlock()
+		return hit
+	}
+	c.mu.RUnlock()
+
+	rendered := readSingleIconSVG(static, prefix, name)
+	if rendered == "" {
+		return ""
+	}
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if set, ok := c.sets[prefix]; ok {
-		return set
+	if c.svgs == nil || len(c.svgs) >= maxCachedIconSVGs {
+		c.svgs = make(map[string]string, 32)
 	}
-	if c.sets == nil {
-		c.sets = map[string]*iconSet{}
+	c.svgs[key] = rendered
+	c.mu.Unlock()
+	return rendered
+}
+
+func openIconSetStream(static fs.FS, prefix string) (io.ReadCloser, error) {
+	if f, err := static.Open("icons/" + prefix + ".json.gz"); err == nil {
+		zr, zerr := gzip.NewReader(f)
+		if zerr != nil {
+			f.Close()
+			return nil, zerr
+		}
+		return &gzipFileCloser{Reader: zr, file: f}, nil
 	}
-	var set *iconSet
-	if static != nil {
-		if raw, err := fs.ReadFile(static, "icons/"+prefix+".json"); err == nil {
-			var data struct {
-				Width  float64                    `json:"width"`
-				Height float64                    `json:"height"`
-				Icons  map[string]json.RawMessage `json:"icons"`
-			}
-			if json.Unmarshal(raw, &data) == nil {
-				set = &iconSet{width: data.Width, height: data.Height, icons: data.Icons}
+	return static.Open("icons/" + prefix + ".json")
+}
+
+type gzipFileCloser struct {
+	*gzip.Reader
+	file io.Closer
+}
+
+func (g *gzipFileCloser) Close() error {
+	err1 := g.Reader.Close()
+	err2 := g.file.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
+	}
+	depth := 1
+	for depth > 0 {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := t.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
 			}
 		}
 	}
-	c.sets[prefix] = set
-	return set
+	return nil
 }
 
-// svg renders one icon, or "" when the set has no such icon.
-func (set *iconSet) svg(name string) string {
-	raw, ok := set.icons[name]
-	if !ok {
+func readSingleIconSVG(static fs.FS, prefix, name string) string {
+	rc, err := openIconSetStream(static, prefix)
+	if err != nil {
+		return ""
+	}
+	defer rc.Close()
+
+	dec := json.NewDecoder(rc)
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return ""
+	}
+
+	var width, height float64
+	var targetRaw json.RawMessage
+
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		key, _ := kt.(string)
+		switch key {
+		case "width":
+			if dec.Decode(&width) != nil {
+				return ""
+			}
+		case "height":
+			if dec.Decode(&height) != nil {
+				return ""
+			}
+		case "icons":
+			open, err := dec.Token()
+			if err != nil || open != json.Delim('{') {
+				return ""
+			}
+			for dec.More() {
+				ikt, err := dec.Token()
+				if err != nil {
+					return ""
+				}
+				ik, _ := ikt.(string)
+				if ik == name {
+					if dec.Decode(&targetRaw) != nil {
+						return ""
+					}
+					if width > 0 && height > 0 {
+						return formatIconSVG(width, height, targetRaw)
+					}
+				} else if skipJSONValue(dec) != nil {
+					return ""
+				}
+			}
+			if _, err := dec.Token(); err != nil {
+				return ""
+			}
+		default:
+			if skipJSONValue(dec) != nil {
+				return ""
+			}
+		}
+		if len(targetRaw) > 0 && width > 0 && height > 0 {
+			return formatIconSVG(width, height, targetRaw)
+		}
+	}
+	return ""
+}
+
+func formatIconSVG(setW, setH float64, raw json.RawMessage) string {
+	if len(raw) == 0 {
 		return ""
 	}
 	var body string
-	w, h, left, top := set.width, set.height, 0.0, 0.0
+	w, h, left, top := setW, setH, 0.0, 0.0
 	if json.Unmarshal(raw, &body) != nil {
 		var parts []any
 		if json.Unmarshal(raw, &parts) != nil || len(parts) != 5 {
@@ -83,12 +202,7 @@ func (s *Server) serveIcon(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	set := s.icons.get(s.static, prefix)
-	if set == nil {
-		http.NotFound(w, r)
-		return
-	}
-	svg := set.svg(name)
+	svg := s.icons.svg(s.static, prefix, name)
 	if svg == "" {
 		http.NotFound(w, r)
 		return

@@ -54,11 +54,14 @@ func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
-		Markdown      *string `json:"markdown"`
-		Title         *string `json:"title"`
-		BaseUpdatedAt *int64  `json:"base_updated_at"`
-		Force         bool    `json:"force"`
-		Snapshot      bool    `json:"snapshot"`
+		Markdown       *string `json:"markdown"`
+		Delta          *string `json:"delta"`
+		DeltaBaseLen   *int    `json:"delta_base_len"`
+		DeltaTargetLen *int    `json:"delta_target_len"`
+		Title          *string `json:"title"`
+		BaseUpdatedAt  *int64  `json:"base_updated_at"`
+		Force          bool    `json:"force"`
+		Snapshot       bool    `json:"snapshot"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
@@ -91,6 +94,15 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Markdown != nil {
 			md = *in.Markdown
+		} else if in.Delta != nil {
+			if in.BaseUpdatedAt == nil || *in.BaseUpdatedAt != contentUpdated || (in.DeltaBaseLen != nil && *in.DeltaBaseLen != len(md)) {
+				return errStatus(http.StatusPreconditionFailed, "增量基准不匹配")
+			}
+			patched, derr := applyDelta(md, *in.Delta)
+			if derr != nil || (in.DeltaTargetLen != nil && len(patched) != *in.DeltaTargetLen) {
+				return errStatus(http.StatusPreconditionFailed, "增量校验失败")
+			}
+			md = patched
 		}
 		if err := renameLinks(tx, id, n.Type, oldTitle, n.Title); err != nil {
 			return err

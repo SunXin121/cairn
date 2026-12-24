@@ -4,6 +4,10 @@ bin
 web/node_modules
 web/dist
 web/public/excalidraw-assets
+web/public/icons
+extension
+docs
+/*.md
+Makefile
 .env
 .github
-web/public/icons

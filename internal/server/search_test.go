@@ -56,4 +56,23 @@ func TestSearchFindsTableRecords(t *testing.T) {
 			t.Fatalf("search %q: %d %s", q, code, raw)
 		}
 	}
+
+	// Verify row-level incremental search cache: editing 1 record marks only that row dirty
+	var dirtyBefore int
+	e.srv.db.QueryRow(`SELECT COUNT(*) FROM bt_record_search WHERE table_node_id = ? AND dirty = 1`, id).Scan(&dirtyBefore)
+	if dirtyBefore != 0 {
+		t.Fatalf("expected 0 dirty rows after indexing, got %d", dirtyBefore)
+	}
+	e.ops(id, map[string]any{"op": "record.update", "id": "rec0000001", "data": map[string]any{primary: "采购边缘网关"}})
+	var dirtyAfter int
+	e.srv.db.QueryRow(`SELECT COUNT(*) FROM bt_record_search WHERE table_node_id = ? AND dirty = 1`, id).Scan(&dirtyAfter)
+	if dirtyAfter != 1 {
+		t.Fatalf("expected only 1 dirty row after single-cell edit, got %d", dirtyAfter)
+	}
+	e.srv.indexPending(now() + tableIndexDelay.Milliseconds() + 1)
+	// Mixed query combining >=3-char FTS term ("边缘网关") with 2-char CJK term ("进行")
+	code, raw := e.raw(e.admin, "GET", "/api/search?q=边缘网关+进行", nil)
+	if code != 200 || !strings.Contains(string(raw), id) {
+		t.Fatalf("mixed FTS+LIKE search failed: %d %s", code, raw)
+	}
 }

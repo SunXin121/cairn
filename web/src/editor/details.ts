@@ -32,8 +32,8 @@ interface MdNode {
 }
 
 const BLOCK_PARENTS = new Set(['root', 'listItem', 'blockquote', 'footnoteDefinition', 'details'])
-const OPEN_TAG = /^<details(\s[^>]*)?>/i
-const CLOSE_TAG = /^<\/details\s*>/i
+const OPEN_TAG_STICKY = /<details(\s[^>]*)?>/iy
+const CLOSE_TAG_STICKY = /<\/details\s*>/iy
 const OPEN_ATTR = /\bopen(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/i
 const SUMMARY_LEAD = /^\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>/i
 const CLOSE_ONLY = /^\s*<\/details\s*>\s*$/i
@@ -110,23 +110,35 @@ function scanHtmlTags(html: string): HtmlSegment[] {
 
   while (i < html.length) {
     if (atLineStart) {
-      const lineEnd = html.indexOf('\n', i)
-      const end = lineEnd < 0 ? html.length : lineEnd
-      const line = html.slice(i, end)
-      const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-      if (fence !== null) {
-        if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && line.slice(fm[0].length).trim() === '') {
-          fence = null
+      // Fast pre-check: skip line slicing unless line starts with 0-3 spaces followed by ` or ~
+      let sp = i
+      while (sp < html.length && sp - i < 3 && html[sp] === ' ') sp++
+      const fc = html[sp]
+      if (fence !== null || fc === '`' || fc === '~') {
+        const lineEnd = html.indexOf('\n', i)
+        const end = lineEnd < 0 ? html.length : lineEnd
+        if (fc === '`' || fc === '~') {
+          const line = html.slice(i, end)
+          const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+          if (fence !== null) {
+            if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && line.slice(fm[0].length).trim() === '') {
+              fence = null
+            }
+            i = lineEnd < 0 ? html.length : lineEnd + 1
+            atLineStart = true
+            continue
+          }
+          if (fm) {
+            fence = fm[1]
+            i = lineEnd < 0 ? html.length : lineEnd + 1
+            atLineStart = true
+            continue
+          }
+        } else if (fence !== null) {
+          i = lineEnd < 0 ? html.length : lineEnd + 1
+          atLineStart = true
+          continue
         }
-        i = lineEnd < 0 ? html.length : lineEnd + 1
-        atLineStart = true
-        continue
-      }
-      if (fm) {
-        fence = fm[1]
-        i = lineEnd < 0 ? html.length : lineEnd + 1
-        atLineStart = true
-        continue
       }
     }
 
@@ -143,8 +155,8 @@ function scanHtmlTags(html: string): HtmlSegment[] {
         atLineStart = false
         continue
       }
-      const rest = html.slice(i)
-      const open = OPEN_TAG.exec(rest)
+      OPEN_TAG_STICKY.lastIndex = i
+      const open = OPEN_TAG_STICKY.exec(html)
       if (open) {
         flush(i)
         out.push({ kind: 'open', open: Boolean(open[1] && OPEN_ATTR.test(open[1])), raw: open[0] })
@@ -153,7 +165,8 @@ function scanHtmlTags(html: string): HtmlSegment[] {
         atLineStart = false
         continue
       }
-      const close = CLOSE_TAG.exec(rest)
+      CLOSE_TAG_STICKY.lastIndex = i
+      const close = CLOSE_TAG_STICKY.exec(html)
       if (close) {
         flush(i)
         out.push({ kind: 'close', raw: close[0] })

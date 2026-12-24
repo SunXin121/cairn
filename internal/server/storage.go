@@ -1,10 +1,13 @@
 package server
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -27,29 +30,95 @@ func collectRefs(md string, refs map[string]bool) {
 	}
 }
 
-// referencedAttachments includes repo icons, trashed content and all history
-// versions, so restoring a knowledge base or version never yields a broken image.
-func (s *Server) referencedAttachments() (map[string]bool, error) {
-	refs := map[string]bool{}
-	for _, q := range []string{`SELECT icon FROM repos`, `SELECT markdown FROM doc_contents`, `SELECT markdown FROM doc_versions`, `SELECT data FROM bt_records`} {
-		rows, err := s.db.Query(q)
+// syncAttachmentRefs incrementally indexes only the rows touched since the last check
+// (recorded automatically by SQLite triggers in attachment_dirty), then reads the compact
+// attachment_refs index in O(referenced_attachments) instead of regex-scanning 4 full tables.
+func (s *Server) syncAttachmentRefs() error {
+	return s.withTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT source_kind, source_id FROM attachment_dirty`)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		type dirtyItem struct{ kind, id string }
+		var dirty []dirtyItem
 		for rows.Next() {
-			var md string
-			if err := rows.Scan(&md); err != nil {
+			var it dirtyItem
+			if err := rows.Scan(&it.kind, &it.id); err != nil {
 				rows.Close()
-				return nil, err
+				return err
 			}
-			collectRefs(md, refs)
+			dirty = append(dirty, it)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(dirty) == 0 {
+			return nil
+		}
+		for _, it := range dirty {
+			if _, err := tx.Exec(`DELETE FROM attachment_refs WHERE source_kind = ? AND source_id = ?`, it.kind, it.id); err != nil {
+				return err
+			}
+			var text string
+			var qerr error
+			switch it.kind {
+			case "repo":
+				qerr = tx.QueryRow(`SELECT icon FROM repos WHERE id = ?`, it.id).Scan(&text)
+			case "doc":
+				qerr = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, it.id).Scan(&text)
+			case "ver":
+				vid, perr := strconv.ParseInt(it.id, 10, 64)
+				if perr != nil {
+					qerr = sql.ErrNoRows
+				} else {
+					qerr = tx.QueryRow(`SELECT markdown FROM doc_versions WHERE id = ?`, vid).Scan(&text)
+				}
+			case "rec":
+				qerr = tx.QueryRow(`SELECT data FROM bt_records WHERE id = ?`, it.id).Scan(&text)
+			default:
+				qerr = sql.ErrNoRows
+			}
+			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+				return qerr
+			}
+			if qerr == nil && text != "" {
+				found := map[string]bool{}
+				collectRefs(text, found)
+				for attID := range found {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO attachment_refs(source_kind, source_id, att_id) VALUES(?,?,?)`, it.kind, it.id, attID); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.Exec(`DELETE FROM attachment_dirty WHERE source_kind = ? AND source_id = ?`, it.kind, it.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// referencedAttachments includes repo icons, trashed content and all history
+// versions, so restoring a knowledge base or version never yields a broken image.
+func (s *Server) referencedAttachments() (map[string]bool, error) {
+	if err := s.syncAttachmentRefs(); err != nil {
+		return nil, err
+	}
+	refs := map[string]bool{}
+	rows, err := s.db.Query(`SELECT DISTINCT att_id FROM attachment_refs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
+		refs[id] = true
 	}
-	return refs, nil
+	return refs, rows.Err()
 }
 
 type attRow struct {

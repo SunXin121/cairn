@@ -287,10 +287,22 @@ func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "more": more})
 }
 
-// purgeDeletedRecordHistory drops the log of records deleted before cutoff (ms).
+const maxLiveRecordHistory = 200
+
+// purgeDeletedRecordHistory drops the log of records deleted before cutoff (ms) and caps
+// per-record history entries on heavily edited live records so bt_record_history stays bounded.
 func purgeDeletedRecordHistory(tx *sql.Tx, cutoff int64) error {
-	_, err := tx.Exec(`DELETE FROM bt_record_history
+	if _, err := tx.Exec(`DELETE FROM bt_record_history
 WHERE record_id NOT IN (SELECT id FROM bt_records)
-  AND record_id IN (SELECT record_id FROM bt_record_history GROUP BY record_id HAVING MAX(updated_at) < ?)`, cutoff)
+  AND record_id IN (SELECT record_id FROM bt_record_history GROUP BY record_id HAVING MAX(updated_at) < ?)`, cutoff); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM bt_record_history
+WHERE id IN (
+  SELECT id FROM (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY table_node_id, record_id ORDER BY id DESC) AS rn
+    FROM bt_record_history
+  ) WHERE rn > ?
+)`, maxLiveRecordHistory)
 	return err
 }

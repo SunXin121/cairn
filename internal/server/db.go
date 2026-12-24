@@ -218,16 +218,147 @@ CREATE TABLE mcp_oauth_codes (
   expires_at     INTEGER NOT NULL
 );
 `,
+	// Performance & footprint indexes:
+	// 1. (table_node_id, seq) index for O(1) autonumber allocation & history pruning index
+	// 2. Pre-stored backlink snippet column on doc_links to avoid scanning full doc_contents
+	// 3. Row-level incremental search text cache for Bitable records (bt_record_search)
+	// 4. Trigger-maintained attachment reference index (attachment_refs + attachment_dirty)
+	`
+CREATE INDEX IF NOT EXISTS bt_records_table_seq ON bt_records(table_node_id, seq);
+CREATE INDEX IF NOT EXISTS bt_record_history_table_rec ON bt_record_history(table_node_id, record_id, id);
+ALTER TABLE doc_links ADD COLUMN snippet TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE bt_record_search (
+  table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  record_id     TEXT NOT NULL,
+  sort          REAL NOT NULL DEFAULT 0,
+  seq           INTEGER NOT NULL DEFAULT 0,
+  line          TEXT NOT NULL DEFAULT '',
+  dirty         INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (table_node_id, record_id)
+) WITHOUT ROWID;
+CREATE INDEX bt_record_search_dirty ON bt_record_search(table_node_id, dirty);
+
+INSERT OR IGNORE INTO bt_record_search(table_node_id, record_id, sort, seq, dirty)
+  SELECT table_node_id, id, sort, seq, 1 FROM bt_records;
+
+CREATE TRIGGER trg_bt_rec_search_ins AFTER INSERT ON bt_records BEGIN
+  INSERT INTO bt_record_search(table_node_id, record_id, sort, seq, line, dirty)
+  VALUES (NEW.table_node_id, NEW.id, NEW.sort, NEW.seq, '', 1)
+  ON CONFLICT(table_node_id, record_id) DO UPDATE SET sort = excluded.sort, seq = excluded.seq, dirty = 1;
+END;
+CREATE TRIGGER trg_bt_rec_search_upd AFTER UPDATE ON bt_records BEGIN
+  INSERT INTO bt_record_search(table_node_id, record_id, sort, seq, line, dirty)
+  VALUES (NEW.table_node_id, NEW.id, NEW.sort, NEW.seq, '', 1)
+  ON CONFLICT(table_node_id, record_id) DO UPDATE SET
+    sort = excluded.sort,
+    seq = excluded.seq,
+    dirty = CASE WHEN OLD.data IS NOT NEW.data THEN 1 ELSE bt_record_search.dirty END;
+END;
+CREATE TRIGGER trg_bt_rec_search_del AFTER DELETE ON bt_records BEGIN
+  DELETE FROM bt_record_search WHERE table_node_id = OLD.table_node_id AND record_id = OLD.id;
+END;
+CREATE TRIGGER trg_bt_field_search_upd AFTER UPDATE OF type, options ON bt_fields BEGIN
+  UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = NEW.table_node_id;
+END;
+CREATE TRIGGER trg_bt_field_search_del AFTER DELETE ON bt_fields BEGIN
+  UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = OLD.table_node_id;
+END;
+
+CREATE TABLE attachment_refs (
+  source_kind TEXT NOT NULL,
+  source_id   TEXT NOT NULL,
+  att_id      TEXT NOT NULL,
+  PRIMARY KEY (source_kind, source_id, att_id)
+) WITHOUT ROWID;
+CREATE INDEX attachment_refs_att ON attachment_refs(att_id);
+
+CREATE TABLE attachment_dirty (
+  source_kind TEXT NOT NULL,
+  source_id   TEXT NOT NULL,
+  PRIMARY KEY (source_kind, source_id)
+) WITHOUT ROWID;
+
+INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+  SELECT 'repo', id FROM repos WHERE instr(icon, '/files/') > 0;
+INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+  SELECT 'doc', node_id FROM doc_contents WHERE instr(markdown, '/files/') > 0 OR instr(markdown, '"scene"') > 0 OR instr(markdown, '"svg"') > 0;
+INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+  SELECT 'ver', CAST(id AS TEXT) FROM doc_versions WHERE instr(markdown, '/files/') > 0 OR instr(markdown, '"scene"') > 0 OR instr(markdown, '"svg"') > 0;
+INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+  SELECT 'rec', id FROM bt_records WHERE instr(data, '/files/') > 0;
+
+CREATE TRIGGER trg_att_repo_ins AFTER INSERT ON repos
+WHEN instr(NEW.icon, '/files/') > 0 BEGIN
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('repo', NEW.id);
+END;
+CREATE TRIGGER trg_att_repo_upd AFTER UPDATE OF icon ON repos BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'repo' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'repo' AND source_id = OLD.id;
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+    SELECT 'repo', NEW.id WHERE instr(NEW.icon, '/files/') > 0;
+END;
+CREATE TRIGGER trg_att_repo_del AFTER DELETE ON repos BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'repo' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'repo' AND source_id = OLD.id;
+END;
+
+CREATE TRIGGER trg_att_doc_ins AFTER INSERT ON doc_contents
+WHEN instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0 BEGIN
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('doc', NEW.node_id);
+END;
+CREATE TRIGGER trg_att_doc_upd AFTER UPDATE OF markdown ON doc_contents BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'doc' AND source_id = OLD.node_id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'doc' AND source_id = OLD.node_id;
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+    SELECT 'doc', NEW.node_id WHERE instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0;
+END;
+CREATE TRIGGER trg_att_doc_del AFTER DELETE ON doc_contents BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'doc' AND source_id = OLD.node_id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'doc' AND source_id = OLD.node_id;
+END;
+
+CREATE TRIGGER trg_att_ver_ins AFTER INSERT ON doc_versions
+WHEN instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0 BEGIN
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('ver', CAST(NEW.id AS TEXT));
+END;
+CREATE TRIGGER trg_att_ver_upd AFTER UPDATE OF markdown ON doc_versions BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
+  DELETE FROM attachment_dirty WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+    SELECT 'ver', CAST(NEW.id AS TEXT) WHERE instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0;
+END;
+CREATE TRIGGER trg_att_ver_del AFTER DELETE ON doc_versions BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
+  DELETE FROM attachment_dirty WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
+END;
+
+CREATE TRIGGER trg_att_rec_ins AFTER INSERT ON bt_records
+WHEN instr(NEW.data, '/files/') > 0 BEGIN
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('rec', NEW.id);
+END;
+CREATE TRIGGER trg_att_rec_upd AFTER UPDATE OF data ON bt_records BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'rec' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'rec' AND source_id = OLD.id;
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+    SELECT 'rec', NEW.id WHERE instr(NEW.data, '/files/') > 0;
+END;
+CREATE TRIGGER trg_att_rec_del AFTER DELETE ON bt_records BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'rec' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'rec' AND source_id = OLD.id;
+END;
+`,
 }
 
 func openDB(dataDir string) (*sql.DB, error) {
 	path := filepath.Join(dataDir, "qingjian.db")
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(2)
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, err

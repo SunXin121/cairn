@@ -1,6 +1,6 @@
 # 字体来源
 
-青简的在线正文字体选项对照 [edgeever 字体目录](https://github.com/tianma-if/edgeever/blob/main/packages/shared/src/font-catalog-data.ts) 与 [早期正文字体目录](https://github.com/tianma-if/edgeever/blob/main/packages/shared/src/font-defaults.ts)，包含 24 款目录字体和 3 款早期字体。加载器为青简独立实现，不依赖 edgeever 的运行时代码。
+Cairn 的在线正文字体选项对照 [edgeever 字体目录](https://github.com/tianma-if/edgeever/blob/main/packages/shared/src/font-catalog-data.ts) 与 [早期正文字体目录](https://github.com/tianma-if/edgeever/blob/main/packages/shared/src/font-defaults.ts)，包含 24 款目录字体和 3 款早期字体。加载器为 Cairn 独立实现，不依赖 edgeever 的运行时代码。
 
 字体在选中后从固定版本的公开来源加载；不会在打开设置时下载所有字体。字体文件保持原样，不转换或重新分片。浏览器可按 unicode-range 下载分片，并使用正常的 HTTP 缓存。字体来源无法访问时使用系统字体，可在设置中重试。西文字体未覆盖的中文字符也使用系统字体。字体请求不携带笔记正文。
 

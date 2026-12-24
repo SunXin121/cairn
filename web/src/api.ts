@@ -203,6 +203,7 @@ export interface Backlink {
 export interface ClientConfig {
   version: string
   drawio_url: string
+  excalidraw_url?: string
   max_upload_mb: number
   trash_days: number
   /** a PlantUML server is configured */
@@ -278,7 +279,16 @@ export const api = {
   doc: (id: string) => request<Doc>('GET', `/api/docs/${id}`),
   saveDoc: (
     id: string,
-    body: { markdown?: string; title?: string; base_updated_at?: number; force?: boolean; snapshot?: boolean },
+    body: {
+      markdown?: string
+      delta?: string
+      delta_base_len?: number
+      delta_target_len?: number
+      title?: string
+      base_updated_at?: number
+      force?: boolean
+      snapshot?: boolean
+    },
   ) => request<{ updated_at: number; title: string }>('PUT', `/api/docs/${id}`, body),
   versions: (id: string) => request<Version[]>('GET', `/api/docs/${id}/versions`),
   version: (vid: number) => request<Version>('GET', `/api/versions/${vid}`),

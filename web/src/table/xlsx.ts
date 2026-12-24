@@ -177,10 +177,14 @@ export async function readXLSX(data: ArrayBuffer): Promise<string[][]> {
     return /h/.test(code) ? 'datetime' : 'date'
   })
   const sheet = parseXML(await text(target))
-  const rows: string[][] = []
+  const parsedRows: { order: number; cols: string[] }[] = []
+  let outOfOrder = false
+  let lastOrder = 0
+  let fallbackOrder = 0
   for (const row of kids(sheet, 'row')) {
     const out: string[] = []
     let next = 0
+    let nonEmpty = false
     for (const c of kids(row, 'c')) {
       const ref = c.getAttribute('r')
       const i = ref ? colIndex(ref) : next
@@ -196,21 +200,32 @@ export async function readXLSX(data: ArrayBuffer): Promise<string[][]> {
         const ds = dateStyle[Number(c.getAttribute('s') ?? 0)]
         s = ds && v !== '' && isFinite(Number(v)) ? fromSerial(Number(v), ds === 'datetime') : v
       }
+      // Skip empty cells so sparse high-column formatting (e.g. XFD1) never allocates thousands of empty cells
+      if (s.trim() === '' && s === '') continue
+      if (s.trim() !== '') nonEmpty = true
+      // Guard against corrupt huge column indices beyond Excel's 16,384 column limit
+      if (i < 0 || i >= 16384) continue
       while (out.length < i) out.push('')
       out[i] = s
     }
+    fallbackOrder++
     const r = Number(row.getAttribute('r'))
-    // keep row positions so blank rows inside the data do not shift anything
-    if (r > 0) while (rows.length < r - 1) rows.push([])
-    rows.push(out)
+    const order = r > 0 ? r : fallbackOrder
+    if (!nonEmpty) continue
+    if (order < lastOrder) outOfOrder = true
+    lastOrder = order
+    parsedRows.push({ order, cols: out })
   }
-  return rows.filter((r) => r.some((c) => c.trim() !== ''))
+  if (outOfOrder) parsedRows.sort((a, b) => a.order - b.order)
+  return parsedRows.map((x) => x.cols)
 }
 
 export async function importXLSX(model: TableModel, file: File, viewId?: string) {
   const rows = await readXLSX(await file.arrayBuffer())
   if (rows.length < 2) return toast('Excel 文件没有数据行')
-  const width = Math.max(...rows.map((r) => r.length))
+  // Loop instead of Math.max(...rows): spreading >65k rows overflows the JS call stack
+  let width = 0
+  for (const r of rows) if (r.length > width) width = r.length
   importRows(
     model,
     rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? '')),

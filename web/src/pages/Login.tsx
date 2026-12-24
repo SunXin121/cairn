@@ -11,7 +11,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    setPageMeta({ title: '登录 - 青简' })
+    setPageMeta({ title: '登录 - Cairn' })
   }, [])
 
   const submit = async (e: React.FormEvent) => {
@@ -39,9 +39,9 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         onSubmit={submit}
       >
         <span className="grid size-15 place-items-center rounded-[17px] border border-line-subtle bg-surface shadow-card">
-          <Logo size={36} className="rounded-[9px]" />
+          <Logo size={38} className="rounded-[10px]" />
         </span>
-        <h1 className="mt-4 mb-6 font-serif text-[27px] font-bold tracking-[0.14em] text-ink">青简</h1>
+        <h1 className="mt-4 mb-6 text-[25px] font-semibold tracking-[-0.025em] text-ink">Cairn</h1>
 
         <div className="relative w-full">
           <Input

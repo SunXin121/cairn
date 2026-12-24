@@ -25,4 +25,4 @@ lint:
 	cd web && npm run typecheck && npm run lint
 
 clean:
-	rm -rf bin web/dist/assets web/dist/index.html web/dist/excalidraw-assets
+	rm -rf bin web/dist/assets web/dist/index.html web/dist/icons web/dist/excalidraw-assets

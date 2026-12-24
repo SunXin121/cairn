@@ -405,16 +405,57 @@ func (l *linkSync) pairField(id string, options json.RawMessage) (string, error)
 		return "", err
 	}
 	sort.Slice(links, func(i, j int) bool { return links[i].rec < links[j].rec })
-	p := pairInfo{o.Table, o.Pair}
+	// Group source record IDs by target record ID so each target row is read and updated once
+	// instead of executing 2*K individual queries when many rows link to the same target.
+	byTarget := map[string][]string{}
+	var targetOrder []string
 	for _, lk := range links {
 		for _, target := range lk.ids {
-			if err := l.mirror(p, target, lk.rec, true); err != nil {
-				return "", err
+			if _, seen := byTarget[target]; !seen {
+				targetOrder = append(targetOrder, target)
 			}
+			byTarget[target] = append(byTarget[target], lk.rec)
+		}
+	}
+	p := pairInfo{o.Table, o.Pair}
+	for _, target := range targetOrder {
+		if err := l.mirrorBatch(p, target, byTarget[target]); err != nil {
+			return "", err
 		}
 	}
 	l.invalidate()
 	return setOptKeys(options, map[string]any{"pairName": nil}), nil
+}
+
+// mirrorBatch appends multiple source IDs into a target record's pair field in one read+write.
+func (l *linkSync) mirrorBatch(p pairInfo, target string, srcs []string) error {
+	data, err := recordValues(l.tx, p.table, target)
+	if err != nil || data == nil {
+		return err
+	}
+	ids := idList(data[p.pair])
+	have := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		have[id] = true
+	}
+	changed := false
+	for _, src := range srcs {
+		if !have[src] {
+			have[src] = true
+			ids = append(ids, src)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	b, _ := json.Marshal(ids)
+	_, err = l.tx.Exec(`UPDATE bt_records SET data = json_set(data, ?, json(?)), updated_at = ? WHERE id = ? AND table_node_id = ?`, `$."`+p.pair+`"`, string(b), l.t, target, p.table)
+	if l.touched == nil {
+		l.touched = map[string]bool{}
+	}
+	l.touched[p.table] = true
+	return err
 }
 
 // unpair turns the field paired with a link field into a one-way link (it keeps its values).

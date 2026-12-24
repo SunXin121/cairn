@@ -13,7 +13,7 @@ export type { ProseFont, ProseWidth } from './typography'
  * CSS variables on <html>. Everything is stored per browser in localStorage.
  */
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type Accent = 'cinnabar' | 'teal' | 'indigo' | 'celadon' | 'amber' | 'wisteria' | 'ink' | 'custom'
+export type Accent = 'fjord' | 'indigo' | 'celadon' | 'teal' | 'wisteria' | 'amber' | 'slate' | 'custom'
 export type Background = 'paper' | 'white'
 
 export interface Appearance extends Typography {
@@ -24,29 +24,29 @@ export interface Appearance extends Typography {
 }
 
 export const ACCENTS: { id: Exclude<Accent, 'custom'>; name: string; swatch: string }[] = [
-  { id: 'cinnabar', name: '朱砂', swatch: 'oklch(56% 0.15 30)' },
-  { id: 'teal', name: '黛青', swatch: 'oklch(56% 0.08 205)' },
-  { id: 'indigo', name: '靛蓝', swatch: 'oklch(56% 0.15 258)' },
-  { id: 'celadon', name: '青瓷', swatch: 'oklch(60% 0.12 155)' },
-  { id: 'amber', name: '琥珀', swatch: 'oklch(70% 0.13 75)' },
-  { id: 'wisteria', name: '紫藤', swatch: 'oklch(58% 0.15 300)' },
-  { id: 'ink', name: '松烟', swatch: 'oklch(30% 0.008 70)' },
+  { id: 'fjord', name: '晴蓝', swatch: 'oklch(57% 0.145 238)' },
+  { id: 'indigo', name: '霁蓝', swatch: 'oklch(55% 0.175 262)' },
+  { id: 'celadon', name: '翠微', swatch: 'oklch(57% 0.125 168)' },
+  { id: 'teal', name: '青黛', swatch: 'oklch(55% 0.095 205)' },
+  { id: 'wisteria', name: '鸢尾', swatch: 'oklch(57% 0.18 282)' },
+  { id: 'amber', name: '琥珀', swatch: 'oklch(68% 0.13 75)' },
+  { id: 'slate', name: '岩灰', swatch: 'oklch(34% 0.028 248)' },
 ]
 
 
 const KEY = 'qj.theme'
 const APPEARANCE_KEY = 'qj.appearance'
 const DEFAULT_APPEARANCE: Appearance = {
-  accent: 'cinnabar',
-  customAccent: '#2f7d6d',
+  accent: 'fjord',
+  customAccent: '#0284c7',
   background: 'paper',
   ...DEFAULT_TYPOGRAPHY,
 }
 const HEX = /^#[0-9a-f]{6}$/i
 /* browser chrome colour (mobile address bar), matching the sidebar */
 const THEME_COLOR = {
-  light: { paper: '#f1efea', white: '#f6f6f7' },
-  dark: { paper: '#141312', white: '#0f1011' },
+  light: { paper: '#e9f0f7', white: '#f5f7fa' },
+  dark: { paper: '#0b121c', white: '#0d0f13' },
 }
 const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
 
@@ -80,7 +80,7 @@ function contrastOn(hex: string) {
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   })
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  return lum > 0.36 ? 'oklch(18% 0.006 70)' : 'oklch(99% 0 0)'
+  return lum > 0.36 ? 'oklch(15% 0.024 248)' : 'oklch(99% 0 0)'
 }
 
 const resolve = (mode: ThemeMode) => (mode === 'system' ? (mq?.matches ? 'dark' : 'light') : mode)

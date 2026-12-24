@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   Upload,
   Archive,
@@ -137,18 +137,22 @@ export const IconFileCode = wrap(FileCode2)
 export const IconKeyboard = wrap(Keyboard)
 export const IconForward = wrap(ArrowRight)
 
-/** Brand mark: stacked bamboo slips (简) on an ink tile. Inline so it follows the theme. */
+/** Brand mark: Cairn — three balanced fjord-blue stones on a frosted porcelain tile. */
 export function Logo({ size = 26, className }: { size?: number; className?: string }) {
+  const gradId = useId()
   return (
     <svg className={'shrink-0 ' + (className ?? '')} width={size} height={size} viewBox="0 0 64 64" aria-hidden>
-      <rect width="64" height="64" rx="16" fill="var(--text-primary)" />
-      <g fill="var(--bg-editor)">
-        <rect x="14" y="15" width="7" height="34" rx="2.5" opacity="0.95" />
-        <rect x="24.5" y="15" width="7" height="34" rx="2.5" opacity="0.85" />
-        <rect x="35" y="15" width="7" height="34" rx="2.5" opacity="0.95" />
-        <rect x="45.5" y="15" width="5" height="34" rx="2.5" fill="var(--accent)" opacity="1" />
-      </g>
-      <path d="M10 25h44M10 39h44" stroke="var(--text-primary)" strokeOpacity="0.55" strokeWidth="2.5" strokeLinecap="round" />
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#E8F1FA" />
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="15" fill={`url(#${gradId})`} />
+      <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="none" stroke="#94A3B8" strokeOpacity="0.3" strokeWidth="1" />
+      <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#0EA5E9" />
+      <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#0369A1" />
+      <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#1E3A5F" />
     </svg>
   )
 }

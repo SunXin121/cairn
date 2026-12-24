@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "copy-assets": "rm -rf public/excalidraw-assets && mkdir -p public/excalidraw-assets && cp -r node_modules/@excalidraw/excalidraw/dist/prod/fonts public/excalidraw-assets/ && node scripts/build-icons.mjs",
-    "build": "npm run copy-assets && tsc --noEmit && vite build",
+    "copy-assets": "node scripts/build-icons.mjs",
+    "build": "npm run copy-assets && tsc --noEmit && vite build && node scripts/compress-dist.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings 0",
     "test": "vitest run"

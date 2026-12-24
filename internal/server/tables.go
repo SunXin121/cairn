@@ -66,8 +66,8 @@ var (
 
 const maxTableOps = 20000
 
-// loadTableData returns the table node with everything in it.
-func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
+// loadTableSchema returns a table node with its fields and views (no records).
+func (s *Server) loadTableSchema(q querier, id string) (*TableData, error) {
 	n, err := s.loadNode(q, id)
 	if err != nil {
 		return nil, err
@@ -109,10 +109,47 @@ func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
 		t.Views = append(t.Views, v)
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
+	return t, rows.Err()
+}
+
+// loadTableDataPage returns a table's schema, total record count, and a single SQL-paginated slice of records.
+func (s *Server) loadTableDataPage(q querier, id string, offset, limit int) (*TableData, int, error) {
+	t, err := s.loadTableSchema(q, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM bt_records WHERE table_node_id = ?`, id).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if offset >= total || limit <= 0 {
+		return t, total, nil
+	}
+	rows, err := q.Query(`SELECT id, seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq LIMIT ? OFFSET ?`, id, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	t.Records = make([]Record, 0, min(limit, total-offset))
+	for rows.Next() {
+		var r Record
+		var data string
+		if err := rows.Scan(&r.ID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, 0, err
+		}
+		r.Data = json.RawMessage(data)
+		t.Records = append(t.Records, r)
+	}
+	return t, total, rows.Err()
+}
+
+// loadTableData returns the table node with everything in it.
+func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
+	t, err := s.loadTableSchema(q, id)
+	if err != nil {
 		return nil, err
 	}
-	rows, err = q.Query(`SELECT id, seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
+	rows, err := q.Query(`SELECT id, seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
 	if err != nil {
 		return nil, err
 	}

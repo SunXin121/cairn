@@ -14,25 +14,12 @@ import Trash from './pages/Trash'
 import { setPageMeta } from './seo'
 import { StoreProvider, useStore, useStoreUI } from './store'
 
-const loadDocPage = () => import('./pages/DocPage')
-const loadTablePage = () => import('./pages/TablePage')
-const DocPage = lazy(loadDocPage)
-const TablePage = lazy(loadTablePage)
+const DocPage = lazy(() => import('./pages/DocPage'))
+const TablePage = lazy(() => import('./pages/TablePage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
 const Shares = lazy(() => import('./pages/Shares'))
 const Settings = lazy(() => import('./pages/Settings'))
 const OAuthConsent = lazy(() => import('./pages/OAuthConsent'))
-
-function preloadHeavyPages() {
-  const idle = (fn: () => void) =>
-    'requestIdleCallback' in window ? requestIdleCallback(fn, { timeout: 5000 }) : setTimeout(fn, 1500)
-  const queue = [loadDocPage, loadTablePage]
-  const next = () => {
-    const load = queue.shift()
-    if (load) idle(() => load().then(next, next))
-  }
-  setTimeout(next, 800)
-}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -49,13 +36,11 @@ function Shell() {
 
   useEffect(() => {
     const p = location.pathname
-    if (p === '/') setPageMeta({ title: '首页 - 青简' })
-    else if (p === '/shares') setPageMeta({ title: '分享管理 - 青简' })
-    else if (p === '/trash') setPageMeta({ title: '回收站 - 青简' })
-    else if (p === '/settings') setPageMeta({ title: '设置 - 青简' })
+    if (p === '/') setPageMeta({ title: '首页 - Cairn' })
+    else if (p === '/shares') setPageMeta({ title: '分享管理 - Cairn' })
+    else if (p === '/trash') setPageMeta({ title: '回收站 - Cairn' })
+    else if (p === '/settings') setPageMeta({ title: '设置 - Cairn' })
   }, [location.pathname])
-
-  useEffect(preloadHeavyPages, [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -76,7 +61,6 @@ function Shell() {
   }, [toggleSidebarCollapsed, setSidebarOpen, sidebarOpen])
 
   useEffect(() => {
-    import('./table/embed').then((m) => m.resetEmbedSource())
     return onAppEvent('qj-nav', (path) => navigate(path))
   }, [navigate])
 

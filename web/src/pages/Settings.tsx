@@ -167,7 +167,7 @@ function AppearancePanel() {
             )}
             style={{
               background:
-                a.accent === 'custom' ? a.customAccent : 'conic-gradient(from 90deg, #e5484d, #f5a524, #46a758, #0d9488, #3e63dd, #8e4ec6, #e5484d)',
+                a.accent === 'custom' ? a.customAccent : 'conic-gradient(from 90deg, #0ea5e9, #3b82f6, #6366f1, #a855f7, #f59e0b, #10b981, #0ea5e9)',
               color: 'var(--accent-contrast)',
             }}
             onClick={() => a.accent !== 'custom' && update({ accent: 'custom' })}
@@ -196,8 +196,8 @@ function AppearancePanel() {
               a.background === bg ? 'border-accent text-ink shadow-[0_0_0_3px_var(--accent-soft)]' : 'border-line text-ink-2 hover:border-line-strong',
             )}
           >
-            <span className={cn('size-4 rounded-full border border-line-strong', bg === 'paper' ? 'bg-[#f6f2ea]' : 'bg-white')} />
-            {bg === 'paper' ? '暖纸' : '纯白'}
+            <span className={cn('size-4 rounded-full border border-line-strong', bg === 'paper' ? 'bg-[#e9f0f7]' : 'bg-white')} />
+            {bg === 'paper' ? '冰瓷' : '纯白'}
             {a.background === bg && <IconCheck width={13} height={13} className="text-accent" />}
           </button>
         ))}
@@ -435,7 +435,7 @@ function MCPPanel() {
   const mcpConfigJSON = JSON.stringify(
     {
       mcpServers: {
-        qingjian: freshToken
+        cairn: freshToken
           ? {
               url: mcpURL,
               headers: { Authorization: `Bearer ${freshToken}` },

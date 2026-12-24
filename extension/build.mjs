@@ -1,5 +1,6 @@
-// Qingjian build for the directly adapted EdgeEver clipping sources.
+// Cairn build for the directly adapted EdgeEver clipping sources.
 import './scripts/prepare.mjs'
+import { build as esbuild } from 'esbuild'
 import { build as viteBuild, loadConfigFromFile, mergeConfig } from 'vite'
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -18,21 +19,64 @@ const config = mergeConfig(loaded.config, {
   configFile: false,
   build: { outDir: out },
   plugins: [{
-    name: 'qingjian-links-and-legacy-entry',
+    name: 'qingjian-links-and-runtime-optimizations',
+    enforce: 'pre',
     transform(code, id) {
-      if (!id.endsWith('/src/ui/options.tsx')) return
-      return code.replaceAll('https://github.com/tianma-if/edgeever', 'https://github.com/sunxin121/qingjian')
-        .replace('"https://edgeever.org/privacy"', 'chrome.runtime.getURL("privacy.html")')
+      const norm = id.replaceAll('\\', '/')
+      if (norm.endsWith('/src/ui/options.tsx')) {
+        return code.replaceAll('https://github.com/tianma-if/edgeever', 'https://github.com/sunxin121/qingjian')
+          .replace('"https://edgeever.org/privacy"', 'chrome.runtime.getURL("privacy.html")')
+      }
+      if (norm.endsWith('/src/ui/popup.tsx')) {
+        return code.replace('>EdgeEver</h1>', '>{t("extensionName")}</h1>')
+      }
+      if (norm.endsWith('/src/capture-image.ts')) {
+        // Avoid allocating thousands of intermediate boxed JS arrays via Array.from() on 20 MB image buffers
+        return code.replace(
+          'Array.from(bytes.subarray(index, index + chunkSize))',
+          '(bytes.subarray(index, index + chunkSize) as unknown as number[])',
+        )
+      }
     },
   }],
 })
 await viteBuild(config)
+
+// Tree-shake unused CommonJS Turndown / GFM markdown converters out of social-target.js:
+// social-target only inspects clicked card URLs in a contextmenu listener (~4 KB vs ~32 KB).
+await esbuild({
+  entryPoints: [join(upstream, 'src/social-target.ts')],
+  outfile: join(out, 'assets/social-target.js'),
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  plugins: [{
+    name: 'drop-unused-turndown-in-target',
+    setup(b) {
+      b.onResolve({ filter: /^(?:turndown|@joplin\/turndown-plugin-gfm)$/ }, (args) => ({
+        path: args.path,
+        namespace: 'empty-cjs',
+      }))
+      b.onLoad({ filter: /.*/, namespace: 'empty-cjs' }, () => ({
+        contents: 'export default function() {}; export const tables = () => {};',
+        loader: 'js',
+      }))
+    },
+  }],
+})
 
 // Rebrand generated assets only: no upstream source, tests or marks are modified.
 const pkg = JSON.parse(await readFile(join(here, 'package.json'), 'utf8'))
 const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'))
 manifest.version = pkg.version
 manifest.homepage_url = 'https://github.com/sunxin121/qingjian'
+if (Array.isArray(manifest.content_scripts)) {
+  // Target-tracking content scripts only listen for user contextmenu right-clicks;
+  // running at document_idle avoids blocking initial page parse on social platforms.
+  for (const cs of manifest.content_scripts) cs.run_at = 'document_idle'
+}
 if (manifest.browser_specific_settings?.gecko) manifest.browser_specific_settings.gecko.id = 'clipper@qingjian.local'
 await writeFile(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
 for (const locale of await readdir(join(out, '_locales'))) {
@@ -57,4 +101,4 @@ await cp(join(here, 'vendor/edgeever/LICENSE'), join(out, 'LICENSE.txt'))
 await cp(join(here, 'vendor/edgeever/UPSTREAM.json'), join(out, 'UPSTREAM.json'))
 await cp(join(here, 'MODIFICATIONS.md'), join(out, 'MODIFICATIONS.md'))
 await cp(join(here, 'privacy.html'), join(out, 'privacy.html'))
-console.log(`青简完整剪藏扩展已构建：${out}`)
+console.log(`Cairn 完整剪藏扩展已构建：${out}`)

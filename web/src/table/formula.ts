@@ -411,8 +411,36 @@ const FNS: FnDef[] = [
   { name: 'POWER', min: 2, max: 2, group: '数字', sig: 'POWER(底数, 指数)', desc: '乘方', fn: ([a, b]) => num(toNum(a) ** toNum(b)) },
   { name: 'SQRT', min: 1, max: 1, group: '数字', sig: 'SQRT(数字)', desc: '平方根', fn: ([a]) => num(Math.sqrt(toNum(a))) },
   { name: 'MOD', min: 2, max: 2, group: '数字', sig: 'MOD(a, b)', desc: 'a 除以 b 的余数', fn: ([a, b]) => num(toNum(a) % toNum(b)) },
-  { name: 'MIN', min: 1, max: 99, group: '数字', sig: 'MIN(数字1, …)', desc: '最小值', fn: (a) => (nums(a).length ? Math.min(...nums(a)) : null) },
-  { name: 'MAX', min: 1, max: 99, group: '数字', sig: 'MAX(数字1, …)', desc: '最大值', fn: (a) => (nums(a).length ? Math.max(...nums(a)) : null) },
+  {
+    name: 'MIN',
+    min: 1,
+    max: 99,
+    group: '数字',
+    sig: 'MIN(数字1, …)',
+    desc: '最小值',
+    fn: (a) => {
+      const n = nums(a)
+      if (!n.length) return null
+      let m = Infinity
+      for (const x of n) if (x < m) m = x
+      return m
+    },
+  },
+  {
+    name: 'MAX',
+    min: 1,
+    max: 99,
+    group: '数字',
+    sig: 'MAX(数字1, …)',
+    desc: '最大值',
+    fn: (a) => {
+      const n = nums(a)
+      if (!n.length) return null
+      let m = -Infinity
+      for (const x of n) if (x > m) m = x
+      return m
+    },
+  },
   { name: 'SUM', min: 1, max: 99, group: '数字', sig: 'SUM(数字1, …)', desc: '求和', fn: (a) => nums(a).reduce((s, x) => s + x, 0) },
   {
     name: 'AVERAGE',
@@ -730,6 +758,49 @@ export function compileFormula(t: FieldSource, src: string, read?: CellReader): 
 /** Field ids a stored expression references. */
 export function formulaRefs(src: string): string[] {
   return [...src.matchAll(/\{#([0-9a-z]+)\}/g)].map((m) => m[1])
+}
+
+export interface FormulaDeps {
+  deps: Set<string>
+  volatile: boolean
+}
+
+const depsCache = new WeakMap<TableData['fields'], Map<string, FormulaDeps>>()
+
+/** Exact field IDs (stored {#id} or display {名称} / bare name) and volatility (TODAY/NOW) of an expression. */
+export function analyzeFormulaDeps(t: FieldSource, src: string): FormulaDeps {
+  let m = depsCache.get(t.fields)
+  if (!m) depsCache.set(t.fields, (m = new Map()))
+  let hit = m.get(src)
+  if (hit) return hit
+  const deps = new Set<string>()
+  let volatile = false
+  try {
+    const toks = tokenize(src)
+    const resolve = fieldResolver(t)
+    for (let i = 0; i < toks.length; i++) {
+      const tk = toks[i]
+      if (tk.k === 'field') {
+        const f = resolve(tk.v)
+        if (f) deps.add(f.id)
+      } else if (tk.k === 'ident') {
+        const next = toks[i + 1]
+        const upper = tk.v.toUpperCase()
+        if (next?.k === 'op' && next.v === '(') {
+          if (upper === 'TODAY' || upper === 'NOW') volatile = true
+        } else if (!(upper in KEYWORDS) && upper !== 'AND' && upper !== 'OR' && upper !== 'NOT') {
+          const f = resolve(tk.v)
+          if (f) deps.add(f.id)
+        }
+      }
+    }
+  } catch {
+    /* invalid expression: treated as having no dependencies */
+  }
+  hit = { deps, volatile }
+  if (m.size > 200) m.clear()
+  m.set(src, hit)
+  return hit
 }
 
 export type CompiledFilter = { ok: true; test: (r: Rec) => boolean } | { ok: false; error: string; pos: number }

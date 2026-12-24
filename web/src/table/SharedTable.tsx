@@ -24,8 +24,8 @@ export default function SharedTable({ token, tableId, header }: { token: string;
         setModel(new TableModel(t, { readOnly: true }))
         const name = t.title.trim() || '未命名表格'
         setPageMeta({
-          title: `${name} - 青简`,
-          description: `${name} — 由青简知识库分享的多维表格。`,
+          title: `${name} - Cairn`,
+          description: `${name} — 由 Cairn 知识库分享的多维表格。`,
           canonical: `${location.origin}${location.pathname}`,
           markdownAlternate: `${location.pathname}.md`,
         })

@@ -19,7 +19,7 @@ export default function OAuthConsent() {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    setPageMeta({ title: 'MCP 客户端授权 - 青简' })
+    setPageMeta({ title: 'MCP 客户端授权 - Cairn' })
     api
       .oauthAuthorizeInfo(location.search)
       .then((r) => {

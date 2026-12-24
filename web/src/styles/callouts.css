@@ -245,3 +245,20 @@
 .ink-editor .milkdown .ProseMirror .ink-details.ink-collapsed > :not(.ink-details-summary) {
   display: none;
 }
+.qj-share-md .ProseMirror details {
+  padding: 10px 16px;
+  margin: 10px 0;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-surface);
+  box-sizing: border-box;
+}
+.qj-share-md .ProseMirror details > summary {
+  margin: 4px 0;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.qj-share-md .ProseMirror details[open] > summary {
+  margin-bottom: 8px;
+}

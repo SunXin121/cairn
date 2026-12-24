@@ -702,6 +702,104 @@
   padding-bottom: var(--safe-b);
 }
 
+/* ---------- ShareMarkdownView (lightweight read-only share renderer) ---------- */
+.qj-share-md .ProseMirror > ul,
+.qj-share-md .ProseMirror > ol,
+.qj-share-md .ProseMirror li > ul,
+.qj-share-md .ProseMirror li > ol {
+  margin: 6px 0;
+  padding-left: 1.5em;
+}
+.qj-share-md .ProseMirror ul {
+  list-style: disc;
+}
+.qj-share-md .ProseMirror ol {
+  list-style: decimal;
+}
+.qj-share-md .ProseMirror li {
+  margin: 3px 0;
+  line-height: var(--prose-line);
+}
+.qj-share-md .ProseMirror li.qj-ro-task-item {
+  list-style: none;
+  margin-left: -1.25em;
+}
+.qj-share-md .ProseMirror li.qj-ro-task-item > input[type='checkbox'] {
+  margin-right: 0.5em;
+  accent-color: var(--c-primary);
+  vertical-align: -1px;
+}
+.qj-share-md .ProseMirror li.qj-ro-task-item.is-checked {
+  color: var(--c-text-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--c-border-strong);
+}
+.qj-share-md .ProseMirror .qj-ro-table-wrap {
+  overflow-x: auto;
+}
+.qj-share-md .ProseMirror .qj-ro-table-wrap > table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.qj-share-md .ProseMirror .qj-ro-table-wrap :is(th, td) {
+  border: 1px solid var(--c-border);
+  padding: 6px 12px;
+  text-align: left;
+}
+.qj-share-md .ProseMirror .qj-ro-code {
+  padding: 8px 14px 12px;
+}
+.qj-share-md .ProseMirror .qj-ro-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  margin-bottom: 4px;
+}
+.qj-share-md .ProseMirror .qj-ro-code-lang {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-text-3);
+}
+.qj-share-md .ProseMirror .qj-ro-code-copy {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-panel);
+  color: var(--c-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.qj-share-md .ProseMirror .qj-ro-code-copy:hover {
+  background: var(--c-hover);
+  color: var(--c-text);
+}
+.qj-share-md .ProseMirror .qj-ro-code pre {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: calc(var(--prose-size) * 0.86);
+  line-height: 1.6;
+}
+.qj-share-md .ProseMirror hr {
+  border: 0;
+  height: 1px;
+  padding: 0;
+  margin: 20px 0;
+  background-color: var(--c-border);
+}
+.qj-share-md .ProseMirror blockquote:not(.ink-callout) {
+  border-left: 3px solid var(--c-border-strong);
+}
+.qj-share-md .ProseMirror div[data-qj-sp] > .katex-display {
+  overflow-x: auto;
+  padding: 6px 0;
+}
+
 /* versions overlay */
 .versions-overlay {
   position: fixed;

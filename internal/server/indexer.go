@@ -146,7 +146,8 @@ func queueTableIndex(tx *sql.Tx, id string, t int64) error {
 }
 
 // tableSearchText is what search sees of a table: one line per record with the values of
-// its text-like fields and the names of the chosen options.
+// its text-like fields and the names of the chosen options. Using bt_record_search, only
+// rows modified since the last index pass (`dirty = 1`) have their JSON decoded.
 func tableSearchText(tx *sql.Tx, id string) (string, error) {
 	rows, err := tx.Query(`SELECT id, type, options FROM bt_fields WHERE table_node_id = ? ORDER BY sort, rowid`, id)
 	if err != nil {
@@ -182,30 +183,22 @@ func tableSearchText(tx *sql.Tx, id string) (string, error) {
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	rows, err = tx.Query(`SELECT data FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return "", err
-		}
+
+	formatRecordLine := func(raw string) string {
 		var data map[string]any
 		if json.Unmarshal([]byte(raw), &data) != nil {
-			continue
+			return ""
 		}
+		var line strings.Builder
 		wrote := false
 		put := func(s string) {
 			if s = strings.TrimSpace(s); s == "" {
 				return
 			}
 			if wrote {
-				b.WriteString(" · ")
+				line.WriteString(" · ")
 			}
-			b.WriteString(s)
+			line.WriteString(s)
 			wrote = true
 		}
 		for _, f := range fields {
@@ -226,9 +219,49 @@ func tableSearchText(tx *sql.Tx, id string) (string, error) {
 				}
 			}
 		}
-		if wrote {
-			b.WriteByte('\n')
+		return line.String()
+	}
+
+	dirtyRows, err := tx.Query(`SELECT s.record_id, r.data
+FROM bt_record_search s
+JOIN bt_records r ON r.table_node_id = s.table_node_id AND r.id = s.record_id
+WHERE s.table_node_id = ? AND s.dirty = 1`, id)
+	if err != nil {
+		return "", err
+	}
+	type dirtyUpdate struct{ recID, line string }
+	var updates []dirtyUpdate
+	for dirtyRows.Next() {
+		var recID, raw string
+		if err := dirtyRows.Scan(&recID, &raw); err != nil {
+			dirtyRows.Close()
+			return "", err
 		}
+		updates = append(updates, dirtyUpdate{recID: recID, line: formatRecordLine(raw)})
+	}
+	dirtyRows.Close()
+	if err := dirtyRows.Err(); err != nil {
+		return "", err
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE bt_record_search SET line = ?, dirty = 0 WHERE table_node_id = ? AND record_id = ?`, u.line, id, u.recID); err != nil {
+			return "", err
+		}
+	}
+
+	rows, err = tx.Query(`SELECT line FROM bt_record_search WHERE table_node_id = ? AND line != '' ORDER BY sort, seq`, id)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return "", err
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 	return b.String(), rows.Err()
 }

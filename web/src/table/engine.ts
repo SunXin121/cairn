@@ -3,7 +3,7 @@
 
 import type { AttachmentValue, Choice, Field, FieldType, FilterCond, FilterOp, Rec, SortRule, SummaryKind, TableData, ValueKind, View } from './types'
 import { baseField, isComputed, isNumeric, newId, ratingMax } from './types'
-import { compileFilter, compileFormula, toCellValue, toDisplayExpr } from './formula'
+import { analyzeFormulaDeps, compileFilter, compileFormula, toCellValue, toDisplayExpr } from './formula'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -18,8 +18,23 @@ export const todayStr = (offset = 0) => fmtDateTime(Date.now() + offset * 86_400
 /** The field listed first is the primary field: always visible, first column, never deleted. */
 export const primaryField = (t: TableData) => t.fields[0]
 
+const choiceMaps = new WeakMap<Choice[], Map<string, { choice: Choice; index: number }>>()
+function getChoiceMap(choices: Choice[] | undefined) {
+  if (!choices) return undefined
+  let m = choiceMaps.get(choices)
+  if (!m) {
+    m = new Map(choices.map((choice, index) => [choice.id, { choice, index }]))
+    choiceMaps.set(choices, m)
+  }
+  return m
+}
+
 export function choiceOf(f: Field, id: unknown): Choice | undefined {
-  return f.options.choices?.find((c) => c.id === id)
+  return typeof id === 'string' ? getChoiceMap(f.options.choices)?.get(id)?.choice : undefined
+}
+
+function choiceIndex(f: Field, id: unknown): number {
+  return typeof id === 'string' ? (getChoiceMap(f.options.choices)?.get(id)?.index ?? -1) : -1
 }
 
 /** Raw value of a field for a record; computed fields derive from record metadata. */
@@ -409,12 +424,11 @@ function sortKey(f: Field, v: any): number | string | undefined {
     case 'checkbox':
       return v ? 1 : 0
     case 'select': {
-      const i = f.options.choices?.findIndex((c) => c.id === v) ?? -1
+      const i = choiceIndex(f, v)
       return i < 0 ? undefined : i
     }
     case 'multiselect': {
-      const choices = f.options.choices ?? []
-      const idx = (v as string[]).map((id) => choices.findIndex((c) => c.id === id)).filter((i) => i >= 0)
+      const idx = (v as string[]).map((id) => choiceIndex(f, id)).filter((i) => i >= 0)
       return idx.length ? idx.sort((a, b) => a - b).map((i) => String(i).padStart(4, '0')).join(',') : undefined
     }
     case 'attachment':
@@ -462,6 +476,34 @@ export function viewRecords(t: TableData, v: View, sticky?: Set<string>): Rec[] 
   const list = t.records.filter((r) => match(r) || sticky?.has(r.id))
   const rules = [...(v.type === 'grid' || v.type === 'gantt' ? (v.config.groups ?? []) : []), ...(v.config.sorts ?? [])]
   return sortRecords(t, list, rules)
+}
+
+/** Field IDs referenced by a view's active filters and sort/group rules (plus volatile flag). */
+export function viewWatchedFields(t: TableData, v: View): { filterFields: Set<string>; sortFields: Set<string>; volatileFilter: boolean; volatileSort: boolean } {
+  const filterFields = new Set<string>()
+  const sortFields = new Set<string>()
+  let volatileFilter = false
+  let volatileSort = false
+  for (const c of activeConds(t, v)) {
+    if (isExpr(c)) {
+      const a = analyzeFormulaDeps(t, String(c.value))
+      for (const id of a.deps) filterFields.add(id)
+      if (a.volatile) volatileFilter = true
+    } else if (c.field) {
+      filterFields.add(c.field)
+    }
+  }
+  const rules = [...(v.type === 'grid' || v.type === 'gantt' ? (v.config.groups ?? []) : []), ...(v.config.sorts ?? [])]
+  for (const r of rules) {
+    if (r.expr !== undefined) {
+      const a = analyzeFormulaDeps(t, r.expr)
+      for (const id of a.deps) sortFields.add(id)
+      if (a.volatile) volatileSort = true
+    } else if (r.field) {
+      sortFields.add(r.field)
+    }
+  }
+  return { filterFields, sortFields, volatileFilter, volatileSort }
 }
 
 // ---------- grouping ----------
