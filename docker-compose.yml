@@ -1,9 +1,9 @@
 services:
-  qingjian:
+  cairn:
     # 由 GitHub Actions 自动构建的镜像；想在本机构建可改用 `docker compose up -d --build`
-    image: ${QINGJIAN_IMAGE:-ghcr.io/sunxin121/qingjian:latest}
+    image: ${QINGJIAN_IMAGE:-ghcr.io/sunxin121/cairn:latest}
     build: .
-    container_name: qingjian
+    container_name: cairn
     restart: unless-stopped
     environment:
       QINGJIAN_ADMIN_PASSWORD: ${QINGJIAN_ADMIN_PASSWORD:?请在 .env 中设置 QINGJIAN_ADMIN_PASSWORD}
@@ -24,5 +24,5 @@ services:
   # PlantUML 渲染服务（可选）：取消注释，并在 .env 中设置 QINGJIAN_PLANTUML_URL=http://plantuml:8080
   # plantuml:
   #   image: plantuml/plantuml-server:jetty
-  #   container_name: qingjian-plantuml
+  #   container_name: cairn-plantuml
   #   restart: unless-stopped

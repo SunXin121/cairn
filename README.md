@@ -7,11 +7,11 @@
 **轻量、自托管的在线知识库**  
 原生 Markdown 所见即所得 · 飞书风格多维表格 · 25+ 平台网页剪藏 · 私有远程 MCP
 
-[![CI](https://github.com/SunXin121/qingjian/actions/workflows/ci.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/ci.yml)
-[![Docker Image](https://github.com/SunXin121/qingjian/actions/workflows/docker.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/docker.yml)
-[![Web Clipper](https://github.com/SunXin121/qingjian/actions/workflows/extension.yml/badge.svg)](https://github.com/SunXin121/qingjian/actions/workflows/extension.yml)
-[![Latest Release](https://img.shields.io/github/v/release/SunXin121/qingjian?label=Release&color=0ea5e9)](https://github.com/SunXin121/qingjian/releases)
-[![Docker Pulls](https://img.shields.io/badge/GHCR-ghcr.io%2Fsunxin121%2Fqingjian-0369a1?logo=docker&logoColor=white)](https://github.com/SunXin121/qingjian/pkgs/container/qingjian)
+[![CI](https://github.com/SunXin121/cairn/actions/workflows/ci.yml/badge.svg)](https://github.com/SunXin121/cairn/actions/workflows/ci.yml)
+[![Docker Image](https://github.com/SunXin121/cairn/actions/workflows/docker.yml/badge.svg)](https://github.com/SunXin121/cairn/actions/workflows/docker.yml)
+[![Web Clipper](https://github.com/SunXin121/cairn/actions/workflows/extension.yml/badge.svg)](https://github.com/SunXin121/cairn/actions/workflows/extension.yml)
+[![Latest Release](https://img.shields.io/github/v/release/SunXin121/cairn?label=Release&color=0ea5e9)](https://github.com/SunXin121/cairn/releases)
+[![Docker Pulls](https://img.shields.io/badge/GHCR-ghcr.io%2Fsunxin121%2Fcairn-0369a1?logo=docker&logoColor=white)](https://github.com/SunXin121/cairn/pkgs/container/cairn)
 [![Footprint](https://img.shields.io/badge/Scratch_Image-~19.3_MB-0f766e)](Dockerfile)
 
 [界面预览](#-界面预览) · [核心特性](#-核心特性) · [快速部署](#-快速部署) · [网页剪藏](#-网页剪藏扩展) · [远程 MCP](#-私有远程-mcp-与-ai-接入) · [配置参考](#️-环境变量配置) · [备份与离线](#-备份图床与离线扩展) · [本地开发](#️-本地开发)
@@ -142,15 +142,15 @@ flowchart TB
 
 | 镜像仓库 | 镜像地址 | 说明 |
 | :--- | :--- | :--- |
-| **GitHub Container Registry** | `ghcr.io/sunxin121/qingjian` | 默认自动发布，支持 `latest`、`x.y.z`、`x.y`、`sha-*` 标签 |
-| **Docker Hub** | `<用户名>/qingjian` | 仓库配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后自动同步推送 |
+| **GitHub Container Registry** | `ghcr.io/sunxin121/cairn` | 默认自动发布，支持 `latest`、`x.y.z`、`x.y`、`sha-*` 标签 |
+| **Docker Hub** | `<用户名>/cairn` | 仓库配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后自动同步推送 |
 
 ### 方式一：Docker Compose（推荐生产环境）
 
 ```bash
 mkdir cairn && cd cairn
-curl -fsSLO https://raw.githubusercontent.com/SunXin121/qingjian/main/docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/SunXin121/qingjian/main/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/SunXin121/cairn/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/SunXin121/cairn/main/.env.example -o .env
 
 # 编辑 .env，至少将 QINGJIAN_ADMIN_PASSWORD 修改为高强度密码
 vim .env
@@ -206,7 +206,7 @@ docker run -d \
   -e QINGJIAN_ADMIN_PASSWORD="change-me-please" \
   -v "$(pwd)/data:/data" \
   --restart unless-stopped \
-  ghcr.io/sunxin121/qingjian:latest
+  ghcr.io/sunxin121/cairn:latest
 ```
 
 启动后浏览器访问 `http://127.0.0.1:8080` 即可登录使用。
@@ -216,8 +216,8 @@ docker run -d \
 需要 Go 1.26+ 与 Node.js 22.18+：
 
 ```bash
-git clone https://github.com/SunXin121/qingjian.git
-cd qingjian
+git clone https://github.com/SunXin121/cairn.git
+cd cairn
 make build
 QINGJIAN_ADMIN_PASSWORD="change-me-please" ./bin/qingjian
 ```
@@ -228,7 +228,7 @@ QINGJIAN_ADMIN_PASSWORD="change-me-please" ./bin/qingjian
 
 Cairn 提供基于 EdgeEver 深度适配的浏览器剪藏扩展，支持 **Chrome / Edge / Brave / Arc** 与 **Firefox**，无需打开知识库页面即可一键将网页正文、选区、图片或视频字幕直接归档至指定知识库与分组目录。
 
-- **开箱即用安装包**：前往 [GitHub Releases](https://github.com/SunXin121/qingjian/releases) 下载最新版本的 `cairn-web-clipper-chromium-v*.zip`（Chromium 内核加载解压目录）或 `cairn-web-clipper-firefox-v*.zip`（Firefox 载入附加组件）。每次发布 `v*` 标签时由 [`.github/workflows/extension.yml`](.github/workflows/extension.yml) 自动构建校验。
+- **开箱即用安装包**：前往 [GitHub Releases](https://github.com/SunXin121/cairn/releases) 下载最新版本的 `cairn-web-clipper-chromium-v*.zip`（Chromium 内核加载解压目录）或 `cairn-web-clipper-firefox-v*.zip`（Firefox 载入附加组件）。每次发布 `v*` 标签时由 [`.github/workflows/extension.yml`](.github/workflows/extension.yml) 自动构建校验。
 - **25+ 站点深度专用适配**：内置微信公众号、知乎、小红书、掘金、少数派、豆瓣、即刻、雪球、V2EX、小宇宙、BOSS 直聘、GitHub、Hacker News、Reddit、X / Twitter、Medium、Substack、LinkedIn、Threads、Bluesky、Facebook、Instagram，以及 **YouTube / Bilibili 视频章节与时间轴字幕**提取器。
 - **多种采集形态与本地化图片归档**：支持整页提取、悬停交互式区域点选（键盘方向键缩放层级）、右键冻结选区剪藏、右键单图归档；正文中的外链图片会自动下载转存为 Cairn 本地去重附件（自动处理豆瓣/少数派等防盗链 Referer，且在手动编辑冲突时保护用户修改不被覆盖）。
 

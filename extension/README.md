@@ -8,7 +8,7 @@
 
 ### 方式一：直接下载预构建安装包（推荐）
 
-每次推送 `v*` 版本标签时，GitHub Actions（[`.github/workflows/extension.yml`](../.github/workflows/extension.yml)）会自动构建并发布离线扩展压缩包至 [GitHub Releases](https://github.com/SunXin121/qingjian/releases)：
+每次推送 `v*` 版本标签时，GitHub Actions（[`.github/workflows/extension.yml`](../.github/workflows/extension.yml)）会自动构建并发布离线扩展压缩包至 [GitHub Releases](https://github.com/SunXin121/cairn/releases)：
 
 - **Chrome / Edge / Brave / Arc**：下载 `cairn-web-clipper-chromium-v*.zip` 并解压到固定目录，打开 `chrome://extensions`（或 `edge://extensions`），开启右上角「开发者模式」，点击「加载已解压的扩展程序」并选择解压后的文件夹。
 - **Firefox**：下载 `cairn-web-clipper-firefox-v*.zip`，打开 `about:debugging#/runtime/this-firefox`，点击「临时载入附加组件」并选择该压缩包（或解压后的 `manifest.json`）。

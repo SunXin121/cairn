@@ -24,7 +24,7 @@ const config = mergeConfig(loaded.config, {
     transform(code, id) {
       const norm = id.replaceAll('\\', '/')
       if (norm.endsWith('/src/ui/options.tsx')) {
-        return code.replaceAll('https://github.com/tianma-if/edgeever', 'https://github.com/sunxin121/qingjian')
+        return code.replaceAll('https://github.com/tianma-if/edgeever', 'https://github.com/SunXin121/cairn')
           .replace('"https://edgeever.org/privacy"', 'chrome.runtime.getURL("privacy.html")')
       }
       if (norm.endsWith('/src/ui/popup.tsx')) {
@@ -71,7 +71,7 @@ await esbuild({
 const pkg = JSON.parse(await readFile(join(here, 'package.json'), 'utf8'))
 const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'))
 manifest.version = pkg.version
-manifest.homepage_url = 'https://github.com/sunxin121/qingjian'
+manifest.homepage_url = 'https://github.com/SunXin121/cairn'
 if (Array.isArray(manifest.content_scripts)) {
   // Target-tracking content scripts only listen for user contextmenu right-clicks;
   // running at document_idle avoids blocking initial page parse on social platforms.
