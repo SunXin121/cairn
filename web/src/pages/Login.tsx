@@ -29,13 +29,10 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   }
 
   return (
-    <main id="main-content" className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base p-4">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(620px_460px_at_50%_26%,var(--accent-soft),transparent_72%)]" />
-      <div className="pointer-events-none absolute inset-0 [background-image:linear-gradient(var(--border-subtle)_1px,transparent_1px),linear-gradient(90deg,var(--border-subtle)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(640px_480px_at_50%_38%,#000_18%,transparent_75%)]" />
-
+    <main id="main-content" className="relative flex min-h-dvh items-center justify-center bg-base p-4">
       <form
         aria-label="管理员登录"
-        className="relative flex w-full max-w-[360px] animate-rise flex-col items-center rounded-2xl border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_88%,transparent)] px-6 py-8 shadow-modal backdrop-blur-md sm:px-8"
+        className="relative flex w-full max-w-[360px] animate-rise flex-col items-center rounded-xl border border-line-subtle bg-surface px-6 py-8 shadow-card sm:px-8"
         onSubmit={submit}
       >
         <span className="grid size-15 place-items-center rounded-[17px] border border-line-subtle bg-surface shadow-card">

@@ -247,31 +247,44 @@ type RecentDoc struct {
 	ID        string `json:"id"`
 	RepoID    string `json:"repo_id"`
 	RepoName  string `json:"repo_name"`
+	Path      string `json:"path,omitempty"`
 	Title     string `json:"title"`
 	Type      string `json:"type"`
+	Clipped   bool   `json:"clipped,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
 func (s *Server) recentDocs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at FROM nodes n JOIN repos r ON r.id = n.repo_id
+	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at,
+  EXISTS(SELECT 1 FROM clipper_memos cm WHERE cm.node_id = n.id)
+FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 30`)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	defer rows.Close()
 	out := []RecentDoc{}
+	var ids []string
 	for rows.Next() {
 		var d RecentDoc
-		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Type, &d.UpdatedAt); err != nil {
+		var clipped int
+		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Type, &d.UpdatedAt, &clipped); err != nil {
+			rows.Close()
 			serverError(w, r, err)
 			return
 		}
+		d.Clipped = clipped != 0
 		out = append(out, d)
+		ids = append(ids, d.ID)
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		serverError(w, r, err)
 		return
+	}
+	paths := nodeParentPaths(s.db, ids)
+	for i := range out {
+		out[i].Path = paths[out[i].ID]
 	}
 	writeJSON(w, http.StatusOK, out)
 }

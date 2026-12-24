@@ -28,7 +28,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function Shell() {
   const { setSidebarOpen, toggleSidebarCollapsed, loadTree, treeRepoId } = useStore()
-  const { sidebarOpen, sidebarCollapsed } = useStoreUI()
+  const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -80,7 +80,13 @@ function Shell() {
         className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')}
         onClick={() => setSidebarOpen(false)}
       />
-      <div className={cn('min-w-0 flex-1 transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
+      <div
+        className={cn(
+          'min-w-0 flex-1',
+          !sidebarResizing && 'transition-[margin] duration-(--dur-base) ease-out',
+          !sidebarCollapsed && 'md:ml-(--side-w)',
+        )}
+      >
         <ErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<Loading />}>
             <Outlet />

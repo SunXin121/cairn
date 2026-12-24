@@ -37,7 +37,7 @@
 .bt-gantt-corner {
   position: sticky;
   left: 0;
-  z-index: 1;
+  z-index: 2;
   flex: none;
   display: flex;
   align-items: flex-end;
@@ -46,6 +46,29 @@
   color: var(--c-text-3);
   background: var(--c-side);
   border-right: 1px solid var(--c-border);
+}
+.bt-gantt-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 4;
+  user-select: none;
+}
+.bt-gantt-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  transition: background-color 0.15s;
+}
+.bt-gantt-resize:hover::after,
+.bt-gantt-resize.active::after {
+  background: var(--bt-blue);
 }
 .bt-gantt-scale {
   position: relative;
@@ -132,17 +155,29 @@
 }
 .bt-gantt-dep {
   fill: none;
-  stroke: var(--c-text-3);
-  stroke-width: 1.4;
+  stroke: color-mix(in oklab, var(--c-text-3) 68%, transparent);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 0.15s, stroke-width 0.15s;
 }
 .bt-gantt-dep.bad {
-  stroke: var(--c-danger);
+  stroke: color-mix(in oklab, var(--warning) 88%, var(--c-danger));
+  stroke-dasharray: 4 2.5;
+}
+.bt-gantt-dep.active {
+  stroke: var(--bt-blue);
+  stroke-width: 1.85;
+  stroke-dasharray: none;
 }
 .bt-gantt-head {
-  fill: var(--c-text-3);
+  fill: color-mix(in oklab, var(--c-text-3) 78%, transparent);
 }
 .bt-gantt-head.bad {
-  fill: var(--c-danger);
+  fill: color-mix(in oklab, var(--warning) 88%, var(--c-danger));
+}
+.bt-gantt-head.active {
+  fill: var(--bt-blue);
 }
 .bt-gantt-row {
   position: absolute;
@@ -216,6 +251,7 @@
   cursor: copy;
 }
 .bt-gantt-bar {
+  --bar-bg: var(--tag-0-bg);
   position: absolute;
   top: 7px;
   bottom: 7px;
@@ -224,10 +260,11 @@
   align-items: center;
   min-width: 6px;
   overflow: hidden;
-  border-radius: 5px;
-  background: var(--tag-0-bg);
+  border-radius: 6px;
+  /* Opaque panel backing ensures dependency SVG arrows behind bars never bleed through */
+  background: linear-gradient(var(--bar-bg), var(--bar-bg)), var(--c-panel);
   color: var(--tag-0-fg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
@@ -248,16 +285,16 @@
   user-select: none;
   -webkit-user-select: none;
 }
-.bt-gantt-bar.c0 { background: var(--tag-0-bg); color: var(--tag-0-fg); }
-.bt-gantt-bar.c1 { background: var(--tag-1-bg); color: var(--tag-1-fg); }
-.bt-gantt-bar.c2 { background: var(--tag-2-bg); color: var(--tag-2-fg); }
-.bt-gantt-bar.c3 { background: var(--tag-3-bg); color: var(--tag-3-fg); }
-.bt-gantt-bar.c4 { background: var(--tag-4-bg); color: var(--tag-4-fg); }
-.bt-gantt-bar.c5 { background: var(--tag-5-bg); color: var(--tag-5-fg); }
-.bt-gantt-bar.c6 { background: var(--tag-6-bg); color: var(--tag-6-fg); }
-.bt-gantt-bar.c7 { background: var(--tag-7-bg); color: var(--tag-7-fg); }
-.bt-gantt-bar.c8 { background: var(--tag-8-bg); color: var(--tag-8-fg); }
-.bt-gantt-bar.c9 { background: var(--tag-9-bg); color: var(--tag-9-fg); }
+.bt-gantt-bar.c0 { --bar-bg: var(--tag-0-bg); color: var(--tag-0-fg); }
+.bt-gantt-bar.c1 { --bar-bg: var(--tag-1-bg); color: var(--tag-1-fg); }
+.bt-gantt-bar.c2 { --bar-bg: var(--tag-2-bg); color: var(--tag-2-fg); }
+.bt-gantt-bar.c3 { --bar-bg: var(--tag-3-bg); color: var(--tag-3-fg); }
+.bt-gantt-bar.c4 { --bar-bg: var(--tag-4-bg); color: var(--tag-4-fg); }
+.bt-gantt-bar.c5 { --bar-bg: var(--tag-5-bg); color: var(--tag-5-fg); }
+.bt-gantt-bar.c6 { --bar-bg: var(--tag-6-bg); color: var(--tag-6-fg); }
+.bt-gantt-bar.c7 { --bar-bg: var(--tag-7-bg); color: var(--tag-7-fg); }
+.bt-gantt-bar.c8 { --bar-bg: var(--tag-8-bg); color: var(--tag-8-fg); }
+.bt-gantt-bar.c9 { --bar-bg: var(--tag-9-bg); color: var(--tag-9-fg); }
 .bt-gantt-fill {
   position: absolute;
   top: 0;

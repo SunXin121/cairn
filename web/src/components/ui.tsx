@@ -141,7 +141,7 @@ export function Segmented<T extends string>({
             className={cn(
               'inline-flex items-center justify-center gap-1.5 rounded-[5px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-(--dur-fast) ease-out',
               size === 'sm' ? 'h-7 px-2 text-[12px] md:h-6' : 'h-8 px-3 text-[12.5px] md:h-7',
-              on ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_1px_var(--border-subtle)]' : 'text-ink-3 hover:text-ink',
+              on ? 'bg-raised text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_1px_var(--border-subtle)]' : 'text-ink-3 hover:text-ink',
             )}
           >
             {o.icon}

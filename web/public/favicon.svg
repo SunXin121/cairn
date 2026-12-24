@@ -2,12 +2,12 @@
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="100%" stop-color="#E8F1FA" />
+      <stop offset="100%" stop-color="#F7F6F3" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#bg)" />
-  <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="none" stroke="#94A3B8" stroke-opacity="0.3" stroke-width="1" />
-  <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#0EA5E9" />
-  <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#0369A1" />
-  <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#1E3A5F" />
+  <rect width="64" height="64" rx="14" fill="url(#bg)" />
+  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#37352F" stroke-opacity="0.16" stroke-width="1" />
+  <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#9B9A97" />
+  <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#64625D" />
+  <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#37352F" />
 </svg>

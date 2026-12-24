@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { api, ApiError, formatTime } from '../api'
+import { api, ApiError, formatTime, nodePath } from '../api'
 import { BacklinkList, useBacklinks } from '../components/Backlinks'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
-import { IconDownload, IconLink, IconMore, IconShare, IconTrash, IconUpload, RepoMark } from '../components/icons'
+import { IconCopyPlus, IconDownload, IconLink, IconMore, IconShare, IconStar, IconTrash, IconUpload, RepoMark } from '../components/icons'
 import { Crumb } from '../components/page'
-import PageHeader, { Crumbs } from '../components/PageHeader'
+import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
 import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { setPageMeta } from '../seo'
-import { useStore } from '../store'
+import { nodeTitle, useStore } from '../store'
 import { exportCSV, importCSV } from '../table/csv'
 import { pickFiles } from '../table/editors'
 import { TableModel, useSyncState, useTable } from '../table/model'
@@ -69,13 +69,20 @@ export default function TablePage() {
 function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
   const table = useTable(model)
   const sync = useSyncState(model)
-  const { repos, patchNode, loadTree } = useStore()
+  const { repos, tree, treeRepoId, patchNode, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [title, setTitle] = useState(table.title)
   const titleRef = useRef(table.title)
   const repo = repos.find((r) => r.id === repoId)
   const backlinks = useBacklinks(table.id)
+  const isPinned = pinnedIds.has(table.id)
+  const hasChildren = treeRepoId === repoId && tree.some((n) => n.parent_id === table.id)
+
+  useEffect(() => {
+    setTitle(table.title)
+    titleRef.current = table.title
+  }, [table.title])
 
   const viewParam = params.get('view') ?? undefined
   const [viewId, setViewId] = useState<string | undefined>(() => {
@@ -148,10 +155,31 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
 
   const more = (el: HTMLElement) =>
     openMenu(el, [
+      {
+        label: isPinned ? '取消收藏置顶' : '收藏置顶',
+        icon: <IconStar fill={isPinned ? 'currentColor' : 'none'} />,
+        onClick: async () => {
+          const on = await togglePin(table.id)
+          toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+        },
+      },
       { label: '分享表格', icon: <IconShare />, onClick: share },
+      {
+        label: '创建副本',
+        icon: <IconCopyPlus />,
+        onClick: async () => {
+          await model.flush()
+          const copy = await api.duplicateNode(table.id)
+          await loadTree(repoId)
+          loadRepos().catch(() => {})
+          toast(`已创建副本「${nodeTitle(copy)}」`)
+          navigate(nodePath(copy))
+        },
+      },
       {
         label: '导出当前视图 (Excel)',
         icon: <IconDownload />,
+        divider: true,
         onClick: () =>
           import('../table/xlsx')
             .then((m) => m.exportXLSX(model.data, active))
@@ -175,11 +203,24 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
         danger: true,
         divider: true,
         onClick: async () => {
-          if (!(await confirmDialog('确定删除这个多维表格吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
+          if (hasChildren && !(await confirmDialog('确定删除这个多维表格及其子节点吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
+          const deletedTitle = table.title.trim() || '未命名表格'
           await model.flush()
           await api.deleteNode(table.id)
-          await loadTree(repoId)
+          await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
           navigate(`/r/${repoId}`)
+          toast(`已将「${deletedTitle}」移入回收站`, {
+            ms: 4800,
+            action: {
+              label: '撤销',
+              onClick: async () => {
+                await api.restoreTrash('node', table.id)
+                await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+                toast('已恢复表格')
+                navigate(`/r/${repoId}/t/${table.id}`)
+              },
+            },
+          })
         },
       },
     ])
@@ -193,12 +234,14 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
           <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
             {repo?.name}
           </Crumb>
+          <AncestorCrumbs repoId={repoId} parentId={table.parent_id} />
           <input
-            className="h-8 min-w-0 rounded-sm border border-transparent bg-transparent px-1.5 text-[13px] font-semibold text-ink transition-colors outline-none placeholder:text-ink-4 hover:bg-hover focus:border-line focus:bg-surface focus-visible:outline-none"
+            className="h-7.5 min-w-0 rounded-md border border-transparent bg-transparent px-2 text-[14px] font-semibold text-ink transition-[background-color,border-color,box-shadow] outline-none placeholder:text-ink-4 hover:border-line-subtle hover:bg-hover focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_var(--accent-softer)] focus-visible:outline-none"
             value={title}
+            title="点击重命名表格"
             aria-label="表格名称"
             placeholder="未命名表格"
-            size={Math.max(6, Math.min(40, [...(title || '未命名表格')].length * 2))}
+            size={Math.max(8, Math.min(42, [...(title || '未命名表格')].length * 2 + 1))}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={saveTitle}
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
@@ -208,6 +251,16 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
             <span className="max-sm:hidden">{status}</span>
           </span>
         </Crumbs>
+        <IconButton
+          label={isPinned ? '取消收藏置顶' : '收藏置顶'}
+          className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
+          onClick={async () => {
+            const on = await togglePin(table.id)
+            toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+          }}
+        >
+          <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
+        </IconButton>
         {backlinks.length > 0 && (
           <Button
             size="sm"

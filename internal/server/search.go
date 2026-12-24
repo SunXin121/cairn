@@ -23,6 +23,7 @@ type SearchHit struct {
 	ID        string `json:"id"`
 	RepoID    string `json:"repo_id"`
 	RepoName  string `json:"repo_name"`
+	Path      string `json:"path,omitempty"`
 	Title     string `json:"title"`
 	Type      string `json:"type"`
 	Snippet   string `json:"snippet"`
@@ -31,6 +32,11 @@ type SearchHit struct {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	repoFilter := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+	typeFilter := strings.TrimSpace(r.URL.Query().Get("type"))
+	if typeFilter != "doc" && typeFilter != "table" {
+		typeFilter = ""
+	}
 	out := []SearchHit{}
 	if q == "" {
 		writeJSON(w, http.StatusOK, out)
@@ -39,22 +45,33 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if r := []rune(q); len(r) > 200 {
 		q = string(r[:200])
 	}
-	hits, err := s.searchDocs(q)
+	hits, err := s.searchDocs(q, repoFilter, typeFilter)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	if hits != nil {
+	if len(hits) > 0 {
+		ids := make([]string, len(hits))
+		for i := range hits {
+			ids[i] = hits[i].ID
+		}
+		paths := nodeParentPaths(s.db, ids)
+		for i := range hits {
+			hits[i].Path = paths[hits[i].ID]
+		}
 		out = hits
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) searchDocs(q string) ([]SearchHit, error) {
-	if minTermLen(q) >= 3 {
-		return s.searchFTS(q)
+func (s *Server) searchDocs(q, repoID, nodeType string) ([]SearchHit, error) {
+	if nodeType != "doc" && nodeType != "table" {
+		nodeType = ""
 	}
-	return s.searchLike(q)
+	if minTermLen(q) >= 3 {
+		return s.searchFTS(q, repoID, nodeType)
+	}
+	return s.searchLike(q, repoID, nodeType)
 }
 
 func minTermLen(q string) int {
@@ -70,14 +87,24 @@ func minTermLen(q string) int {
 const searchJoin = ` JOIN nodes n ON n.id = f.node_id JOIN repos r ON r.id = n.repo_id
 WHERE n.deleted_at IS NULL AND r.deleted_at IS NULL`
 
-func (s *Server) searchFTS(q string) ([]SearchHit, error) {
+func (s *Server) searchFTS(q, repoID, nodeType string) ([]SearchHit, error) {
 	var terms []string
 	for _, t := range strings.Fields(q) {
 		terms = append(terms, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 	}
+	extra := ""
+	args := []any{strings.Join(terms, " ")}
+	if repoID != "" {
+		extra += ` AND n.repo_id = ?`
+		args = append(args, repoID)
+	}
+	if nodeType != "" {
+		extra += ` AND n.type = ?`
+		args = append(args, nodeType)
+	}
 	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
   snippet(docs_fts, 2, char(1), char(2), '…', 24), n.updated_at
-FROM docs_fts f`+searchJoin+` AND docs_fts MATCH ? ORDER BY bm25(docs_fts, 0, 8, 1) LIMIT 50`, strings.Join(terms, " "))
+FROM docs_fts f`+searchJoin+` AND docs_fts MATCH ?`+extra+` ORDER BY bm25(docs_fts, 0, 8, 1) LIMIT 50`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +120,7 @@ FROM docs_fts f`+searchJoin+` AND docs_fts MATCH ? ORDER BY bm25(docs_fts, 0, 8,
 	return out, rows.Err()
 }
 
-func (s *Server) searchLike(q string) ([]SearchHit, error) {
+func (s *Server) searchLike(q, repoID, nodeType string) ([]SearchHit, error) {
 	terms := strings.Fields(q)
 	var longTerms []string
 	var shortTerms []string
@@ -106,6 +133,14 @@ func (s *Server) searchLike(q string) ([]SearchHit, error) {
 	}
 	where := ""
 	args := []any{}
+	if repoID != "" {
+		where += ` AND n.repo_id = ?`
+		args = append(args, repoID)
+	}
+	if nodeType != "" {
+		where += ` AND n.type = ?`
+		args = append(args, nodeType)
+	}
 	// When a query mixes >=3-char terms and 1-2 char CJK terms (e.g. "性能优化 方案"),
 	// intersect with FTS5 trigram MATCH first so SQLite narrows candidates via the inverted index!
 	if len(longTerms) > 0 {

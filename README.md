@@ -130,7 +130,7 @@ flowchart TB
 - **全局秒级检索**：`Ctrl/⌘ + K` 呼出命令与搜索面板，基于 SQLite FTS5 + 增量缓存索引同时检索文档标题、正文及多维表格记录内容，原生优化中文长短词混合匹配。
 - **多重数据安全网**：多标签页编辑冲突检测、历史版本快照（支持只读预览、渐进式行/字符级差异对比与一键回滚）、30 天回收站保护。
 - **无损导入与导出**：支持批量导入 Markdown、文件夹或 ZIP 包（自动识别 Obsidian `[[双链]]` / `![[嵌入]]`、YAML Front Matter 标题、相对路径图片附件及 GBK 编码）；支持导出单篇 Markdown 或整库 ZIP（画板/流程图/思维导图自动转为矢量 SVG，多维表格导出为 CSV，内部双链转为相对路径），亦可联动图床直接导出外链 Markdown。
-- **精致个性化外观**：7 款清爽主题色（默认冰瓷晴蓝）+ 自定义取色、冰瓷 / 纯白双背景质感，深浅色可跟随系统或手动锁定，正文字体（无衬线 / 衬线 / 在线字体）、字号、行高与版心宽度均可微调，并内置 PWA Manifest 支持添加到手机/桌面主屏幕。
+- **Notion 风格纯净阅读体验**：开箱即用的 Notion 风格暖白/深炭双主题配色与原生字体排版（固定 16px 字号、1.5 行高与舒适段落间距），侧栏左下角一键切换深浅色，文档页右上角随时切换标准版心与全宽视图，并内置 PWA Manifest 支持添加到手机/桌面主屏幕。
 
 需求背景与演进规划详见 [docs/PRD.md](docs/PRD.md)。
 
@@ -343,7 +343,7 @@ web/                 React 19 + TypeScript + Tailwind + Vite 前端（构建产�
   src/components/    通用 UI 组件、零编辑器分享渲染器（ShareMarkdownView）、渐进式版本差异视图（DiffView）
   src/pages/         首页 / 知识库 / 文档 / 多维表格 / 公开分享 / 分享管理 / 设置 / 回收站 / 登录 / OAuth 授权
 extension/           Chrome / Edge / Firefox 网页剪藏扩展构建、品牌定制与 Playwright 端到端回归测试
-docs/                需求文档（PRD.md）、字体说明（fonts.md）与维护约定（maintenance.md）
+docs/                需求文档（PRD.md）与维护约定（maintenance.md）
 ```
 
 CSS 迁移规范、模块拆分约定及 Mermaid 依赖兼容说明请查阅 [docs/maintenance.md](docs/maintenance.md)。

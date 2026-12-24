@@ -1,24 +1,27 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { api, ApiError, formatTime, nodePath, type Doc, type TreeNode } from '../api'
+import { api, ApiError, formatTime, nodePath, type Doc } from '../api'
 import Backlinks from '../components/Backlinks'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
 import { exportMarkdown } from '../components/ExportDialog'
 import {
   IconCamera,
   IconCopy,
+  IconCopyPlus,
   IconDownload,
-  IconFolder,
+  IconFullWidth,
   IconHistory,
   IconList,
   IconMore,
   IconShare,
+  IconStandardWidth,
+  IconStar,
   IconTrash,
   RepoMark,
 } from '../components/icons'
 import Outline, { parseHeadings, type Heading } from '../components/Outline'
 import { Crumb } from '../components/page'
-import PageHeader, { Crumbs } from '../components/PageHeader'
+import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
 import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import VersionsPanel from '../components/VersionsPanel'
@@ -26,7 +29,7 @@ import { makeLineDelta, utf8ByteLength } from '../delta'
 import Editor from '../editor/Editor'
 import { setPageMeta } from '../seo'
 import { nodeTitle, useStore } from '../store'
-import { onThemeModeChange } from '../theme'
+import { onThemeModeChange, toggleFullWidth, useFullWidth } from '../theme'
 
 const DiffView = lazy(() => import('../components/DiffView'))
 
@@ -38,7 +41,7 @@ export default function DocPage() {
 }
 
 function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
-  const { patchNode, repos, tree, treeRepoId, loadTree } = useStore()
+  const { patchNode, repos, tree, treeRepoId, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
   const [doc, setDoc] = useState<Doc | null>(null)
   const [error, setError] = useState('')
@@ -70,22 +73,9 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const loadRequest = useRef(0)
   const deleted = useRef(false)
 
-  // Ensure the repo tree is loaded so breadcrumbs can resolve parent folders/documents
-  useEffect(() => {
-    if (treeRepoId !== repoId) loadTree(repoId).catch(() => {})
-  }, [repoId, treeRepoId, loadTree])
-
-  const ancestors = useMemo(() => {
-    if (treeRepoId !== repoId || !doc?.parent_id) return []
-    const byId = new Map(tree.map((n) => [n.id, n]))
-    const chain: TreeNode[] = []
-    let cur = byId.get(doc.parent_id)
-    while (cur && chain.length < 10) {
-      chain.unshift(cur)
-      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
-    }
-    return chain.slice(-2)
-  }, [tree, treeRepoId, repoId, doc?.parent_id])
+  const hasChildren = useMemo(() => treeRepoId === repoId && tree.some((n) => n.parent_id === docId), [tree, treeRepoId, repoId, docId])
+  const isPinned = pinnedIds.has(docId)
+  const fullWidth = useFullWidth()
 
   useLayoutEffect(() => {
     active.current = true
@@ -293,6 +283,21 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
 
   const more = (el: HTMLElement) =>
     openMenu(el, [
+      {
+        label: isPinned ? '取消收藏置顶' : '收藏置顶',
+        icon: <IconStar fill={isPinned ? 'currentColor' : 'none'} />,
+        onClick: async () => {
+          const on = await togglePin(docId)
+          toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+        },
+      },
+      {
+        label: fullWidth ? '切换为标准宽度' : '切换为全宽显示',
+        icon: fullWidth ? <IconStandardWidth /> : <IconFullWidth />,
+        onClick: () => {
+          toggleFullWidth()
+        },
+      },
       { label: '分享文档', icon: <IconShare />, onClick: share },
       { label: '复制 Markdown 原文', icon: <IconCopy />, onClick: copyMarkdown },
       {
@@ -303,6 +308,18 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
           await exportMarkdown('doc', docId)
         },
       },
+      {
+        label: '创建副本',
+        icon: <IconCopyPlus />,
+        onClick: async () => {
+          await save()
+          const copy = await api.duplicateNode(docId)
+          await loadTree(repoId)
+          loadRepos().catch(() => {})
+          toast(`已创建副本「${nodeTitle(copy)}」`)
+          navigate(nodePath(copy))
+        },
+      },
       { label: '保存版本快照', icon: <IconCamera />, onClick: () => save({ snapshot: true }).then(() => toast('已保存快照')) },
       {
         label: '删除文档',
@@ -310,12 +327,26 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         danger: true,
         divider: true,
         onClick: async () => {
-          if (!(await confirmDialog('确定删除这篇文档及其子文档吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
+          if (hasChildren && !(await confirmDialog('确定删除这篇文档及其子文档吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
+          const deletedTitle = titleRef.current.trim() || '无标题文档'
+          await save()
           dirty.current = false
           await api.deleteNode(docId)
           deleted.current = true
-          await loadTree(repoId)
+          await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
           navigate(`/r/${repoId}`)
+          toast(`已将「${deletedTitle}」移入回收站`, {
+            ms: 4800,
+            action: {
+              label: '撤销',
+              onClick: async () => {
+                await api.restoreTrash('node', docId)
+                await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+                toast('已恢复文档')
+                navigate(`/r/${repoId}/d/${docId}`)
+              },
+            },
+          })
         },
       },
     ])
@@ -355,27 +386,33 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
           <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
             {repo?.name}
           </Crumb>
-          {ancestors.map((anc) =>
-            anc.type === 'group' ? (
-              <span key={anc.id} className="inline-flex max-w-[140px] items-center gap-1 truncate text-ink-3 max-lg:hidden">
-                <IconFolder width={13} height={13} className="shrink-0 text-ink-4" />
-                <span className="truncate">{nodeTitle(anc)}</span>
-                <span className="px-0.5 text-ink-4">/</span>
-              </span>
-            ) : (
-              <span key={anc.id} className="contents max-lg:hidden">
-                <Crumb to={nodePath(anc)}>{nodeTitle(anc)}</Crumb>
-              </span>
-            ),
-          )}
+          <AncestorCrumbs repoId={repoId} parentId={doc.parent_id} />
           <Crumb current>{title.trim() || '无标题文档'}</Crumb>
           <SaveState status={status} label={statusText[status]} />
         </Crumbs>
+        <IconButton
+          label={isPinned ? '取消收藏置顶' : '收藏置顶'}
+          className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
+          onClick={async () => {
+            const on = await togglePin(docId)
+            toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+          }}
+        >
+          <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
+        </IconButton>
         {headings.length > 0 && (
           <IconButton label="文档大纲" className="xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
             <IconList width={16} height={16} />
           </IconButton>
         )}
+        <IconButton
+          label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
+          className="max-sm:hidden"
+          active={fullWidth}
+          onClick={toggleFullWidth}
+        >
+          {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
+        </IconButton>
         <IconButton label="复制 Markdown" className="max-md:hidden" onClick={copyMarkdown}>
           <IconCopy width={15} height={15} />
         </IconButton>
@@ -420,7 +457,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             <textarea
               ref={titleEl}
               aria-label="文档标题"
-              className="mb-4 block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[28px] leading-[1.3] font-bold tracking-[-0.015em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none md:mb-5 md:text-[34px]"
+              className="mb-4 block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none md:mb-6 md:text-[40px]"
               style={{ fontFamily: 'var(--prose-font)' }}
               rows={1}
               value={title}

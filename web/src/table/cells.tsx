@@ -30,10 +30,10 @@ export interface IndexData {
   rowHovered?: boolean
 }
 
-/** Hit-test zones inside the 66px index column: [0..GRIP_W] drag, [GRIP_W..CHECK_END] checkbox, [CHECK_END..INDEX_W] expand. */
-export const INDEX_W = 66
+/** Hit-test zones inside the 76px index column: [0..GRIP_W] drag, [GRIP_W..CHECK_END] checkbox, [CHECK_END..INDEX_W] expand. */
+export const INDEX_W = 76
 export const GRIP_W = 18
-export const CHECK_END = 42
+export const CHECK_END = 46
 export type IndexCell = CustomCell<IndexData>
 
 export interface GroupData {
@@ -59,6 +59,7 @@ export interface SummaryData {
   value: string
   isPrimary?: boolean
   editable?: boolean
+  badge?: string
 }
 export type SummaryCell = CustomCell<SummaryData>
 
@@ -511,20 +512,20 @@ export const indexRenderer: CustomRenderer<IndexCell> = {
     // 2. Row checkbox (center [GRIP_W..CHECK_END]) or row number when read-only
     if (grip) {
       const boxHover = hoverX !== undefined && hoverX >= GRIP_W && hoverX < CHECK_END
-      drawCheckboxBox(ctx, rect.x + 30, cy, !!checked, false, boxHover)
+      drawCheckboxBox(ctx, rect.x + 32, cy, !!checked, false, boxHover)
     } else {
       ctx.fillStyle = theme.textLight
-      ctx.fillText(String(n), rect.x + 24, cy)
+      ctx.fillText(String(n), rect.x + 26, cy)
     }
 
     // 3. Expand record icon button (right [CHECK_END..INDEX_W])
     if (rowHovered || hoverAmount > 0.05) {
-      const ex = rect.x + 53
+      const ex = rect.x + 60
       const expHover = hoverX !== undefined && hoverX >= CHECK_END
+      ctx.fillStyle = expHover ? palette.chipBg : 'transparent'
       if (expHover) {
-        ctx.fillStyle = palette.chipBg
         ctx.beginPath()
-        roundedRect(ctx, ex - 10, cy - 10, 20, 20, 4)
+        roundedRect(ctx, ex - 11, cy - 10, 22, 20, 5)
         ctx.fill()
       }
       ctx.strokeStyle = expHover ? palette.accent : theme.textMedium
@@ -674,16 +675,42 @@ export const addRowRenderer: CustomRenderer<AddRowCell> = {
   },
 }
 
+const COMPACT_SUMMARY_LABELS: Record<string, string[]> = {
+  已勾选占比: ['已勾选', '占比'],
+  未勾选占比: ['未勾选', '未勾'],
+  已填写占比: ['已填写', '填写'],
+  记录总数: ['总数'],
+  平均值: ['均值'],
+  最小值: ['最小'],
+  最大值: ['最大'],
+}
+
 export const summaryRenderer: CustomRenderer<SummaryCell> = {
   kind: GridCellKind.Custom,
   isMatch: (c): c is SummaryCell => (c.data as any).kind === 'qj-summary',
   needsHover: true,
   draw: (args, cell) => {
     const { ctx, rect, theme, hoverAmount } = args
-    const { label, value, isPrimary, editable } = cell.data
+    const { label, value, isPrimary, editable, badge } = cell.data
     const cy = rect.y + rect.height / 2
     const pad = theme.cellHorizontalPadding
     const hovered = editable && hoverAmount > 0.08
+
+    if (badge) {
+      ctx.font = `600 11px ${theme.fontFamily}`
+      ctx.textBaseline = 'middle'
+      const bw = Math.min(rect.width - 10, ctx.measureText(badge).width + 12)
+      const bx = rect.x + (rect.width - bw) / 2
+      ctx.fillStyle = palette.accent
+      ctx.beginPath()
+      roundedRect(ctx, bx, cy - 9, bw, 18, 9)
+      ctx.fill()
+      ctx.fillStyle = palette.accentFg
+      ctx.textAlign = 'center'
+      ctx.fillText(badge, rect.x + rect.width / 2, cy + 0.5)
+      ctx.textAlign = 'start'
+      return true
+    }
 
     if (hovered) {
       ctx.fillStyle = palette.chipBg
@@ -734,10 +761,13 @@ export const summaryRenderer: CustomRenderer<SummaryCell> = {
       ctx.textAlign = 'right'
       ctx.fillText(value, right, cy)
       right -= ctx.measureText(value).width + 5
-      if (right - (rect.x + pad) > 20) {
+      const avail = right - (rect.x + pad)
+      if (label && avail >= 18) {
         ctx.font = `12px ${theme.fontFamily}`
         ctx.fillStyle = theme.textLight
-        ctx.fillText(label, right, cy)
+        const candidates = COMPACT_SUMMARY_LABELS[label] ? [label, ...COMPACT_SUMMARY_LABELS[label]] : [label]
+        const fit = candidates.find((s) => ctx.measureText(s).width <= avail)
+        if (fit) ctx.fillText(fit, right, cy)
       }
       ctx.textAlign = 'start'
     }

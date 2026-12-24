@@ -43,8 +43,10 @@ export interface RecentDoc {
   id: string
   repo_id: string
   repo_name: string
+  path?: string
   title: string
   type: NodeType
+  clipped?: boolean
   updated_at: number
 }
 
@@ -67,6 +69,7 @@ export interface TrashItem {
   title: string
   repo_id: string
   repo_name: string
+  path?: string
   deleted_at: number
 }
 
@@ -108,7 +111,7 @@ export interface ShareInfo {
   repo?: { name: string; description: string; updated_at: number }
 }
 
-export type MCPScope = 'mcp:read' | 'mcp:write' | 'mcp:trash'
+export type MCPScope = 'mcp:read' | 'mcp:write' | 'mcp:trash' | 'clipper:write'
 
 export interface MCPGrant {
   id: string
@@ -270,11 +273,15 @@ export const api = {
       emitAppEvent('qj-node-renamed', { id, type: prev.type, from: prev.title, to: n.title })
     return n
   },
-  moveNode: (id: string, parent_id: string | null, sort: number) =>
-    request('POST', `/api/nodes/${id}/move`, { parent_id, sort }),
+  moveNode: (id: string, parent_id: string | null, sort?: number, repo_id?: string) =>
+    request('POST', `/api/nodes/${id}/move`, { parent_id, ...(sort !== undefined ? { sort } : {}), ...(repo_id ? { repo_id } : {}) }),
+  duplicateNode: (id: string) => request<TreeNode>('POST', `/api/nodes/${id}/duplicate`),
   deleteNode: (id: string) => request('DELETE', `/api/nodes/${id}`),
   findNodes: (q: string) => request<NodeRef[]>('GET', `/api/nodes/find?q=${encodeURIComponent(q)}`),
   backlinks: (id: string) => request<Backlink[]>('GET', `/api/nodes/${id}/backlinks`),
+  pins: () => request<RecentDoc[]>('GET', '/api/pins'),
+  addPin: (id: string) => request('PUT', `/api/pins/${id}`),
+  removePin: (id: string) => request('DELETE', `/api/pins/${id}`),
 
   doc: (id: string) => request<Doc>('GET', `/api/docs/${id}`),
   saveDoc: (
@@ -301,7 +308,12 @@ export const api = {
     request<{ entries: HistoryEntry[]; more: boolean }>('GET', `/api/tables/${id}/records/${rec}/history${before ? `?before=${before}` : ''}`),
 
   recent: () => request<RecentDoc[]>('GET', '/api/recent'),
-  search: (q: string) => request<SearchHit[]>('GET', `/api/search?q=${encodeURIComponent(q)}`),
+  search: (q: string, opts?: { repo_id?: string; type?: 'doc' | 'table' }) => {
+    const sp = new URLSearchParams({ q })
+    if (opts?.repo_id) sp.set('repo_id', opts.repo_id)
+    if (opts?.type) sp.set('type', opts.type)
+    return request<SearchHit[]>('GET', `/api/search?${sp.toString()}`)
+  },
 
   trash: () => request<TrashItem[]>('GET', '/api/trash'),
   restoreTrash: (kind: string, id: string) => request('POST', `/api/trash/${kind}/${id}/restore`),

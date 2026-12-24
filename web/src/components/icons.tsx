@@ -8,15 +8,19 @@ import {
   ArrowUp,
   ArrowUpLeft,
   BookMarked,
+  BookmarkPlus,
   Bot,
   Check,
   ChevronRight,
+  ChevronsDownUp,
   ChevronsUpDown,
   Clock,
   Cloud,
   Camera,
   Copy,
+  CopyPlus,
   CornerDownRight,
+  Crosshair,
   Database,
   Download,
   Ellipsis,
@@ -26,18 +30,24 @@ import {
   FileCode2,
   FilePlus2,
   FileText,
+  FoldHorizontal,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   Globe,
   HardDrive,
+  Heading2,
   History,
   House,
+  Image,
   Info,
   Keyboard,
   KeyRound,
+  LayoutList,
   Library,
   Link2,
+  List,
   Lock,
   LogOut,
   Menu,
@@ -48,7 +58,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Pin,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCcw,
   Save,
@@ -56,10 +68,16 @@ import {
   Settings,
   Share2,
   Sheet,
+  Slash,
   Sparkles,
+  SquareCheckBig,
+  Star,
   Sun,
   TableOfContents,
+  TextQuote,
   Trash2,
+  Undo2,
+  UnfoldHorizontal,
   Unlink,
   X,
   type LucideIcon,
@@ -136,8 +154,26 @@ export const IconEyeOff = wrap(EyeOff)
 export const IconFileCode = wrap(FileCode2)
 export const IconKeyboard = wrap(Keyboard)
 export const IconForward = wrap(ArrowRight)
+export const IconStar = wrap(Star)
+export const IconCollapseAll = wrap(ChevronsDownUp)
+export const IconLocate = wrap(Crosshair)
+export const IconFolderInput = wrap(FolderInput)
+export const IconCopyPlus = wrap(CopyPlus)
+export const IconClipper = wrap(BookmarkPlus)
+export const IconPin = wrap(Pin)
+export const IconCards = wrap(LayoutList)
+export const IconUndo2 = wrap(Undo2)
+export const IconRedo2 = wrap(Redo2)
+export const IconImage = wrap(Image)
+export const IconCheckSquare = wrap(SquareCheckBig)
+export const IconHeading2 = wrap(Heading2)
+export const IconListBullet = wrap(List)
+export const IconQuote = wrap(TextQuote)
+export const IconSlash = wrap(Slash)
+export const IconFullWidth = wrap(UnfoldHorizontal)
+export const IconStandardWidth = wrap(FoldHorizontal)
 
-/** Brand mark: Cairn — three balanced fjord-blue stones on a frosted porcelain tile. */
+/** Brand mark: Cairn — three balanced warm stone pebbles on a Notion ivory tile. */
 export function Logo({ size = 26, className }: { size?: number; className?: string }) {
   const gradId = useId()
   return (
@@ -145,14 +181,14 @@ export function Logo({ size = 26, className }: { size?: number; className?: stri
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#E8F1FA" />
+          <stop offset="100%" stopColor="#F7F6F3" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="15" fill={`url(#${gradId})`} />
-      <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="none" stroke="#94A3B8" strokeOpacity="0.3" strokeWidth="1" />
-      <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#0EA5E9" />
-      <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#0369A1" />
-      <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#1E3A5F" />
+      <rect width="64" height="64" rx="14" fill={`url(#${gradId})`} />
+      <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#37352F" strokeOpacity="0.16" strokeWidth="1" />
+      <rect x="25.5" y="15" width="14.5" height="9.5" rx="4.75" fill="#9B9A97" />
+      <rect x="19" y="27.5" width="24.5" height="9.5" rx="4.75" fill="#64625D" />
+      <rect x="15" y="40" width="34" height="9.5" rx="4.75" fill="#37352F" />
     </svg>
   )
 }

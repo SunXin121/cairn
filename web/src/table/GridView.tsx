@@ -16,9 +16,9 @@ import {
   type Rectangle,
 } from '@glideapps/glide-data-grid'
 import '@glideapps/glide-data-grid/dist/index.css'
-import { confirmDialog, openMenu, openPopover, toast, type MenuItem } from '../components/dialog'
+import { confirmDialog, copyText, openMenu, openPopover, toast, type MenuItem } from '../components/dialog'
 import { IconClose, IconCopy, IconDown, IconEdit, IconEye, IconLink, IconLock, IconPlus, IconTrash, IconUp } from '../components/icons'
-import { FIELD_SPRITE, FieldTypeIcon, HEADER_SPRITES, IconEyeOff, IconFilter, IconGroup } from './icons'
+import { FIELD_SPRITE, FieldTypeIcon, HEADER_SPRITES, IconEyeOff, IconFilter, IconGroup, IconSigma } from './icons'
 import {
   CHECK_END,
   customRenderers,
@@ -49,19 +49,21 @@ import {
   parseText,
   ruleField,
   searchNeedle,
-  summarize,
+  summarizeParts,
+  summarizeSelection,
   summaryKinds,
   viewRecords,
   viewWatchedFields,
   visibleFields,
   type GridRow,
+  type SummaryPart,
 } from './engine'
 import { getDerivedTransition } from './compute'
 import { openFieldEditor } from './FieldEditor'
 import { choiceOps, orderIds, tableLookup, type CellChange, type TableModel } from './model'
 import { palette, useGridTheme } from './theme'
-import type { Field, FieldType, Rec, TableData, View } from './types'
-import { baseField, isComputed, rowHeightInfo } from './types'
+import type { Field, FieldType, Rec, SummaryKind, TableData, View } from './types'
+import { baseField, isComputed, isNumeric, rowHeightInfo } from './types'
 
 // the overlay editor portal Glide expects at the document root
 if (typeof document !== 'undefined' && !document.getElementById('portal')) {
@@ -210,6 +212,8 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     return next
   }, [checkedRaw, recordIdSet])
   const checkedIds = useMemo(() => recordIds.filter((id) => checkedSet.has(id)), [recordIds, checkedSet])
+  const checkedRecords = useMemo(() => (checkedSet.size ? records.filter((r) => checkedSet.has(r.id)) : []), [records, checkedSet])
+  const summarySubset = checkedRecords.length >= 2
 
   const hasAddRow = !readOnly
   const addRowIdx = hasAddRow ? rows.length : -1
@@ -334,9 +338,16 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     table: TableData
     recordsLen: number
     summaryCfg: View['config']['summary']
-    byField: Map<string, { field: Field; kind: string; item: { label: string; value: string } }>
+    byField: Map<string, { field: Field; kind: string; item: SummaryPart }>
   } | null>(null)
   const summaries = useMemo(() => {
+    if (summarySubset) {
+      return fields.map((f, i) => {
+        const kind = cfg.summary?.[f.id] ?? (i === 0 ? 'count' : 'none')
+        const item = summarizeParts(f, kind, checkedRecords)
+        return i === 0 && kind === 'count' ? { label: '已选记录', value: item.value } : item
+      })
+    }
     const prev = prevSummaryCache.current
     const trans = getDerivedTransition(table)
     const canReuseUnchanged =
@@ -346,25 +357,42 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       !trans.orderOrMembershipChanged &&
       prev.recordsLen === records.length &&
       trans.changedFieldIds !== 'all'
-    const nextByField = new Map<string, { field: Field; kind: string; item: { label: string; value: string } }>()
+    const nextByField = new Map<string, { field: Field; kind: string; item: SummaryPart }>()
     const out = fields.map((f, i) => {
       const kind = cfg.summary?.[f.id] ?? (i === 0 ? 'count' : 'none')
       if (canReuseUnchanged && !(trans!.changedFieldIds as Set<string>).has(f.id)) {
         const hit = prev!.byField.get(f.id)
-        if (hit && hit.kind === kind && hit.field.options === f.options && hit.field.type === f.type) {
+        if (hit && hit.kind === kind && hit.field.options === f.options && hit.field.type === f.type && baseField(hit.field).type === baseField(f).type) {
           nextByField.set(f.id, hit)
           return hit.item
         }
       }
-      const text = summarize(f, kind, records)
-      const sp = text.indexOf(' ')
-      const item = !text ? { label: '', value: '' } : sp > 0 ? { label: text.slice(0, sp), value: text.slice(sp + 1) } : { label: '', value: text }
+      const item = summarizeParts(f, kind, records)
       nextByField.set(f.id, { field: f, kind, item })
       return item
     })
     prevSummaryCache.current = { table, recordsLen: records.length, summaryCfg: cfg.summary, byField: nextByField }
     return out
-  }, [table, fields, records, cfg.summary])
+  }, [table, fields, records, cfg.summary, summarySubset, checkedRecords])
+
+  const showGroupSummary = !cfg.hideGroupSummary && fields.length > 1
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const groupSummaryCache = useMemo(() => new WeakMap<Rec[], Map<string, SummaryPart>>(), [cfg.summary, fields])
+  const getGroupSummary = useCallback(
+    (f: Field, list: Rec[]): SummaryPart => {
+      const kind = cfg.summary?.[f.id] ?? 'none'
+      if (kind === 'none') return { label: '', value: '' }
+      let m = groupSummaryCache.get(list)
+      if (!m) groupSummaryCache.set(list, (m = new Map()))
+      let hit = m.get(f.id)
+      if (!hit) {
+        hit = summarizeParts(f, kind, list)
+        m.set(f.id, hit)
+      }
+      return hit
+    },
+    [cfg.summary, groupSummaryCache],
+  )
 
   const fieldAt = (col: number): Field | undefined => fields[col - 1]
   const recAt = (row: number): Rec | undefined => {
@@ -379,7 +407,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       if (columnIndex === 0) {
         if (!readOnly && records.length > 0 && (isHovered || checkedSet.size > 0)) {
           const allChecked = checkedSet.size >= records.length
-          drawCheckboxBox(ctx, rect.x + 30, cy, allChecked, checkedSet.size > 0 && !allChecked, isHovered)
+          drawCheckboxBox(ctx, rect.x + 32, cy, allChecked, checkedSet.size > 0 && !allChecked, isHovered)
         } else {
           ctx.font = `${hTheme.markerFontStyle} ${hTheme.fontFamily}`
           ctx.fillStyle = hTheme.textLight
@@ -427,8 +455,18 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     ([col, row]: Item): GridCell => {
       const empty: GridCell = { kind: GridCellKind.Text, data: '', displayData: '', allowOverlay: false, readonly: true }
       if (row === summaryRowIdx) {
-        const foot = { bgCell: palette.footBg }
-        if (col === 0) return { ...empty, themeOverride: foot }
+        const foot = { bgCell: summarySubset ? palette.rowSelected : palette.footBg }
+        if (col === 0)
+          return summarySubset
+            ? ({
+                kind: GridCellKind.Custom,
+                data: { kind: 'qj-summary', label: '', value: '', badge: '已选' },
+                copyData: '',
+                allowOverlay: false,
+                readonly: true,
+                themeOverride: foot,
+              } as SummaryCell)
+            : { ...empty, themeOverride: foot }
         const sum = summaries[col - 1] ?? { label: '', value: '' }
         return {
           kind: GridCellKind.Custom,
@@ -454,6 +492,19 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       const item = rows[row]
       if (!item) return empty
       if (item.kind === 'group') {
+        if (showGroupSummary && col >= 2) {
+          const f = fields[col - 1]
+          const sum = f ? getGroupSummary(f, item.records) : { label: '', value: '' }
+          return {
+            kind: GridCellKind.Custom,
+            data: { kind: 'qj-summary', label: sum.label, value: sum.value, editable: !readOnly },
+            copyData: sum.label ? `${sum.label} ${sum.value}` : sum.value,
+            allowOverlay: false,
+            readonly: true,
+            cursor: 'pointer',
+            themeOverride: { bgCell: palette.groupBg },
+          } as SummaryCell
+        }
         const f = item.field
         const color = f.type === 'select' ? f.options.choices?.find((c) => c.id === item.key)?.color : undefined
         return {
@@ -472,7 +523,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
           allowOverlay: false,
           readonly: true,
           cursor: 'pointer',
-          span: [0, fields.length],
+          span: [0, showGroupSummary ? 1 : fields.length],
         } as GroupCell
       }
       const rec = item.rec
@@ -500,7 +551,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       return { ...cell, themeOverride: { ...cell.themeOverride, bgCell: key === currentKey ? palette.searchCurrent : palette.searchHit } } as GridCell
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, fields, ordinal, summaries, readOnly, model, matchKeys, currentKey, summaryRowIdx, addRowIdx, checkedSet, hoveredRow, recRowH, theme],
+    [rows, fields, ordinal, summaries, summarySubset, showGroupSummary, getGroupSummary, readOnly, model, matchKeys, currentKey, summaryRowIdx, addRowIdx, checkedSet, hoveredRow, recRowH, theme],
   )
 
   const getRowThemeOverride = useCallback(
@@ -756,18 +807,22 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     [readOnly, records.length, recordIds, fields, model],
   )
 
+  const openSummaryMenu = useCallback(
+    (f: Field, bounds: Rectangle) => {
+      const cur = cfg.summary?.[f.id] ?? (f.id === fields[0]?.id ? 'count' : 'none')
+      openMenu(
+        { left: bounds.x, right: bounds.x + bounds.width, top: bounds.y, bottom: bounds.y + bounds.height },
+        summaryKinds(f).map((k) => ({ label: k.label, checked: k.kind === cur, onClick: () => model.updateView(view.id, { summary: { ...cfg.summary, [f.id]: k.kind } }) })),
+        { align: 'left', width: 164 },
+      )
+    },
+    [cfg.summary, fields, model, view.id],
+  )
+
   const onCellClicked = useCallback(
     ([col, row]: Item, e: { isDoubleClick?: boolean; bounds: Rectangle; localEventX: number; shiftKey?: boolean }) => {
       if (row === summaryRowIdx) {
-        if (col >= 1 && !readOnly) {
-          const f = fieldAt(col)!
-          const cur = cfg.summary?.[f.id] ?? (col === 1 ? 'count' : 'none')
-          openMenu(
-            { left: e.bounds.x, right: e.bounds.x + e.bounds.width, top: e.bounds.y, bottom: e.bounds.y + e.bounds.height },
-            summaryKinds(f.type).map((k) => ({ label: k.label, checked: k.kind === cur, onClick: () => model.updateView(view.id, { summary: { ...cfg.summary, [f.id]: k.kind } }) })),
-            { align: 'left', width: 164 },
-          )
-        }
+        if (col >= 1 && !readOnly) openSummaryMenu(fieldAt(col)!, e.bounds)
         return
       }
       if (row === addRowIdx && !readOnly) {
@@ -777,6 +832,11 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       const item = rows[row]
       if (!item) return
       if (item.kind === 'group') {
+        if (showGroupSummary && col >= 2 && !readOnly) {
+          const f = fieldAt(col)
+          if (f) openSummaryMenu(f, e.bounds)
+          return
+        }
         toggleGroup(item.path)
         return
       }
@@ -792,7 +852,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, records, fields, cfg.summary, readOnly, recordIds, collapsed, summaryRowIdx, addRowIdx],
+    [rows, records, fields, cfg.summary, showGroupSummary, openSummaryMenu, readOnly, recordIds, collapsed, summaryRowIdx, addRowIdx],
   )
 
   const onCellActivated = useCallback(
@@ -1249,7 +1309,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     if (readOnly || !f || !TYPEABLE.has(f.type)) return
     const ime = e.key === 'Process' || e.keyCode === 229
     const frozen = col < freeze
-    if (f.type === 'date' && (ime || (frozen && ((e.key === 'Enter' && !e.shiftKey) || (e.key.length === 1 && e.key !== ' '))))) {
+    if (f.type === 'date' && (ime || (e.key === 'Enter' && !e.shiftKey) || (frozen && e.key.length === 1 && e.key !== ' '))) {
       e.cancel()
       if (!ime) e.preventDefault()
       const curVal = cellValue(rec, f)
@@ -1281,7 +1341,14 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     setHoveredRow(args.kind === 'cell' ? args.location[1] : -1)
   }, [])
 
-  // ---------- batch bar actions ----------
+  // ---------- selection & batch bar actions ----------
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const selectionStats = useMemo(() => summarizeSelection(selectedCells(selection)), [selection, rows, fields])
+
+  const openBatchSummary = (el: HTMLElement) => {
+    openPopover(el, () => <BatchSummaryPopover fields={fields} records={checkedRecords} summaryCfg={cfg.summary} />, { width: 348, align: 'left' })
+  }
+
   const openBatchFill = (el: HTMLElement) => {
     const writableFields = fields.filter((f) => !isComputed(f.type))
     if (!writableFields.length) return toast('没有可批量修改的字段')
@@ -1388,6 +1455,23 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
         trapFocus={false}
       />
 
+      {selectionStats.length > 0 && (
+        <div className="bt-sel-summary" role="status" aria-label="选区统计">
+          {selectionStats.map((s) => (
+            <button
+              key={s.label}
+              type="button"
+              className="bt-sel-stat"
+              title={`点击复制${s.label}：${s.value}`}
+              onClick={() => copyText(s.value, `已复制${s.label}：${s.value}`)}
+            >
+              <span className="bt-sel-stat-label">{s.label}</span>
+              <span className="bt-sel-stat-val">{s.value}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {!readOnly && checkedIds.length > 0 && (
         <div className="bt-batch-bar" role="toolbar" aria-label="批量操作">
           <span className="bt-batch-count">
@@ -1399,6 +1483,9 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
               <IconEye width={14} height={14} /> 展开
             </button>
           )}
+          <button className="bt-batch-btn" onClick={(e) => openBatchSummary(e.currentTarget)}>
+            <IconSigma width={14} height={14} /> 汇总
+          </button>
           <button className="bt-batch-btn" onClick={(e) => openBatchFill(e.currentTarget)}>
             <IconEdit width={14} height={14} /> 批量修改
           </button>
@@ -1492,6 +1579,74 @@ function BatchFillPopover({ model, fields, recordIds, onDone }: { model: TableMo
           应用
         </button>
       </div>
+    </div>
+  )
+}
+
+function BatchSummaryPopover({
+  fields,
+  records,
+  summaryCfg,
+}: {
+  fields: Field[]
+  records: Rec[]
+  summaryCfg?: Record<string, SummaryKind>
+}) {
+  const groups = useMemo(() => {
+    const rich = fields.filter((f) => {
+      const bt = baseField(f).type
+      return isNumeric(bt) || bt === 'checkbox' || (summaryCfg?.[f.id] && summaryCfg[f.id] !== 'none' && summaryCfg[f.id] !== 'count')
+    })
+    const target = rich.length ? rich : fields.filter((f) => f.type !== 'attachment').slice(0, 8)
+    return target.map((f) => {
+      const bt = baseField(f).type
+      const kinds: SummaryKind[] = isNumeric(bt)
+        ? ['sum', 'avg', 'min', 'max']
+        : bt === 'checkbox'
+          ? ['checked', 'empty', 'percent_checked']
+          : ['filled', 'unique', 'percent_filled']
+      return {
+        field: f,
+        items: kinds.map((k) => summarizeParts(f, k, records)),
+      }
+    })
+  }, [fields, records, summaryCfg])
+
+  return (
+    <div className="bt-panel">
+      <div className="bt-panel-title">
+        <span>已选记录汇总（{records.length} 条）</span>
+        <span className="spacer" />
+        <span className="bt-batch-sum-hint">点击复制</span>
+      </div>
+      {groups.length === 0 ? (
+        <div className="bt-panel-empty">当前视图没有可统计的字段</div>
+      ) : (
+        <div className="bt-batch-sum-list">
+          {groups.map(({ field, items }) => (
+            <div key={field.id} className="bt-batch-sum-item">
+              <div className="bt-batch-sum-head">
+                <FieldTypeIcon type={field.type} size={13} />
+                <span className="ellipsis">{field.name}</span>
+              </div>
+              <div className="bt-batch-sum-chips">
+                {items.map((it) => (
+                  <button
+                    key={it.label}
+                    type="button"
+                    className="bt-batch-sum-chip"
+                    title={`点击复制「${field.name}」${it.label}：${it.value}`}
+                    onClick={() => copyText(it.value, `已复制「${field.name}」${it.label}：${it.value}`)}
+                  >
+                    <span className="bt-batch-sum-label">{it.label}</span>
+                    <span className="bt-batch-sum-val">{it.value}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

@@ -555,7 +555,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		if limit <= 0 || limit > 50 {
 			limit = 20
 		}
-		hits, err := s.searchDocs(q)
+		hits, err := s.searchDocs(q, strings.TrimSpace(in.RepoID), strings.TrimSpace(in.Type))
 		if err != nil {
 			return mcpToolError("搜索失败"), 0, ""
 		}

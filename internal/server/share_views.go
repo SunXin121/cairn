@@ -180,6 +180,23 @@ func restrictShareView(t *TableData, viewID string) error {
 	}
 	delete(config, "filter")
 	delete(config, "hidden")
+	if rawSum, ok := config["kanbanSummary"]; ok {
+		var ks struct {
+			Field string `json:"field"`
+		}
+		visible := false
+		if json.Unmarshal(rawSum, &ks) == nil && ks.Field != "" {
+			for _, f := range fields {
+				if f.ID == ks.Field {
+					visible = true
+					break
+				}
+			}
+		}
+		if !visible {
+			delete(config, "kanbanSummary")
+		}
+	}
 	view.Config, _ = json.Marshal(config)
 	t.Fields, t.Records, t.Views = fields, records, []View{*view}
 	return nil

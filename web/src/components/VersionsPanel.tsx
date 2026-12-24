@@ -61,7 +61,7 @@ export default function VersionsPanel({
     if (mode === 'preview') {
       content = (
         <div className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] px-5 pt-8 pb-[20vh] md:px-16 md:pt-12">
-          <h1 className="mt-0 mb-5 text-[28px] leading-tight font-bold tracking-[-0.015em] text-ink md:text-[32px]" style={{ fontFamily: 'var(--prose-font)' }}>
+          <h1 className="mt-0 mb-5 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink md:text-[40px]" style={{ fontFamily: 'var(--prose-font)' }}>
             {selected.title || '无标题文档'}
           </h1>
           <Suspense fallback={null}>
@@ -118,12 +118,12 @@ export default function VersionsPanel({
                 key={v.id}
                 className={cn(
                   'mb-px flex h-10 w-full shrink-0 items-center justify-between gap-3 rounded-md px-3 text-[12.5px] transition-colors duration-(--dur-fast) max-md:h-12 max-md:w-auto max-md:flex-col max-md:justify-center max-md:gap-0',
-                  on ? 'bg-accent-soft font-medium text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                  on ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
                 )}
                 onClick={() => select(v)}
               >
                 <span className="whitespace-nowrap">{formatTime(v.created_at)}</span>
-                <small className={cn('tabular text-[11px] font-normal', on ? 'text-accent/70' : 'text-ink-4')}>{formatSize(v.size)}</small>
+                <small className="tabular text-[11px] font-normal text-ink-4">{formatSize(v.size)}</small>
               </button>
             )
           })}

@@ -48,7 +48,7 @@ input[type='date'] {
   color: var(--text-primary);
 }
 .seg button.active {
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   color: var(--text-primary);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 1px var(--border-subtle);
 }

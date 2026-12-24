@@ -7,14 +7,28 @@ import { editorViewCtx, commandsCtx, parserCtx } from '@milkdown/kit/core'
 import { trailingConfig } from '@milkdown/kit/plugin/trailing'
 import { uploadConfig, type Uploader } from '@milkdown/kit/plugin/upload'
 import { clearTextInCurrentBlockCommand, codeBlockSchema } from '@milkdown/kit/preset/commonmark'
+import { lift, setBlockType, wrapIn } from '@milkdown/kit/prose/commands'
+import { redo, undo } from '@milkdown/kit/prose/history'
 import type { Node as PMNode } from '@milkdown/kit/prose/model'
+import { wrapInList } from '@milkdown/kit/prose/schema-list'
 import { Plugin, PluginKey, TextSelection, type Transaction } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import remarkCjkFriendly from 'remark-cjk-friendly'
 import { $prose, $remark } from '@milkdown/kit/utils'
 import { uploadFile } from '../api'
 import { emitAppEvent, onAppEvent } from '../events'
-import { toast } from '../components/dialog'
+import { openMenu, toast } from '../components/dialog'
+import {
+  IconCheckSquare,
+  IconHeading2,
+  IconImage,
+  IconInfo,
+  IconLink,
+  IconListBullet,
+  IconRedo2,
+  IconSlash,
+  IconUndo2,
+} from '../components/icons'
 import { calloutPlugin, insertCallout, normalizeCalloutMarkdown } from './callout'
 import { detailsPlugins } from './details'
 import { docLinkTrigger, followRename, nodeLinkPath, openDocLinkPicker } from './docLinks'
@@ -52,6 +66,123 @@ const ICONS = {
   table: icon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>'),
   fold: icon('<path d="M4 6h16M4 12h10M4 18h10"/><path d="M17 14l2 2 2-2"/>'),
   docLink: icon('<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M10.5 15.5l3-3M11 12.5h2.5V15"/>'),
+  turnInto: icon('<path d="M4 7V5h16v2"/><path d="M10 5v14"/><path d="M7 19h6"/><path d="M16 14l3 3 3-3"/>'),
+}
+
+type TurnTarget =
+  | 'paragraph'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'quote'
+  | 'bullet'
+  | 'ordered'
+  | 'task'
+  | 'code'
+  | 'callout-INFO'
+  | 'callout-WARNING'
+  | 'callout-SUCCESS'
+  | 'callout-FOLD'
+
+function convertBlock(view: EditorView, target: TurnTarget) {
+  const { schema } = view.state
+  const liftOutOfQuote = () => {
+    for (let guard = 0; guard < 3; guard++) {
+      const { $from } = view.state.selection
+      let inQuote = false
+      for (let d = $from.depth; d > 0; d--) {
+        if ($from.node(d).type.name === 'blockquote') inQuote = true
+      }
+      if (!inQuote || !lift(view.state, view.dispatch)) break
+    }
+  }
+
+  if (target === 'paragraph') {
+    liftOutOfQuote()
+    if (schema.nodes.paragraph) setBlockType(schema.nodes.paragraph)(view.state, view.dispatch)
+  } else if (target === 'h1' || target === 'h2' || target === 'h3') {
+    liftOutOfQuote()
+    const level = Number(target.slice(1))
+    const cur = view.state.selection.$from.parent
+    if (cur.type.name === 'heading' && cur.attrs.level === level && schema.nodes.paragraph) {
+      setBlockType(schema.nodes.paragraph)(view.state, view.dispatch)
+    } else if (schema.nodes.heading) {
+      setBlockType(schema.nodes.heading, { level })(view.state, view.dispatch)
+    }
+  } else if (target === 'quote') {
+    if (schema.nodes.blockquote) wrapIn(schema.nodes.blockquote)(view.state, view.dispatch)
+  } else if (target === 'bullet') {
+    if (schema.nodes.bullet_list) wrapInList(schema.nodes.bullet_list)(view.state, view.dispatch)
+  } else if (target === 'ordered') {
+    if (schema.nodes.ordered_list) wrapInList(schema.nodes.ordered_list)(view.state, view.dispatch)
+  } else if (target === 'task') {
+    if (schema.nodes.bullet_list) wrapInList(schema.nodes.bullet_list)(view.state, view.dispatch)
+    const { state } = view
+    const { from, to } = state.selection
+    let changed = false
+    const tr = state.tr
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name === 'list_item' && 'checked' in node.attrs && node.attrs.checked === null) {
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false })
+        changed = true
+      }
+    })
+    if (changed) view.dispatch(tr)
+  } else if (target === 'code') {
+    const { state } = view
+    const { $from, $to } = state.selection
+    if ($from.depth >= 1 && schema.nodes.code_block) {
+      const start = $from.before(1)
+      const end = $to.after(1)
+      const text = state.doc.textBetween(start, end, '\n')
+      const node = schema.nodes.code_block.create({ language: '' }, text ? schema.text(text) : undefined)
+      const tr = state.tr.replaceWith(start, end, node)
+      tr.setSelection(TextSelection.create(tr.doc, start + 1))
+      view.dispatch(tr.scrollIntoView())
+    }
+  } else if (target.startsWith('callout-')) {
+    const kind = target.slice('callout-'.length)
+    const { state } = view
+    const { $from, $to } = state.selection
+    if ($from.depth >= 1 && schema.nodes.blockquote && schema.nodes.paragraph) {
+      const start = $from.before(1)
+      const end = $to.after(1)
+      const rawText = state.doc.textBetween(start, end, '\n').replace(/^\[![A-Za-z]+\][+-]?[ \t]*[^\n]*\n?/, '').trim()
+      const header = kind === 'FOLD' ? '[!FOLD]- 折叠说明' : `[!${kind}] `
+      const headNode = schema.nodes.paragraph.create(null, schema.text(header))
+      const bodyNode = schema.nodes.paragraph.create(null, rawText ? schema.text(rawText) : undefined)
+      const bq = schema.nodes.blockquote.create(null, [headNode, bodyNode])
+      const tr = state.tr.replaceWith(start, end, bq)
+      const cursorAt = rawText ? start + 1 + headNode.nodeSize + 1 + rawText.length : start + 1 + headNode.nodeSize + 1
+      tr.setSelection(TextSelection.create(tr.doc, Math.min(cursorAt, tr.doc.content.size)))
+      view.dispatch(tr.scrollIntoView())
+    }
+  }
+  view.focus()
+}
+
+function openTurnIntoMenu(view: EditorView, anchorEl?: HTMLElement | null) {
+  const c = view.coordsAtPos(view.state.selection.from)
+  const anchor = anchorEl ?? { left: c.left, right: c.right, top: c.top, bottom: c.bottom }
+  openMenu(
+    anchor,
+    [
+      { label: '正文段落', onClick: () => convertBlock(view, 'paragraph') },
+      { label: '一级标题 (H1)', divider: true, onClick: () => convertBlock(view, 'h1') },
+      { label: '二级标题 (H2)', onClick: () => convertBlock(view, 'h2') },
+      { label: '三级标题 (H3)', onClick: () => convertBlock(view, 'h3') },
+      { label: '待办任务列表', divider: true, onClick: () => convertBlock(view, 'task') },
+      { label: '无序列表', onClick: () => convertBlock(view, 'bullet') },
+      { label: '有序列表', onClick: () => convertBlock(view, 'ordered') },
+      { label: '引用块', divider: true, onClick: () => convertBlock(view, 'quote') },
+      { label: '代码块', onClick: () => convertBlock(view, 'code') },
+      { label: '提示块：信息', divider: true, onClick: () => convertBlock(view, 'callout-INFO') },
+      { label: '提示块：警告', onClick: () => convertBlock(view, 'callout-WARNING') },
+      { label: '提示块：成功', onClick: () => convertBlock(view, 'callout-SUCCESS') },
+      { label: '可折叠块', onClick: () => convertBlock(view, 'callout-FOLD') },
+    ],
+    { align: 'left', width: 176 },
+  )
 }
 
 interface MdNode {
@@ -231,6 +362,29 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
           codeLabel: '行内代码',
           linkLabel: '链接',
           latexLabel: '行内公式',
+          buildToolbar: (builder) => {
+            builder
+              .addGroup('convert', '段落与双链')
+              .addItem('turn-into', {
+                icon: ICONS.turnInto,
+                label: '转换为（标题 / 列表 / 提示块 / 代码）',
+                active: () => false,
+                onRun: (ctx: Ctx) => {
+                  const view = ctx.get(editorViewCtx)
+                  const btn = root.querySelector<HTMLElement>('[data-toolbar-item="turn-into"]')
+                  openTurnIntoMenu(view, btn)
+                },
+              })
+              .addItem('doc-link-inline', {
+                icon: ICONS.docLink,
+                label: '关联文档或表格 [[',
+                active: () => false,
+                onRun: (ctx: Ctx) => {
+                  const view = ctx.get(editorViewCtx)
+                  requestAnimationFrame(() => openDocLinkPicker(view))
+                },
+              })
+          },
         },
         [Crepe.Feature.Latex]: { inlineEditConfirm: '确定' },
         [Crepe.Feature.BlockEdit]: {
@@ -541,6 +695,17 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
       if (el && isDrawingKind(kind)) {
         e.preventDefault()
         setDrawing({ kind, content: el.getAttribute('data-ink-drawing') ?? '' })
+        return
+      }
+      // Double-click (or single-click on formula preview) opens hidden code/LaTeX block editor
+      const previewPanel = (e.target as Element).closest?.('.milkdown-code-block:has(> .codemirror-host.hidden) .preview-panel')
+      if (previewPanel && !(e.target as Element).closest?.('.bt-embed, a, button, input, select')) {
+        const block = previewPanel.closest('.milkdown-code-block')
+        const btn = block?.querySelector<HTMLButtonElement>('.preview-toggle-button')
+        if (btn) {
+          btn.click()
+          setTimeout(() => block?.querySelector<HTMLElement>('.cm-content')?.focus(), 30)
+        }
       }
     }
     root.addEventListener('click', onClick)
@@ -590,9 +755,159 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
     })
   }
 
+  const runEditorAction = (fn: (view: EditorView, ctx: Ctx) => void) => {
+    const crepe = crepeRef.current
+    if (!crepe || readonly) return
+    crepe.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      fn(view, ctx)
+    })
+  }
+
+  const uploadMobileImages = async () => {
+    const crepe = crepeRef.current
+    if (!crepe || readonly) return
+    const files = await pickFiles('image/*')
+    for (const file of files) {
+      let att
+      try {
+        att = await uploadWithToast(file)
+      } catch {
+        continue
+      }
+      crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const { state } = view
+        const inline = state.schema.nodes.image.create({ src: att.url, alt: file.name })
+        view.dispatch(state.tr.replaceSelectionWith(inline, false).scrollIntoView())
+        view.focus()
+      })
+    }
+  }
+
   return (
     <>
       <div ref={rootRef} className={'ink-editor' + (readonly ? ' readonly' : '') + (value.length >= LARGE_DOC ? ' large' : '')} />
+      {!readonly && (
+        <div
+          role="toolbar"
+          aria-label="移动端快捷排版栏"
+          className="no-scrollbar sticky bottom-[calc(var(--statusbar-h)+var(--safe-b))] z-18 -mx-5 mt-6 flex items-center gap-1 overflow-x-auto border-t border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_92%,transparent)] px-3 py-1.5 backdrop-blur-md md:hidden"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-line-subtle bg-surface px-2.5 text-[12px] font-medium text-ink shadow-2xs active:bg-active"
+            onClick={() =>
+              runEditorAction((view) => {
+                const { state } = view
+                const { $from } = state.selection
+                const needParagraph = $from.parent.textContent.trim().length > 0
+                let tr = state.tr
+                if (needParagraph && state.schema.nodes.paragraph) {
+                  const after = $from.after()
+                  tr = tr.insert(after, state.schema.nodes.paragraph.create(null, state.schema.text('/')))
+                  tr.setSelection(TextSelection.create(tr.doc, after + 2))
+                } else {
+                  tr = tr.insertText('/', state.selection.from)
+                }
+                view.dispatch(tr.scrollIntoView())
+                view.focus()
+              })
+            }
+          >
+            <IconSlash width={13} height={13} className="text-accent" />
+            <span>插入块</span>
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-line-subtle bg-surface px-2.5 text-[12px] font-medium text-ink shadow-2xs active:bg-active"
+            onClick={() =>
+              runEditorAction((view) => {
+                view.focus()
+                requestAnimationFrame(() => openDocLinkPicker(view))
+              })
+            }
+          >
+            <IconLink width={13} height={13} className="text-accent" />
+            <span>双链</span>
+          </button>
+          <button
+            type="button"
+            title="二级标题"
+            aria-label="二级标题"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            onClick={() => runEditorAction((view) => convertBlock(view, 'h2'))}
+          >
+            <IconHeading2 width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            title="待办清单"
+            aria-label="待办清单"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            onClick={() => runEditorAction((view) => convertBlock(view, 'task'))}
+          >
+            <IconCheckSquare width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            title="无序列表"
+            aria-label="无序列表"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            onClick={() => runEditorAction((view) => convertBlock(view, 'bullet'))}
+          >
+            <IconListBullet width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            title="提示块"
+            aria-label="插入提示块"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            onClick={() => runEditorAction((view) => convertBlock(view, 'callout-INFO'))}
+          >
+            <IconInfo width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            title="上传图片"
+            aria-label="上传图片"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            onClick={uploadMobileImages}
+          >
+            <IconImage width={15} height={15} />
+          </button>
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+          <button
+            type="button"
+            title="撤销"
+            aria-label="撤销"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2 text-ink-2 active:bg-active"
+            onClick={() =>
+              runEditorAction((view) => {
+                undo(view.state, view.dispatch)
+                view.focus()
+              })
+            }
+          >
+            <IconUndo2 width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            title="重做"
+            aria-label="重做"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2 text-ink-2 active:bg-active"
+            onClick={() =>
+              runEditorAction((view) => {
+                redo(view.state, view.dispatch)
+                view.focus()
+              })
+            }
+          >
+            <IconRedo2 width={15} height={15} />
+          </button>
+        </div>
+      )}
       {drawing !== null &&
         (() => {
           const Modal = MODALS[drawing.kind]

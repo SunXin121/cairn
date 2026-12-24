@@ -1,6 +1,10 @@
-import type { ReactNode } from 'react'
-import { useStore, useStoreUI } from '../store'
-import { IconMenu, IconSidebarOpen } from './icons'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import { useNavigate } from 'react-router'
+import { nodePath, type TreeNode } from '../api'
+import { nodeTitle, useStore, useStoreUI } from '../store'
+import { openMenu } from './dialog'
+import { IconChevron, IconDoc, IconFolder, IconMenu, IconMore, IconSidebarOpen, IconTable } from './icons'
+import { Crumb } from './page'
 import { cn, IconButton } from './ui'
 
 /** Sticky page header; carries the mobile drawer toggle and desktop sidebar expand button. */
@@ -34,5 +38,77 @@ export function Crumbs({ children }: { children: ReactNode }) {
     <nav aria-label="面包屑导航" className="flex min-w-0 flex-1 items-center gap-1 text-[13px]">
       {children}
     </nav>
+  )
+}
+
+function ancestorHref(repoId: string, n: TreeNode): string {
+  return n.type === 'group' ? `/r/${repoId}?group=${encodeURIComponent(n.id)}` : nodePath(n)
+}
+
+/**
+ * Shared ancestor breadcrumb trail for both DocPage and TablePage.
+ * Collapses deep outer ancestors (> 2 levels) into an interactive `…` dropdown menu
+ * and makes folder (`group`) ancestors clickable links back to that folder in RepoHome.
+ */
+export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?: string | null }) {
+  const { tree, treeRepoId, loadTree } = useStore()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (treeRepoId !== repoId) loadTree(repoId).catch(() => {})
+  }, [repoId, treeRepoId, loadTree])
+
+  const chain = useMemo(() => {
+    if (treeRepoId !== repoId || !parentId) return []
+    const byId = new Map(tree.map((n) => [n.id, n]))
+    const out: TreeNode[] = []
+    let cur = byId.get(parentId)
+    while (cur && out.length < 16) {
+      out.unshift(cur)
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
+    }
+    return out
+  }, [tree, treeRepoId, repoId, parentId])
+
+  if (!chain.length) return null
+  const collapsed = chain.length > 2 ? chain.slice(0, -2) : []
+  const visible = chain.slice(-2)
+
+  return (
+    <span className="contents max-lg:hidden">
+      {collapsed.length > 0 && (
+        <>
+          <button
+            type="button"
+            title="查看上层目录路径"
+            aria-label="查看上层目录路径"
+            className="inline-flex h-6 items-center rounded-md px-1.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+            onClick={(e) =>
+              openMenu(
+                e.currentTarget,
+                collapsed.map((anc) => ({
+                  label: nodeTitle(anc),
+                  icon: anc.type === 'group' ? <IconFolder /> : anc.type === 'table' ? <IconTable /> : <IconDoc />,
+                  onClick: () => navigate(ancestorHref(repoId, anc)),
+                })),
+                { align: 'left', width: 210 },
+              )
+            }
+          >
+            <IconMore width={14} height={14} />
+          </button>
+          <IconChevron width={13} height={13} className="shrink-0 text-ink-4" />
+        </>
+      )}
+      {visible.map((anc) => (
+        <Crumb
+          key={anc.id}
+          to={ancestorHref(repoId, anc)}
+          icon={anc.type === 'group' ? <IconFolder width={13} height={13} className="shrink-0 text-ink-4" /> : undefined}
+        >
+          {nodeTitle(anc)}
+        </Crumb>
+      ))}
+    </span>
   )
 }

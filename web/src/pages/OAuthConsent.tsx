@@ -73,9 +73,8 @@ export default function OAuthConsent() {
   if (!info) return <Loading className="min-h-dvh" />
 
   return (
-    <main id="main-content" className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base p-4">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(560px_420px_at_50%_28%,var(--accent-soft),transparent_70%)]" />
-      <div className="relative flex w-full max-w-[400px] animate-rise flex-col rounded-2xl border border-line-subtle bg-surface p-6 shadow-modal sm:p-7">
+    <main id="main-content" className="relative flex min-h-dvh items-center justify-center bg-base p-4">
+      <div className="relative flex w-full max-w-[400px] animate-rise flex-col rounded-xl border border-line-subtle bg-surface p-6 shadow-card sm:p-7">
         <div className="flex items-center gap-3">
           <Logo size={34} className="rounded-[9px]" />
           <div className="min-w-0">

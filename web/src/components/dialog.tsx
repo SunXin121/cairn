@@ -222,8 +222,15 @@ export async function promptText(title: string, value = '', placeholder = ''): P
   return r ? r.v.trim() : null
 }
 
+export interface ToastOptions {
+  ms?: number
+  action?: { label: string; onClick: () => void }
+}
+
 let toastHost: HTMLDivElement | null = null
-export function toast(message: string, ms = 2600) {
+export function toast(message: string, opts: number | ToastOptions = 2600) {
+  const ms = typeof opts === 'number' ? opts : (opts.ms ?? (opts.action ? 4500 : 2600))
+  const action = typeof opts === 'object' ? opts.action : undefined
   if (!toastHost) {
     toastHost = document.createElement('div')
     toastHost.className = 'pointer-events-none fixed bottom-[calc(28px+var(--safe-b))] left-1/2 z-[300] flex -translate-x-1/2 flex-col items-center gap-2'
@@ -234,14 +241,36 @@ export function toast(message: string, ms = 2600) {
   }
   const el = document.createElement('div')
   el.className =
-    'max-w-[min(440px,calc(100vw-32px))] animate-rise rounded-lg bg-[color-mix(in_oklab,var(--text-primary)_94%,transparent)] px-4 py-2 text-center text-[12.5px] leading-relaxed font-medium text-ink-inverse shadow-pop transition-[opacity,transform] duration-(--dur-base) ease-out'
-  el.textContent = message
-  toastHost.appendChild(el)
-  setTimeout(() => {
+    'max-w-[min(460px,calc(100vw-32px))] animate-rise flex items-center gap-3 rounded-lg bg-[color-mix(in_oklab,var(--text-primary)_94%,transparent)] px-4 py-2 text-[12.5px] leading-relaxed font-medium text-ink-inverse shadow-pop transition-[opacity,transform] duration-(--dur-base) ease-out' +
+    (action ? ' pointer-events-auto pr-2.5' : ' text-center')
+  const span = document.createElement('span')
+  span.textContent = message
+  el.appendChild(span)
+
+  let closed = false
+  const dismiss = () => {
+    if (closed) return
+    closed = true
     el.style.opacity = '0'
     el.style.transform = 'translateY(4px)'
     setTimeout(() => el.remove(), 260)
-  }, ms)
+  }
+
+  if (action) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.textContent = action.label
+    btn.className =
+      'shrink-0 rounded-md bg-white/16 px-2.5 py-1 text-[12px] font-semibold text-ink-inverse transition-colors hover:bg-white/26 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50'
+    btn.onclick = () => {
+      dismiss()
+      action.onClick()
+    }
+    el.appendChild(btn)
+  }
+
+  toastHost.appendChild(el)
+  setTimeout(dismiss, ms)
 }
 
 /** Simple dropdown menu anchored to a trigger element. */

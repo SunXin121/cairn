@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { openMenu, promptText } from '../components/dialog'
+import { openMenu, openPopover, promptText } from '../components/dialog'
 import { IconEdit, IconMore, IconPlus, IconTrash } from '../components/icons'
 import { ValueView, Tag } from './editors'
 import {
   cellMatches,
   cellValue,
+  defaultSummaryKind,
   displayText,
   isEmptyValue,
   KANBAN_EMPTY,
@@ -16,6 +17,8 @@ import {
   MAX_KANBAN_COLUMNS,
   primaryField,
   searchNeedle,
+  summarizeParts,
+  summaryKinds,
   viewRecords,
   visibleFields,
   type KanbanColumn,
@@ -23,6 +26,7 @@ import {
 import { openFieldEditor } from './FieldEditor'
 import { FieldTypeIcon } from './icons'
 import type { TableModel } from './model'
+import { KanbanSummaryControls } from './ViewPanels'
 import { isComputed, newId, TAG_COLORS, type AttachmentValue, type Choice, type Field, type Rec, type TableData, type View } from './types'
 
 interface Props {
@@ -64,6 +68,14 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
   const limitOf = (key: string) => limits[key] ?? PAGE
 
   const layout = useMemo(() => (groupField ? kanbanLayout(groupField, records, cfg.hideEmptyColumn) : null), [groupField, records, cfg.hideEmptyColumn])
+  const summaryMeta = useMemo(() => {
+    const ks = cfg.kanbanSummary
+    if (!ks?.field || !ks.kind || ks.kind === 'none' || ks.kind === 'count') return null
+    const f = table.fields.find((x) => x.id === ks.field)
+    if (!f) return null
+    const valid = summaryKinds(f).some((k) => k.kind === ks.kind && k.kind !== 'none' && k.kind !== 'count')
+    return { field: f, kind: valid ? ks.kind : defaultSummaryKind(f) }
+  }, [cfg.kanbanSummary, table.fields])
 
   if (!groupField || !layout) {
     const fields = table.fields.filter(kanbanFieldOk)
@@ -165,6 +177,24 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
         const list = byColumn.get(col.key)!
         const shown = list.slice(0, limitOf(col.key))
         const accentCls = col.choice ? ` c${col.choice.color % 10}` : ''
+        const stat = summaryMeta ? summarizeParts(summaryMeta.field, summaryMeta.kind, list) : null
+        const statTitle =
+          stat && summaryMeta
+            ? `${list.length} 条记录 · ${summaryMeta.field.name}${stat.label} ${stat.value}`
+            : `${list.length} 条记录`
+        const badgeInner = (
+          <>
+            <span>{list.length}</span>
+            {stat && (
+              <>
+                <span className="bt-col-stat-dot">·</span>
+                <span className="bt-col-stat-text ellipsis">
+                  {stat.label} {stat.value}
+                </span>
+              </>
+            )}
+          </>
+        )
         return (
           <div
             key={col.key}
@@ -186,7 +216,31 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
                   {col.label}
                 </span>
               )}
-              <span className="bt-col-count">{list.length}</span>
+              {readOnly ? (
+                <span className={'bt-col-count' + (stat ? ' with-stat' : '')} title={statTitle}>
+                  {badgeInner}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={'bt-col-count interactive' + (stat ? ' with-stat' : '')}
+                  title={`${statTitle}（点击设置列统计）`}
+                  onClick={(e) =>
+                    openPopover(
+                      e.currentTarget,
+                      () => (
+                        <div className="bt-panel">
+                          <div className="bt-panel-title">列顶部统计</div>
+                          <KanbanSummaryControls model={model} viewId={view.id} />
+                        </div>
+                      ),
+                      { width: 296, align: 'left' },
+                    )
+                  }
+                >
+                  {badgeInner}
+                </button>
+              )}
               <span className="spacer" />
               {!readOnly && (
                 <>

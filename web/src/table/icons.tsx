@@ -55,6 +55,7 @@ export const IconEyeOff = wrap(EyeOff)
 export const IconFields = wrap(SlidersHorizontal)
 export const IconRowHeight = wrap(Rows3)
 export const IconExpand = wrap(Maximize2)
+export const IconSigma = wrap(Sigma)
 
 const FIELD_ICON_MAP: Record<FieldType, LucideIcon> = {
   text: Type,

@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMatch, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type SearchHit } from '../api'
 import { nodeTitle, useStore, useStoreUI } from '../store'
-import { isDark, setThemeMode } from '../theme'
+import { getFullWidth, isDark, setThemeMode, toggleFullWidth } from '../theme'
 import {
   IconBot,
+  IconClipper,
   IconDoc,
   IconDocPlus,
+  IconFullWidth,
   IconHome,
   IconKeyboard,
   IconLibrary,
@@ -15,6 +17,8 @@ import {
   IconSettings,
   IconShare,
   IconSidebar,
+  IconStandardWidth,
+  IconStar,
   IconSun,
   IconTable,
   IconTrash,
@@ -28,9 +32,11 @@ interface Command {
   icon: ReactNode
   keywords: string
   shortcut?: string[]
+  accent?: boolean
   run: () => void
 }
 
+type FilterMode = 'all' | 'repo' | 'doc' | 'table' | 'cmd'
 type Item = { kind: 'cmd'; cmd: Command } | { kind: 'hit'; hit: SearchHit }
 
 function Snippet({ text }: { text: string }) {
@@ -52,11 +58,13 @@ function Snippet({ text }: { text: string }) {
 }
 
 export default function SearchDialog() {
-  const { setSearchOpen, toggleSidebarCollapsed, loadTree, repos } = useStore()
+  const { setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, repos, pinnedIds } = useStore()
   const { searchOpen, sidebarCollapsed } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const activeRepoId = repoMatch?.params.repoId
+  const activeRepo = repos.find((r) => r.id === activeRepoId)
   const [q, setQ] = useState('')
+  const [mode, setMode] = useState<FilterMode>('all')
   const [hits, setHits] = useState<SearchHit[]>([])
   const [recent, setRecent] = useState<SearchHit[]>([])
   const [sel, setSel] = useState(0)
@@ -64,6 +72,10 @@ export default function SearchDialog() {
   const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+
+  const isPrefixCmd = q.trimStart().startsWith('>')
+  const effectiveMode: FilterMode = isPrefixCmd ? 'cmd' : mode === 'repo' && !activeRepoId ? 'all' : mode
+  const rawSearchTerm = isPrefixCmd ? q.trimStart().slice(1).trim() : q.trim()
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -79,23 +91,31 @@ export default function SearchDialog() {
   useEffect(() => {
     if (!searchOpen) return
     setSel(0)
+    if (mode === 'repo' && !activeRepoId) setMode('all')
     setTimeout(() => {
       inputRef.current?.focus()
       inputRef.current?.select()
     }, 0)
-    api.recent().then((r) => setRecent(r.slice(0, 8).map((d) => ({ ...d, snippet: '' })))).catch(() => {})
+    api
+      .recent()
+      .then((r) => setRecent(r.slice(0, 12).map((d) => ({ ...d, snippet: '' }))))
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchOpen])
 
   useEffect(() => {
-    if (!q.trim()) {
+    if (!rawSearchTerm || effectiveMode === 'cmd') {
       setHits([])
+      setLoading(false)
       return
     }
     setLoading(true)
     let stale = false
+    const repo_id = effectiveMode === 'repo' && activeRepoId ? activeRepoId : undefined
+    const type = effectiveMode === 'doc' ? 'doc' : effectiveMode === 'table' ? 'table' : undefined
     const t = setTimeout(() => {
       api
-        .search(q)
+        .search(rawSearchTerm, { repo_id, type })
         .then((r) => {
           if (stale) return
           setHits(r)
@@ -103,23 +123,24 @@ export default function SearchDialog() {
         })
         .catch(() => !stale && setHits([]))
         .finally(() => !stale && setLoading(false))
-    }, 180)
+    }, 160)
     return () => {
       stale = true
       clearTimeout(t)
     }
-  }, [q])
+  }, [rawSearchTerm, effectiveMode, activeRepoId])
 
   useEffect(() => {
     listRef.current?.querySelector('[data-sel]')?.scrollIntoView({ block: 'nearest' })
   }, [sel])
+
+  const targetRepo = activeRepo ?? repos[0]
 
   const commands = useMemo<Command[]>(() => {
     const nav = (path: string) => () => {
       setSearchOpen(false)
       navigate(path)
     }
-    const targetRepo = repos.find((r) => r.id === activeRepoId) ?? repos[0]
     const contextual: Command[] = targetRepo
       ? [
           {
@@ -131,6 +152,7 @@ export default function SearchDialog() {
               setSearchOpen(false)
               const n = await api.createNode(targetRepo.id, null, 'doc')
               await loadTree(targetRepo.id)
+              loadRepos().catch(() => {})
               navigate(nodePath(n))
             },
           },
@@ -143,6 +165,7 @@ export default function SearchDialog() {
               setSearchOpen(false)
               const n = await api.createNode(targetRepo.id, null, 'table', '未命名表格')
               await loadTree(targetRepo.id)
+              loadRepos().catch(() => {})
               navigate(nodePath(n))
             },
           },
@@ -173,7 +196,18 @@ export default function SearchDialog() {
           setSearchOpen(false)
         },
       },
-      { id: 'settings', label: '打开设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 外观 主题 排版', run: nav('/settings') },
+      {
+        id: 'full-width',
+        label: getFullWidth() ? '文档：切换为标准宽度' : '文档：切换为全宽显示',
+        icon: getFullWidth() ? <IconStandardWidth /> : <IconFullWidth />,
+        keywords: 'width full standard 宽度 全宽 标准 版心',
+        run: () => {
+          toggleFullWidth()
+          setSearchOpen(false)
+        },
+      },
+      { id: 'settings', label: '打开系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储 图床 关于', run: nav('/settings') },
+      { id: 'clipper', label: '网页剪藏扩展与专用密钥', icon: <IconClipper />, keywords: 'clipper extension 剪藏 网页 扩展 密钥', run: nav('/settings?tab=clipper') },
       { id: 'mcp', label: 'MCP 服务与密钥', icon: <IconBot />, keywords: 'mcp oauth key token agent 模型上下文 授权 密钥', run: nav('/settings?tab=mcp') },
       {
         id: 'shortcuts',
@@ -187,55 +221,135 @@ export default function SearchDialog() {
         },
       },
       { id: 'shares', label: '分享管理', icon: <IconShare />, keywords: 'share fenxiang 分享 链接 seo', run: nav('/shares') },
-      { id: 'trash', label: '回收站', icon: <IconTrash />, keywords: 'trash huishouzhan 回收站 删除', run: nav('/trash') },
+      { id: 'trash', label: '回收站', icon: <IconTrash />, keywords: 'trash huishouzhan 回收站 删除 恢复', run: nav('/trash') },
       ...repos.map((r) => ({ id: 'repo:' + r.id, label: `打开知识库：${r.name}`, icon: <IconLibrary />, keywords: 'repo 知识库 ' + r.name, run: nav(`/r/${r.id}`) })),
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repos, activeRepoId, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, searchOpen])
+  }, [repos, targetRepo, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, searchOpen])
 
   if (!searchOpen) return null
-  const query = q.trim().toLowerCase()
-  const cmds = query ? commands.filter((c) => (c.label + ' ' + c.keywords).toLowerCase().includes(query)).slice(0, 7) : commands.slice(0, 6)
-  const docs = query ? hits : recent
+  const queryLower = rawSearchTerm.toLowerCase()
+
+  // Filter recent list client-side when query is empty
+  const filteredRecent = recent.filter((d) => {
+    if (effectiveMode === 'repo' && activeRepoId && d.repo_id !== activeRepoId) return false
+    if (effectiveMode === 'doc' && d.type !== 'doc') return false
+    if (effectiveMode === 'table' && d.type !== 'table') return false
+    return true
+  })
+
+  const docs = effectiveMode === 'cmd' ? [] : rawSearchTerm ? hits : filteredRecent.slice(0, 8)
+
+  // Quick-create actions when typing a search query that has no exact title match
+  const quickCreateCmds: Command[] = []
+  if (rawSearchTerm && effectiveMode !== 'cmd' && targetRepo) {
+    const exactMatch = hits.some((h) => nodeTitle(h).toLowerCase() === queryLower)
+    if (!exactMatch) {
+      if (effectiveMode !== 'table') {
+        quickCreateCmds.push({
+          id: 'quick-create-doc',
+          label: `在「${targetRepo.name}」新建文档「${rawSearchTerm}」`,
+          icon: <IconDocPlus />,
+          keywords: '',
+          accent: true,
+          run: async () => {
+            setSearchOpen(false)
+            const n = await api.createNode(targetRepo.id, null, 'doc', rawSearchTerm)
+            await loadTree(targetRepo.id)
+            loadRepos().catch(() => {})
+            navigate(nodePath(n))
+          },
+        })
+      }
+      if (effectiveMode === 'table' || (!loading && hits.length === 0)) {
+        quickCreateCmds.push({
+          id: 'quick-create-table',
+          label: `在「${targetRepo.name}」新建多维表格「${rawSearchTerm}」`,
+          icon: <IconTable />,
+          keywords: '',
+          accent: true,
+          run: async () => {
+            setSearchOpen(false)
+            const n = await api.createNode(targetRepo.id, null, 'table', rawSearchTerm)
+            await loadTree(targetRepo.id)
+            loadRepos().catch(() => {})
+            navigate(nodePath(n))
+          },
+        })
+      }
+    }
+  }
+
+  const matchedCmds =
+    effectiveMode === 'doc' || effectiveMode === 'table'
+      ? []
+      : queryLower
+        ? commands.filter((c) => (c.label + ' ' + c.keywords).toLowerCase().includes(queryLower)).slice(0, effectiveMode === 'cmd' ? 20 : 6)
+        : commands.slice(0, effectiveMode === 'cmd' ? 20 : 6)
+
+  const cmds = [...quickCreateCmds, ...matchedCmds]
   const items: Item[] = [...docs.map((hit) => ({ kind: 'hit' as const, hit })), ...cmds.map((cmd) => ({ kind: 'cmd' as const, cmd }))]
+  const safeSel = Math.min(sel, Math.max(0, items.length - 1))
+
   const go = (it: Item) => {
     if (it.kind === 'cmd') return it.cmd.run()
     setSearchOpen(false)
     navigate(nodePath(it.hit))
   }
+
+  const formatLocation = (h: SearchHit) => (h.path ? `${h.repo_name} / ${h.path}` : h.repo_name)
+
   const row = (it: Item, i: number) => {
-    const on = i === sel
+    const on = i === safeSel
     const cls = cn(
-      'flex w-full items-center gap-3 rounded-lg px-3 text-left transition-colors duration-(--dur-fast)',
-      on ? 'bg-accent-soft' : 'hover:bg-hover',
+      'flex w-full items-center gap-3 rounded-md px-3 text-left transition-colors duration-(--dur-fast)',
+      on ? 'bg-active' : 'hover:bg-hover',
     )
     if (it.kind === 'cmd')
       return (
         <button key={it.cmd.id} type="button" data-sel={on || undefined} className={cn(cls, 'h-10 md:h-9')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
-          <span className={cn('flex shrink-0 [&_svg]:size-[15px]', on ? 'text-accent' : 'text-ink-3')}>{it.cmd.icon}</span>
-          <span className={cn('min-w-0 flex-1 truncate text-[13px]', on ? 'font-medium text-accent' : 'text-ink')}>{it.cmd.label}</span>
+          <span className={cn('flex shrink-0 [&_svg]:size-[15px]', it.cmd.accent ? 'text-accent' : on ? 'text-ink' : 'text-ink-3')}>{it.cmd.icon}</span>
+          <span className={cn('min-w-0 flex-1 truncate text-[13px]', on || it.cmd.accent ? 'font-medium text-ink' : 'text-ink')}>
+            {it.cmd.label}
+          </span>
           {it.cmd.shortcut && <Kbd keys={it.cmd.shortcut} className="max-sm:hidden" />}
         </button>
       )
     const h = it.hit
+    const pinned = pinnedIds.has(h.id)
+    const loc = formatLocation(h)
     if (!h.snippet)
       return (
-        <button key={h.id} type="button" data-sel={on || undefined} className={cn(cls, 'h-10 md:h-9')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
-          <span className={cn('flex shrink-0 [&_svg]:size-[15px]', on ? 'text-accent' : 'text-ink-3')}>{h.type === 'table' ? <IconTable /> : <IconDoc />}</span>
-          <span className={cn('min-w-0 flex-1 truncate text-[13px]', on ? 'font-medium text-accent' : 'text-ink')}>{nodeTitle(h)}</span>
-          <span className="max-w-28 shrink-0 truncate rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-3 max-sm:hidden">{h.repo_name}</span>
+        <button key={h.id} type="button" data-sel={on || undefined} className={cn(cls, 'h-11 md:h-10')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
+          <span className={cn('flex shrink-0 [&_svg]:size-[15px]', on ? 'text-ink' : 'text-ink-3')}>{h.type === 'table' ? <IconTable /> : <IconDoc />}</span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate text-[13px] font-medium text-ink">{nodeTitle(h)}</span>
+              {pinned && <IconStar width={11} height={11} fill="currentColor" className="shrink-0 text-warning" />}
+            </span>
+            {h.path && <span className="truncate text-[11px] text-ink-4 sm:hidden">{loc}</span>}
+          </span>
+          <span title={loc} className="max-w-52 shrink-0 truncate rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-3 max-sm:hidden">
+            {loc}
+          </span>
           <span className="tabular w-20 shrink-0 text-right text-[11px] text-ink-4">{formatTime(h.updated_at)}</span>
         </button>
       )
     return (
       <button key={h.id} type="button" data-sel={on || undefined} className={cn(cls, 'items-start py-2.5')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
-        <span className={cn('mt-0.5 shrink-0 [&_svg]:size-[15px]', on ? 'text-accent' : 'text-ink-3')}>{h.type === 'table' ? <IconTable /> : <IconDoc />}</span>
+        <span className={cn('mt-0.5 shrink-0 [&_svg]:size-[15px]', on ? 'text-ink' : 'text-ink-3')}>{h.type === 'table' ? <IconTable /> : <IconDoc />}</span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
-            <span className={cn('min-w-0 flex-1 truncate text-[13px] font-medium', on ? 'text-accent' : 'text-ink')}>{nodeTitle(h)}</span>
-            <span className="max-w-28 shrink-0 truncate rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-3 max-sm:hidden">{h.repo_name}</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
+              {nodeTitle(h)}
+              {pinned && <IconStar width={11} height={11} fill="currentColor" className="ml-1.5 inline text-warning" />}
+            </span>
+            <span title={loc} className="max-w-52 shrink-0 truncate rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-3 max-sm:hidden">
+              {loc}
+            </span>
             <span className="tabular shrink-0 text-[11px] text-ink-4">{formatTime(h.updated_at)}</span>
           </span>
+          {h.path && <span className="mt-0.5 block truncate text-[11px] text-ink-4 sm:hidden">{loc}</span>}
           <span className="mt-0.5 line-clamp-2 block text-[12px] leading-relaxed text-ink-3">
             <Snippet text={h.snippet} />
           </span>
@@ -244,28 +358,39 @@ export default function SearchDialog() {
     )
   }
 
+  const filterChips: { id: FilterMode; label: string; show?: boolean }[] = [
+    { id: 'all', label: '全部' },
+    { id: 'repo', label: activeRepo ? `当前库：${activeRepo.name}` : '当前知识库', show: Boolean(activeRepo) },
+    { id: 'doc', label: '仅文档' },
+    { id: 'table', label: '仅表格' },
+    { id: 'cmd', label: '命令 (>)' },
+  ]
+
   return (
     <div
       data-modal
-      className="fixed inset-0 z-[200] flex animate-fade justify-center bg-scrim sm:items-start sm:px-4 sm:pt-[11vh]"
+      className="fixed inset-0 z-[200] flex animate-fade justify-center bg-scrim sm:items-start sm:px-4 sm:pt-[10vh]"
       onMouseDown={(e) => e.target === e.currentTarget && setSearchOpen(false)}
     >
       <div
-        className="flex w-full animate-modal flex-col overflow-hidden bg-overlay pt-(--safe-t) shadow-modal sm:max-h-[72vh] sm:max-w-[640px] sm:rounded-2xl sm:pt-0"
+        className="flex w-full animate-modal flex-col overflow-hidden bg-overlay pt-(--safe-t) shadow-modal sm:max-h-[76vh] sm:max-w-[660px] sm:rounded-2xl sm:pt-0"
         role="dialog"
         aria-modal="true"
         aria-label="搜索与命令面板"
       >
-        <div className="flex h-14 shrink-0 items-center gap-3 border-b border-line-subtle px-4">
+        <div className="flex h-13.5 shrink-0 items-center gap-3 border-b border-line-subtle px-4">
           {loading ? <Spinner size={16} className="text-ink-3" /> : <IconSearch width={17} height={17} className="shrink-0 text-ink-3" />}
           <input
             ref={inputRef}
             autoFocus
             value={q}
-            placeholder="搜索文档、多维表格，或输入命令…"
+            placeholder="搜索文档、多维表格，或输入 > 执行命令…"
             aria-label="搜索关键词或命令"
             className="h-full min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none max-sm:text-[16px]"
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value)
+              setSel(0)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') setSearchOpen(false)
               else if (e.key === 'ArrowDown') {
@@ -274,7 +399,7 @@ export default function SearchDialog() {
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
                 setSel((s) => Math.max(s - 1, 0))
-              } else if (e.key === 'Enter' && items[sel] && !e.nativeEvent.isComposing) go(items[sel])
+              } else if (e.key === 'Enter' && items[safeSel] && !e.nativeEvent.isComposing) go(items[safeSel])
             }}
           />
           <Kbd keys={['Esc']} className="max-sm:hidden" />
@@ -282,12 +407,42 @@ export default function SearchDialog() {
             取消
           </button>
         </div>
+
+        <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle bg-sunken/35 px-3.5 py-2">
+          {filterChips
+            .filter((c) => c.show !== false)
+            .map((c) => {
+              const active = effectiveMode === c.id
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    if (isPrefixCmd && c.id !== 'cmd') setQ((prev) => prev.trimStart().slice(1))
+                    setMode(c.id)
+                    setSel(0)
+                    inputRef.current?.focus()
+                  }}
+                  className={cn(
+                    'inline-flex h-6.5 max-w-44 shrink-0 items-center truncate rounded-full px-2.5 text-[11.5px] font-medium transition-colors',
+                    active ? 'bg-ink text-ink-inverse shadow-xs' : 'bg-surface text-ink-3 ring-1 ring-line-subtle hover:bg-hover hover:text-ink',
+                  )}
+                >
+                  {c.label}
+                </button>
+              )
+            })}
+        </div>
+
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5 max-sm:pb-(--safe-b)" ref={listRef}>
-          {docs.length > 0 && <GroupLabel>{query ? '文档与多维表格' : '最近编辑'}</GroupLabel>}
+          {docs.length > 0 && <GroupLabel>{rawSearchTerm ? `匹配结果 (${docs.length})` : '最近编辑'}</GroupLabel>}
           {docs.map((_, i) => row(items[i], i))}
-          {query && !loading && hits.length === 0 && <div className="px-3 py-6 text-center text-[12.5px] text-ink-3">没有找到匹配的文档或表格</div>}
-          {cmds.length > 0 && <GroupLabel>快捷命令</GroupLabel>}
+          {rawSearchTerm && effectiveMode !== 'cmd' && !loading && hits.length === 0 && (
+            <div className="px-3 pt-4 pb-2 text-center text-[12.5px] text-ink-3">没有找到匹配的文档或表格，可按回车直接新建：</div>
+          )}
+          {cmds.length > 0 && <GroupLabel>{quickCreateCmds.length > 0 && matchedCmds.length === 0 ? '快速新建' : '快捷命令'}</GroupLabel>}
           {cmds.map((_, j) => row(items[docs.length + j], docs.length + j))}
+          {items.length === 0 && !loading && <div className="px-3 py-8 text-center text-[12.5px] text-ink-3">没有匹配的命令或内容</div>}
         </div>
         <div className="flex h-9 shrink-0 items-center gap-4 border-t border-line-subtle bg-sunken/40 px-4 text-[11.5px] text-ink-4 max-sm:hidden">
           <span className="flex items-center gap-1.5">
@@ -297,6 +452,9 @@ export default function SearchDialog() {
             <Kbd keys={['↵']} /> 执行 / 打开
           </span>
           <span className="flex items-center gap-1.5">
+            <Kbd keys={['>']} /> 仅搜命令
+          </span>
+          <span className="ml-auto flex items-center gap-1.5">
             <Kbd keys={['Esc']} /> 关闭
           </span>
         </div>

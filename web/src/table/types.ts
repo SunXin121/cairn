@@ -126,7 +126,20 @@ export interface SortRule {
   id?: string
 }
 
-export type SummaryKind = 'none' | 'count' | 'filled' | 'empty' | 'unique' | 'percent_filled' | 'sum' | 'avg' | 'min' | 'max' | 'checked'
+export type SummaryKind =
+  | 'none'
+  | 'count'
+  | 'filled'
+  | 'empty'
+  | 'unique'
+  | 'percent_filled'
+  | 'sum'
+  | 'avg'
+  | 'min'
+  | 'max'
+  | 'checked'
+  | 'percent_checked'
+  | 'percent_unchecked'
 
 export type RowHeight = 'short' | 'medium' | 'tall' | 'xtall'
 
@@ -155,6 +168,8 @@ export interface ViewConfig {
   groups?: SortRule[]
   /** collapsed group keys (grid / gantt) */
   collapsed?: string[]
+  /** grid: hide per-group subtotals on group header rows (shown by default) */
+  hideGroupSummary?: boolean
   summary?: Record<string, SummaryKind>
   /** kanban: field the board is grouped by (any type but attachment / autonumber) */
   kanbanField?: string
@@ -162,6 +177,8 @@ export interface ViewConfig {
   kanbanExpr?: string
   /** kanban: hide the column for records without a value */
   hideEmptyColumn?: boolean
+  /** kanban: optional field aggregation shown in each column header alongside card count */
+  kanbanSummary?: { field: string; kind: SummaryKind }
   /** gallery: attachment field shown as the card cover ('' = no cover) */
   coverField?: string
   /** gallery: crop the cover to fill, or fit it whole */
@@ -207,6 +224,7 @@ export interface Rec {
 export interface TableData {
   id: string
   repo_id?: string
+  parent_id?: string | null
   title: string
   updated_at: number
   fields: Field[]

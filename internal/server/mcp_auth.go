@@ -20,13 +20,17 @@ const (
 	ScopeMCPRead  = "mcp:read"
 	ScopeMCPWrite = "mcp:write"
 	ScopeMCPTrash = "mcp:trash"
+	ScopeClipper  = "clipper:write"
 
 	oauthCodeTTL    = 5 * time.Minute
 	oauthAccessTTL  = 30 * 24 * time.Hour
 	oauthRefreshTTL = 180 * 24 * time.Hour
 )
 
-var allMCPScopes = []string{ScopeMCPRead, ScopeMCPWrite, ScopeMCPTrash}
+var (
+	allMCPScopes   = []string{ScopeMCPRead, ScopeMCPWrite, ScopeMCPTrash}
+	allGrantScopes = []string{ScopeMCPRead, ScopeMCPWrite, ScopeMCPTrash, ScopeClipper}
+)
 
 type MCPGrant struct {
 	ID         string   `json:"id"`
@@ -48,7 +52,7 @@ func normalizeScopes(in []string) []string {
 	var out []string
 	for _, raw := range in {
 		for _, part := range strings.Fields(raw) {
-			if slices.Contains(allMCPScopes, part) && !slices.Contains(out, part) {
+			if slices.Contains(allGrantScopes, part) && !slices.Contains(out, part) {
 				out = append(out, part)
 			}
 		}
@@ -58,6 +62,33 @@ func normalizeScopes(in []string) []string {
 		out = append([]string{ScopeMCPRead}, out...)
 	}
 	return out
+}
+
+// checkClipperToken verifies a revocable qj_... API key for Web Clipper endpoints.
+func (s *Server) checkClipperToken(tok string) bool {
+	if !strings.HasPrefix(tok, "qj_") {
+		return false
+	}
+	hash := sha256Hex(tok)
+	var id, storedHash, rawScopes string
+	var lastUsed, expiresAt *int64
+	err := s.db.QueryRow(`SELECT id, token_hash, scopes, last_used_at, expires_at FROM mcp_grants WHERE kind = 'api_key' AND token_hash = ?`, hash).
+		Scan(&id, &storedHash, &rawScopes, &lastUsed, &expiresAt)
+	if err != nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) != 1 {
+		return false
+	}
+	t := now()
+	if expiresAt != nil && *expiresAt <= t {
+		return false
+	}
+	scopes := normalizeScopes([]string{rawScopes})
+	if !slices.Contains(scopes, ScopeClipper) && !slices.Contains(scopes, ScopeMCPWrite) {
+		return false
+	}
+	if lastUsed == nil || t-*lastUsed > 30_000 {
+		_, _ = s.db.Exec(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ?`, t, id)
+	}
+	return true
 }
 
 func sha256Hex(s string) string {

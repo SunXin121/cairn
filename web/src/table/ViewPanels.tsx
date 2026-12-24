@@ -7,6 +7,7 @@ import {
   cellValue,
   DATE_PRESETS,
   defaultCondValue,
+  defaultSummaryKind,
   displayText,
   exprField,
   filterOps,
@@ -14,6 +15,7 @@ import {
   kanbanField,
   kanbanFieldOk,
   orderedFields,
+  summaryKinds,
   viewRecords,
   type GridRow,
 } from './engine'
@@ -24,7 +26,7 @@ import { orderIds, useTable, type TableModel } from './model'
 import { coverField } from './GalleryView'
 import { calendarEndField, calendarField, calendarFieldOk } from './CalendarView'
 import { ganttColorOk, ganttDepOk, ganttProgressOk } from './GanttView'
-import { baseField, fieldTypeLabel, isComputed, newId, type Field, type FilterCond, type SortRule, type View } from './types'
+import { baseField, fieldTypeLabel, isComputed, newId, type Field, type FilterCond, type SortRule, type SummaryKind, type View } from './types'
 
 /** select value standing for "use an expression" */
 const EXPR = '__expr'
@@ -356,10 +358,18 @@ function PickerState({ field, initial, onChange, onDone }: { field: Field; initi
 
 function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string; kind: 'sorts' | 'groups' }) {
   const [view, fields] = useView(model, viewId)
+  const [dragIdx, setDragIdx] = useState<number | null>(null)
   if (!view) return null
   const rules: SortRule[] = view.config[kind] ?? []
   const set = (r: SortRule[]) => model.updateView(viewId, kind === 'groups' ? { groups: r, collapsed: [] } : { sorts: r })
   const update = (i: number, patch: Partial<SortRule>) => set(rules.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+  const moveRule = (from: number, to: number) => {
+    if (from === to) return
+    const next = [...rules]
+    const [picked] = next.splice(from, 1)
+    next.splice(to, 0, picked)
+    set(next)
+  }
   const unused = fields.filter((f) => !rules.some((r) => r.expr === undefined && r.field === f.id) && (kind === 'sorts' || f.type !== 'attachment'))
   const max = kind === 'groups' ? 3 : 5
   const order = (r: SortRule, i: number) => (
@@ -407,7 +417,27 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
         r.expr !== undefined ? (
           <ExprInput key={r.id ?? 'e' + i} model={model} value={r.expr} mode="value" trailing={remove(i)} extra={order(r, i)} onChange={(expr) => update(i, { expr })} />
         ) : (
-          <div key={r.field + i} className="bt-cond">
+          <div
+            key={r.field + i}
+            className="bt-cond"
+            draggable={rules.length > 1}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'move'
+              setDragIdx(i)
+            }}
+            onDragEnd={() => setDragIdx(null)}
+            onDragOver={(e) => dragIdx !== null && e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault()
+              if (dragIdx !== null) moveRule(dragIdx, i)
+              setDragIdx(null)
+            }}
+          >
+            {rules.length > 1 && (
+              <span className="bt-drag-handle" title="拖拽调整优先级">
+                ⠿
+              </span>
+            )}
             <FieldSelect fields={fields.filter((f) => f.id === r.field || unused.includes(f))} value={r.field} onChange={(id) => update(i, { field: id })} />
             {order(r, i)}
             {remove(i)}
@@ -431,6 +461,16 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
             <IconPlus width={14} height={14} /> 按表达式
           </button>
         </div>
+      )}
+      {kind === 'groups' && rules.length > 0 && (
+        <label className="bt-check-row">
+          <input
+            type="checkbox"
+            checked={!view.config.hideGroupSummary}
+            onChange={(e) => model.updateView(viewId, { hideGroupSummary: !e.target.checked || undefined })}
+          />{' '}
+          在分组标题行显示各列汇总小计
+        </label>
       )}
     </div>
   )
@@ -483,7 +523,68 @@ export function KanbanPanel({ model, viewId }: { model: TableModel; viewId: stri
           <input type="checkbox" checked={!view.config.hideEmptyColumn} onChange={(e) => model.updateView(viewId, { hideEmptyColumn: !e.target.checked || undefined })} /> 显示「未分组」列
         </label>
       )}
+      <div className="bt-panel-title">列顶部统计</div>
+      <KanbanSummaryControls model={model} viewId={viewId} />
     </div>
+  )
+}
+
+export function KanbanSummaryControls({ model, viewId }: { model: TableModel; viewId: string }) {
+  const [view] = useView(model, viewId)
+  if (!view) return null
+  const t = model.data
+  const fields = t.fields.filter((f) => f.type !== 'attachment')
+  const ks = view.config.kanbanSummary
+  const sumField = ks?.field ? fields.find((f) => f.id === ks.field) : undefined
+  const kinds = sumField ? summaryKinds(sumField).filter((k) => k.kind !== 'none' && k.kind !== 'count') : []
+  const sumKind = sumField && ks?.kind && kinds.some((k) => k.kind === ks.kind) ? ks.kind : sumField ? defaultSummaryKind(sumField) : 'none'
+
+  return (
+    <>
+      <div className="bt-cond">
+        <select
+          className="bt-input sm"
+          aria-label="统计字段"
+          value={sumField?.id ?? ''}
+          onChange={(e) => {
+            const id = e.target.value
+            if (!id) {
+              model.updateView(viewId, { kanbanSummary: undefined })
+              return
+            }
+            const nf = fields.find((x) => x.id === id)
+            if (!nf) return
+            const nfKinds = summaryKinds(nf).filter((k) => k.kind !== 'none' && k.kind !== 'count')
+            const nextKind = ks?.kind && nfKinds.some((k) => k.kind === ks.kind) ? ks.kind : defaultSummaryKind(nf)
+            model.updateView(viewId, { kanbanSummary: { field: nf.id, kind: nextKind } })
+          }}
+        >
+          <option value="">仅显示记录数（默认）</option>
+          {fields.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}（{fieldTypeLabel(f.type)}）
+            </option>
+          ))}
+        </select>
+        {sumField && kinds.length > 0 && (
+          <select
+            className="bt-input sm bt-kanban-sum-kind"
+            aria-label="统计方式"
+            value={sumKind}
+            onChange={(e) => model.updateView(viewId, { kanbanSummary: { field: sumField.id, kind: e.target.value as SummaryKind } })}
+          >
+            {kinds.map((k) => (
+              <option key={k.kind} value={k.kind}>
+                {k.label}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="bt-panel-empty">
+        {sumField ? `每列顶部除卡片数外，同步展示「${sumField.name}」的统计值；也可点击列头的数字徽章快速切换` : '选择字段后，可在每列顶部汇总金额、工时、进度或完成占比'}
+      </div>
+    </>
   )
 }
 

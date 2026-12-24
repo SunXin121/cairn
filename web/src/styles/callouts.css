@@ -2,10 +2,10 @@
 .ink-editor .milkdown .ProseMirror blockquote.ink-callout {
   --callout: var(--c-info);
   --callout-bg: var(--c-info-bg);
-  padding: 10px 16px;
-  margin: 10px 0;
-  border: 1px solid color-mix(in srgb, var(--callout) 20%, transparent);
-  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 8px 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: var(--callout-bg);
   box-sizing: border-box;
 }
@@ -25,9 +25,9 @@
   --callout-bg: var(--c-error-bg);
 }
 .ink-editor .milkdown .ProseMirror blockquote.ink-callout-fold {
-  --callout: var(--c-text-3);
+  --callout: var(--c-text-2);
   --callout-bg: var(--c-surface);
-  border-color: var(--c-border);
+  border-color: var(--border-subtle);
 }
 .ink-editor .milkdown .ProseMirror blockquote.ink-callout > p {
   margin: 4px 0;
@@ -144,10 +144,10 @@
 
 /* ---------- HTML <details> / <summary> blocks ---------- */
 .ink-editor .milkdown .ProseMirror .ink-details {
-  padding: 10px 16px;
-  margin: 10px 0;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
   background: var(--c-surface);
   box-sizing: border-box;
 }
@@ -246,10 +246,10 @@
   display: none;
 }
 .qj-share-md .ProseMirror details {
-  padding: 10px 16px;
-  margin: 10px 0;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
   background: var(--c-surface);
   box-sizing: border-box;
 }

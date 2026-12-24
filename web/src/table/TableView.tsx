@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
-import { IconClose, IconCopy, IconDown, IconEdit, IconPlus, IconSearch, IconTrash, IconUp } from '../components/icons'
-import { activeConds, viewRecords } from './engine'
+import { IconCards, IconClose, IconCopy, IconDown, IconEdit, IconPlus, IconSearch, IconTrash, IconUp } from '../components/icons'
+import { activeConds, cellMatches, cellValue, displayText, primaryField, searchNeedle, viewRecords, visibleFields } from './engine'
 import {
   IconBoard,
   IconCalendar,
@@ -16,14 +16,14 @@ import {
   IconSort,
   IconUndo,
 } from './icons'
-import KanbanView from './KanbanView'
+import KanbanView, { CardLine, LoadMore } from './KanbanView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import GanttView from './GanttView'
 import { useTable, type TableModel } from './model'
 import RecordCard from './RecordCard'
 import { CalendarPanel, FieldsPanel, FilterPanel, GalleryPanel, GanttPanel, GroupPanel, KanbanPanel, SortPanel } from './ViewPanels'
-import { ROW_HEIGHTS, rowHeightInfo, type View, type ViewType } from './types'
+import { ROW_HEIGHTS, rowHeightInfo, type TableData, type View, type ViewType } from './types'
 
 const GridView = lazy(() => import('./GridView'))
 
@@ -63,6 +63,7 @@ export default function TableView({ model, readOnly, viewId, onViewChange }: Pro
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [dragTab, setDragTab] = useState<{ id: string; over?: string; after?: boolean } | null>(null)
+  const [mobileCards, setMobileCards] = useState(false)
 
   // table search: grid highlights matching cells and steps through them, kanban filters cards
   const [searchOpen, setSearchOpen] = useState(false)
@@ -366,9 +367,19 @@ export default function TableView({ model, readOnly, viewId, onViewChange }: Pro
           {nSort > 0 && <span className="bt-tool-badge">{nSort}</span>}
         </button>
         {active.type === 'grid' && !readOnly && (
-          <button className={'bt-tool' + (rhInfo.value !== 'short' ? ' on' : '')} onClick={(e) => rowHeightMenu(e.currentTarget)}>
+          <button className={'bt-tool hide-mobile' + (rhInfo.value !== 'short' ? ' on' : '')} onClick={(e) => rowHeightMenu(e.currentTarget)}>
             <IconRowHeight width={14} height={14} />
             <span className="bt-tool-label">{rhInfo.value === 'short' ? '行高' : `行高·${rhInfo.label}`}</span>
+          </button>
+        )}
+        {active.type === 'grid' && (
+          <button
+            className={'bt-tool bt-mobile-cards-toggle' + (mobileCards ? ' on' : '')}
+            title={mobileCards ? '切换回网格表格' : '切换为手机卡片列表'}
+            onClick={() => setMobileCards((v) => !v)}
+          >
+            {mobileCards ? <IconGrid width={14} height={14} /> : <IconCards width={14} height={14} />}
+            <span className="bt-tool-label">{mobileCards ? '卡片' : '列表'}</span>
           </button>
         )}
         {active.type === 'kanban' && (
@@ -450,8 +461,18 @@ export default function TableView({ model, readOnly, viewId, onViewChange }: Pro
         )}
       </div>
 
-      <div className={'bt-body ' + active.type} ref={bodyRef}>
-        {active.type === 'grid' ? (
+      <div className={'bt-body ' + active.type + (active.type === 'grid' && mobileCards ? ' mobile-cards' : '')} ref={bodyRef}>
+        {active.type === 'grid' && mobileCards ? (
+          <MobileRecordCards
+            table={table}
+            view={active}
+            model={model}
+            readOnly={readOnly}
+            onOpenRecord={openRecord}
+            search={search}
+            onSearchCount={setHits}
+          />
+        ) : active.type === 'grid' ? (
           <Suspense fallback={<div className="ink-loading">加载中…</div>}>
             <GridView
               key={active.id}
@@ -478,6 +499,69 @@ export default function TableView({ model, readOnly, viewId, onViewChange }: Pro
       </div>
 
       {card && <RecordCard model={model} viewId={active.id} recordId={card.id} list={card.list} readOnly={readOnly} onNavigate={navCard} onClose={closeCard} />}
+    </div>
+  )
+}
+
+function MobileRecordCards({
+  model,
+  table,
+  view,
+  readOnly,
+  onOpenRecord,
+  search,
+  onSearchCount,
+}: {
+  model: TableModel
+  table: TableData
+  view: View
+  readOnly: boolean
+  onOpenRecord: (id: string, list: string[]) => void
+  search: string
+  onSearchCount: (n: number) => void
+}) {
+  const needle = searchNeedle(search)
+  const vis = useMemo(() => visibleFields(table, view), [table, view])
+  const primary = primaryField(table)
+  const cardFields = useMemo(() => vis.filter((f) => f.id !== primary?.id).slice(0, 6), [vis, primary])
+  const records = useMemo(() => {
+    const list = viewRecords(table, view, model.sticky)
+    if (!needle) return list
+    return list.filter((r) => vis.some((f) => cellMatches(f, r, needle)))
+  }, [table, view, model, needle, vis])
+  useLayoutEffect(() => onSearchCount(records.length), [records.length, onSearchCount])
+  const [limit, setLimit] = useState(50)
+  useEffect(() => setLimit(50), [view.id, needle])
+  const allIds = useMemo(() => records.map((r) => r.id), [records])
+
+  const add = () => {
+    const [id] = model.addRecords([{}])
+    onOpenRecord(id, [...allIds, id])
+  }
+
+  return (
+    <div className="bt-mobile-list">
+      {records.slice(0, limit).map((r, idx) => {
+        const title = primary ? displayText(primary, cellValue(r, primary)) : ''
+        return (
+          <div key={r.id} className="bt-card bt-mobile-card" onClick={() => onOpenRecord(r.id, allIds)}>
+            <div className="bt-mobile-card-head">
+              <span className="bt-mobile-card-idx">#{idx + 1}</span>
+              <span className={'bt-card-title' + (title ? '' : ' muted')}>{title || '未命名记录'}</span>
+            </div>
+            {cardFields.map((f) => (
+              <CardLine key={f.id} field={f} rec={r} />
+            ))}
+          </div>
+        )
+      })}
+      {records.length > limit && <LoadMore key={limit} rest={records.length - limit} onLoad={() => setLimit((l) => l + 50)} />}
+      {!records.length && <div className="bt-panel-empty">暂无匹配的记录</div>}
+      {!readOnly && (
+        <button type="button" className="bt-col-add" onClick={add}>
+          <IconPlus width={15} height={15} /> 添加记录
+        </button>
+      )}
     </div>
   )
 }

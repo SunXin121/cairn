@@ -6,7 +6,6 @@
 
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
-@import './styles/inter.css';
 
 @import './styles/tokens.css';
 @import './styles/app.css';
@@ -29,4 +28,3 @@
 @import './styles/callouts.css';
 @import './styles/html-compat.css';
 @import './styles/drawing-modals.css';
-@import './styles/typography.css';

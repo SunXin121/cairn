@@ -11,6 +11,7 @@ import {
   IconFolder,
   IconFolderOpen,
   IconForward,
+  IconFullWidth,
   IconList,
   IconLock,
   IconMenu,
@@ -18,6 +19,7 @@ import {
   IconSearch,
   IconSidebarClose,
   IconSidebarOpen,
+  IconStandardWidth,
   IconSun,
   IconTable,
   Logo,
@@ -32,7 +34,7 @@ import { useWindowed } from '../components/useWindowed'
 import { onAppEvent } from '../events'
 import { plainExcerpt, setPageMeta } from '../seo'
 import { childrenMap, nodeTitle, untitled } from '../store'
-import { isDark, onThemeModeChange, setThemeMode } from '../theme'
+import { isDark, onThemeModeChange, setThemeMode, toggleFullWidth, useFullWidth } from '../theme'
 
 const SharedTable = lazy(() => import('../table/SharedTable'))
 
@@ -170,11 +172,10 @@ function PasswordGate({ token, onDone }: { token: string; onDone: () => void }) 
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   return (
-    <main id="main-content" className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base p-4">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(560px_420px_at_50%_30%,var(--accent-soft),transparent_70%)]" />
+    <main id="main-content" className="relative flex min-h-dvh items-center justify-center bg-base p-4">
       <form
         aria-label="输入分享访问密码"
-        className="relative flex w-full max-w-[350px] animate-rise flex-col items-center rounded-2xl border border-line-subtle bg-surface px-6 py-8 shadow-modal"
+        className="relative flex w-full max-w-[350px] animate-rise flex-col items-center rounded-xl border border-line-subtle bg-surface px-6 py-8 shadow-card"
         onSubmit={async (e) => {
           e.preventDefault()
           setBusy(true)
@@ -245,6 +246,7 @@ function SharedDoc({
   const [doc, setDoc] = useState<PublicDoc | null>(null)
   const [error, setError] = useState('')
   const [outlineOpen, setOutlineOpen] = useState(false)
+  const fullWidth = useFullWidth()
 
   useEffect(() => {
     setDoc(null)
@@ -296,6 +298,14 @@ function SharedDoc({
               <IconList width={16} height={16} />
             </IconButton>
           )}
+          <IconButton
+            label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
+            className="max-sm:hidden"
+            active={fullWidth}
+            onClick={toggleFullWidth}
+          >
+            {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
+          </IconButton>
         </>,
       )}
       {error ? (
@@ -310,7 +320,7 @@ function SharedDoc({
         <div className="flex flex-1 items-start">
           <main id="main-content" className="doc-main min-w-0 flex-1" onClickCapture={onClick}>
             <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-8 pb-24 md:px-16 md:pt-14">
-              <h1 className="mt-0 mb-2 text-[28px] leading-[1.3] font-bold tracking-[-0.015em] text-ink md:text-[34px]" style={{ fontFamily: 'var(--prose-font)' }}>
+              <h1 className="mt-0 mb-2 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink md:text-[40px]" style={{ fontFamily: 'var(--prose-font)' }}>
                 {untitled(doc.title)}
               </h1>
               <div className="mb-8 flex items-center gap-3 text-[12px] text-ink-4">
@@ -470,7 +480,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         aria-selected={active}
         className={cn(
           'mb-px flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] transition-colors duration-(--dur-fast) outline-none select-none focus-visible:ring-2 focus-visible:ring-accent-ring touch:h-10',
-          active ? 'bg-accent-soft font-medium text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink',
+          active ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
         )}
         style={{ paddingLeft: 6 + depth * 16 }}
         onClick={() => (n.type === 'group' ? toggle(n.id) : navigate(`${base}/${n.id}`))}
@@ -498,7 +508,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         >
           <IconChevron width={13} height={13} />
         </button>
-        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-accent' : 'text-ink-3')} />
+        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
         <span className="min-w-0 flex-1 truncate pl-1">{nodeTitle(n)}</span>
       </div>
     )

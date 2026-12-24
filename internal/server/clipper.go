@@ -45,11 +45,12 @@ func (s *Server) requireClipperPassword(h http.HandlerFunc) http.Handler {
 		_, pw, basic := r.BasicAuth()
 		ip := s.clientIP(r)
 		blocked, _ := s.limiter.blocked(ip)
-		if !basic || blocked || !s.checkPassword(pw) {
+		valid := basic && !blocked && (s.checkClipperToken(pw) || s.checkPassword(pw))
+		if !valid {
 			if basic && !blocked {
 				s.limiter.fail(ip)
 			}
-			clipError(w, http.StatusUnauthorized, "unauthorized", "The admin password is required")
+			clipError(w, http.StatusUnauthorized, "unauthorized", "The admin password or clipper key is required")
 			return
 		}
 		s.limiter.reset(ip)

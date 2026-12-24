@@ -6,10 +6,11 @@ const MOD = isMac ? '⌘' : 'Ctrl'
 
 const GROUPS: { title: string; items: { label: string; keys: string[] }[] }[] = [
   {
-    title: '全局导航',
+    title: '全局与目录导航',
     items: [
-      { label: '打开全文搜索与命令面板', keys: [MOD, 'K'] },
+      { label: '打开全文搜索与命令面板（输入 > 仅搜命令）', keys: [MOD, 'K'] },
       { label: '收起 / 展开左侧边栏（专注模式）', keys: [MOD, '\\'] },
+      { label: '目录树选中项原地重命名（或双击节点）', keys: ['F2'] },
       { label: '打开键盘快捷键帮助', keys: ['?'] },
     ],
   },
@@ -19,7 +20,7 @@ const GROUPS: { title: string; items: { label: string; keys: string[] }[] }[] = 
       { label: '立即保存并生成版本快照', keys: [MOD, 'S'] },
       { label: '唤起块插入菜单（标题、代码、流程图、画板、嵌入表格）', keys: ['/'] },
       { label: '搜索并双向链接其他文档或多维表格', keys: ['[', '['] },
-      { label: '插入提示块（INFO / WARN / SUCCESS / ERROR）', keys: ['>', '[!INFO]'] },
+      { label: '插入提示块（或选中文字后点击工具栏「转换为」）', keys: ['>', '[!INFO]'] },
     ],
   },
   {
@@ -27,6 +28,7 @@ const GROUPS: { title: string; items: { label: string; keys: string[] }[] }[] = 
     items: [
       { label: '表内搜索高亮', keys: [MOD, 'F'] },
       { label: '撤销 / 重做修改', keys: [MOD, 'Z'] },
+      { label: '勾选 / 取消勾选当前行', keys: ['Shift', 'Space'] },
       { label: '打开选中记录的详情卡片', keys: ['Space'] },
     ],
   },

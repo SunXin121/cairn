@@ -540,7 +540,7 @@ export function groupLabel(f: Field, key: string): string {
 }
 
 export type GridRow =
-  | { kind: 'group'; key: string; path: string; depth: number; field: Field; count: number; collapsed: boolean; sample: Rec }
+  | { kind: 'group'; key: string; path: string; depth: number; field: Field; count: number; records: Rec[]; collapsed: boolean; sample: Rec }
   | { kind: 'record'; rec: Rec; depth: number }
 
 /** Flattens grouped records into header + record rows (records must be sorted by the groups). */
@@ -562,8 +562,9 @@ export function groupRows(t: TableData, records: Rec[], rules: SortRule[], colla
       while (j < list.length && groupKey(f, cellValue(list[j], f)) === key) j++
       const path = prefix + '/' + f.id + ':' + key
       const isCollapsed = collapsed.has(path)
-      out.push({ kind: 'group', key, path, depth, field: f, count: j - i, collapsed: isCollapsed, sample: list[i] })
-      if (!isCollapsed) walk(list.slice(i, j), depth + 1, path)
+      const slice = list.slice(i, j)
+      out.push({ kind: 'group', key, path, depth, field: f, count: j - i, records: slice, collapsed: isCollapsed, sample: list[i] })
+      if (!isCollapsed) walk(slice, depth + 1, path)
       i = j
     }
   }
@@ -754,7 +755,35 @@ export function cellMatches(f: Field, r: Rec, needle: string): boolean {
 
 // ---------- summaries ----------
 
-export function summaryKinds(type: FieldType): { kind: SummaryKind; label: string }[] {
+export interface SummaryPart {
+  label: string
+  value: string
+}
+
+const SUMMARY_LABELS: Record<SummaryKind, string> = {
+  none: '不展示',
+  count: '记录总数',
+  filled: '已填写',
+  empty: '未填写',
+  unique: '唯一值',
+  percent_filled: '已填写占比',
+  sum: '求和',
+  avg: '平均值',
+  min: '最小值',
+  max: '最大值',
+  checked: '已勾选',
+  percent_checked: '已勾选占比',
+  percent_unchecked: '未勾选占比',
+}
+
+export function summaryLabel(fieldOrType: Field | FieldType, kind: SummaryKind): string {
+  const type = typeof fieldOrType === 'string' ? fieldOrType : baseField(fieldOrType).type
+  if (kind === 'empty' && type === 'checkbox') return '未勾选'
+  return SUMMARY_LABELS[kind] ?? ''
+}
+
+export function summaryKinds(fieldOrType: Field | FieldType): { kind: SummaryKind; label: string }[] {
+  const type = typeof fieldOrType === 'string' ? fieldOrType : baseField(fieldOrType).type
   const base: { kind: SummaryKind; label: string }[] = [
     { kind: 'none', label: '不展示' },
     { kind: 'count', label: '记录总数' },
@@ -765,18 +794,37 @@ export function summaryKinds(type: FieldType): { kind: SummaryKind; label: strin
   ]
   if (isNumeric(type))
     base.push({ kind: 'sum', label: '求和' }, { kind: 'avg', label: '平均值' }, { kind: 'min', label: '最小值' }, { kind: 'max', label: '最大值' })
-  if (type === 'checkbox') return [base[0], base[1], { kind: 'checked', label: '已勾选' }, { kind: 'empty', label: '未勾选' }]
+  if (type === 'checkbox')
+    return [
+      base[0],
+      base[1],
+      { kind: 'checked', label: '已勾选' },
+      { kind: 'empty', label: '未勾选' },
+      { kind: 'percent_checked', label: '已勾选占比' },
+      { kind: 'percent_unchecked', label: '未勾选占比' },
+    ]
   return base
 }
 
-export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
-  if (kind === 'none') return ''
+export function defaultSummaryKind(fieldOrType: Field | FieldType): SummaryKind {
+  const type = typeof fieldOrType === 'string' ? fieldOrType : baseField(fieldOrType).type
+  if (type === 'progress' || type === 'rating') return 'avg'
+  if (isNumeric(type)) return 'sum'
+  if (type === 'checkbox') return 'percent_checked'
+  return 'filled'
+}
+
+const fmtPercent = (num: number, den: number) => (den ? `${Math.round((num / den) * 1000) / 10}%` : '0%')
+
+export function summarizeParts(f: Field, kind: SummaryKind, list: Rec[]): SummaryPart {
+  if (kind === 'none') return { label: '', value: '' }
+  const rawField = f
   f = baseField(f)
-  const label = summaryKinds(f.type).find((k) => k.kind === kind)?.label ?? ''
-  if (kind === 'count') return `${label} ${list.length}`
+  const label = summaryLabel(f, kind)
+  if (kind === 'count') return { label, value: String(list.length) }
   const filled: any[] = []
   for (const r of list) {
-    const v = cellValue(r, f)
+    const v = cellValue(r, rawField)
     if (!isEmptyValue(v)) filled.push(v)
   }
   let out: string
@@ -792,11 +840,15 @@ export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
       out = String(new Set(filled.map((v) => groupKey(f, v))).size)
       break
     case 'percent_filled':
-      out = list.length ? `${Math.round((filled.length / list.length) * 1000) / 10}%` : '0%'
+    case 'percent_checked':
+      out = fmtPercent(filled.length, list.length)
+      break
+    case 'percent_unchecked':
+      out = fmtPercent(list.length - filled.length, list.length)
       break
     default: {
-      const nums = filled.filter((v): v is number => typeof v === 'number')
-      if (!nums.length) return label + ' -'
+      const nums = filled.filter((v): v is number => typeof v === 'number' && isFinite(v))
+      if (!nums.length) return { label, value: '-' }
       let sum = 0
       let min = Infinity
       let max = -Infinity
@@ -810,10 +862,86 @@ export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
       out =
         f.type === 'progress'
           ? formatProgress({ ...f, options: { ...f.options, precision: kind === 'avg' ? Math.max(f.options.precision ?? 1, 1) : f.options.precision } }, n)
-          : f.type === 'number' ? formatNumber({ ...f, options: { ...f.options, precision: kind === 'avg' ? Math.max(f.options.precision ?? 2, 2) : f.options.precision } }, n) : String(Math.round(n * 100) / 100)
+          : f.type === 'number'
+            ? formatNumber({ ...f, options: { ...f.options, precision: kind === 'avg' ? Math.max(f.options.precision ?? 2, 2) : f.options.precision } }, n)
+            : String(Math.round(n * 100) / 100)
     }
   }
-  return `${label} ${out}`
+  return { label, value: out }
+}
+
+export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
+  const { label, value } = summarizeParts(f, kind, list)
+  return label ? `${label} ${value}` : value
+}
+
+const mixedNumFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
+
+/** Instant Excel/Bitable-style status metrics for a multi-cell grid selection (≥ 2 cells). */
+export function summarizeSelection(cells: { rec: Rec; field: Field }[]): SummaryPart[] {
+  const total = cells.length
+  if (total < 2) return []
+  let filled = 0
+  let checked = 0
+  let allCheckbox = true
+  const nums: number[] = []
+  let numField: Field | null | undefined
+  const uniqueKeys = new Set<string>()
+  for (const { rec, field } of cells) {
+    const bf = baseField(field)
+    if (bf.type !== 'checkbox') allCheckbox = false
+    const v = cellValue(rec, field)
+    if (bf.type === 'checkbox') {
+      if (v) {
+        checked++
+        filled++
+      }
+      continue
+    }
+    if (isEmptyValue(v)) continue
+    filled++
+    if (isNumeric(bf.type) && typeof v === 'number' && isFinite(v)) {
+      nums.push(v)
+      if (numField === undefined) numField = bf
+      else if (numField && numField.id !== bf.id) numField = null
+    }
+    uniqueKeys.add(bf.id + ':' + groupKey(bf, v))
+  }
+  if (nums.length > 0) {
+    let sum = 0
+    let min = Infinity
+    let max = -Infinity
+    for (const x of nums) {
+      sum += x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
+    const fmt = (n: number, isAvg: boolean) => {
+      if (numField?.type === 'progress')
+        return formatProgress({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 1, 1) : numField.options.precision } }, n)
+      if (numField?.type === 'number')
+        return formatNumber({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 2, 2) : numField.options.precision } }, n)
+      return mixedNumFormat.format(n)
+    }
+    const out: SummaryPart[] = [{ label: '计数', value: String(total) }]
+    if (filled < total) out.push({ label: '已填写', value: String(filled) })
+    out.push({ label: '求和', value: fmt(sum, false) }, { label: '平均值', value: fmt(sum / nums.length, true) })
+    if (nums.length >= 2) out.push({ label: '最小值', value: fmt(min, false) }, { label: '最大值', value: fmt(max, false) })
+    return out
+  }
+  if (allCheckbox) {
+    return [
+      { label: '计数', value: String(total) },
+      { label: '已勾选', value: String(checked) },
+      { label: '已勾选占比', value: fmtPercent(checked, total) },
+    ]
+  }
+  const out: SummaryPart[] = [
+    { label: '计数', value: String(total) },
+    { label: '已填写', value: String(filled) },
+  ]
+  if (filled > 0) out.push({ label: '唯一值', value: String(uniqueKeys.size) })
+  return out
 }
 
 // ---------- parsing text into values (paste, CSV import, type conversion) ----------

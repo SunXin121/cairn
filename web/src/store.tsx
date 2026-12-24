@@ -1,7 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Repo, type TreeNode } from './api'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api, type RecentDoc, type Repo, type TreeNode } from './api'
 
 const COLLAPSED_KEY = 'qj.sidebarCollapsed'
+const WIDTH_KEY = 'qj.sidebarWidth'
+export const DEFAULT_SIDEBAR_W = 256
+export const MIN_SIDEBAR_W = 220
+export const MAX_SIDEBAR_W = 420
 
 function loadCollapsed(): boolean {
   try {
@@ -11,9 +15,23 @@ function loadCollapsed(): boolean {
   }
 }
 
+function loadSidebarWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(WIDTH_KEY))
+    if (Number.isFinite(v) && v >= MIN_SIDEBAR_W && v <= MAX_SIDEBAR_W) return Math.round(v)
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_SIDEBAR_W
+}
+
 interface Store {
   repos: Repo[]
   loadRepos: () => Promise<void>
+  pins: RecentDoc[]
+  pinnedIds: Set<string>
+  loadPins: () => Promise<void>
+  togglePin: (nodeId: string) => Promise<boolean>
   tree: TreeNode[]
   treeRepoId: string | null
   loadTree: (repoId: string) => Promise<void>
@@ -21,20 +39,41 @@ interface Store {
   setSidebarOpen: (v: boolean) => void
   setSidebarCollapsed: (v: boolean) => void
   toggleSidebarCollapsed: () => void
+  setSidebarWidth: (w: number, persist?: boolean) => void
   setSearchOpen: (v: boolean) => void
 }
 
 const Ctx = createContext<Store>(null!)
-const UICtx = createContext<{ sidebarOpen: boolean; sidebarCollapsed: boolean; searchOpen: boolean }>(null!)
+const UICtx = createContext<{ sidebarOpen: boolean; sidebarCollapsed: boolean; sidebarWidth: number; sidebarResizing: boolean; searchOpen: boolean }>(null!)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [repos, setRepos] = useState<Repo[]>([])
+  const [pins, setPins] = useState<RecentDoc[]>([])
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeRepoId, setTreeRepoId] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsedState] = useState(loadCollapsed)
+  const [sidebarWidth, setSidebarWidthState] = useState(loadSidebarWidth)
+  const [sidebarResizing, setSidebarResizing] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const treeRequest = useRef(0)
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--side-w', `${sidebarWidth}px`)
+  }, [sidebarWidth])
+
+  const setSidebarWidth = useCallback((w: number, persist = true) => {
+    const clamped = Math.max(MIN_SIDEBAR_W, Math.min(MAX_SIDEBAR_W, Math.round(w)))
+    setSidebarWidthState(clamped)
+    setSidebarResizing(!persist)
+    if (persist) {
+      try {
+        localStorage.setItem(WIDTH_KEY, String(clamped))
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [])
 
   const setSidebarCollapsed = useCallback((v: boolean) => {
     setSidebarCollapsedState(v)
@@ -60,6 +99,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const loadRepos = useCallback(async () => setRepos(await api.repos()), [])
+  const loadPins = useCallback(async () => {
+    try {
+      setPins(await api.pins())
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  useEffect(() => {
+    loadPins()
+  }, [loadPins])
+
+  const pinnedIds = useMemo(() => new Set(pins.map((p) => p.id)), [pins])
+
+  const togglePin = useCallback(
+    async (nodeId: string) => {
+      const wasPinned = pinnedIds.has(nodeId)
+      if (wasPinned) {
+        await api.removePin(nodeId)
+      } else {
+        await api.addPin(nodeId)
+      }
+      await loadPins()
+      return !wasPinned
+    },
+    [pinnedIds, loadPins],
+  )
+
   const loadTree = useCallback(async (repoId: string) => {
     const request = ++treeRequest.current
     const nodes = await api.tree(repoId)
@@ -69,12 +136,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
   const patchNode = useCallback((id: string, patch: Partial<TreeNode>) => {
     setTree((t) => t.map((n) => (n.id === id ? { ...n, ...patch } : n)))
+    if (patch.title !== undefined) {
+      setPins((p) => p.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
+    }
   }, [])
 
   const value = useMemo(
     () => ({
       repos,
       loadRepos,
+      pins,
+      pinnedIds,
+      loadPins,
+      togglePin,
       tree,
       treeRepoId,
       loadTree,
@@ -82,11 +156,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSidebarOpen,
       setSidebarCollapsed,
       toggleSidebarCollapsed,
+      setSidebarWidth,
       setSearchOpen,
     }),
-    [repos, loadRepos, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed],
+    [repos, loadRepos, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
   )
-  const ui = useMemo(() => ({ sidebarOpen, sidebarCollapsed, searchOpen }), [sidebarOpen, sidebarCollapsed, searchOpen])
+  const ui = useMemo(
+    () => ({ sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen }),
+    [sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen],
+  )
   return (
     <Ctx.Provider value={value}>
       <UICtx.Provider value={ui}>{children}</UICtx.Provider>

@@ -301,6 +301,131 @@ body.bt-row-dragging * {
   color: var(--bt-blue);
   background: var(--bt-header-hover);
 }
+/* floating selection summary capsule (Excel / Feishu Bitable style) */
+.bt-sel-summary {
+  position: absolute;
+  right: 14px;
+  bottom: 42px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 28px);
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 15px;
+  background: color-mix(in oklab, var(--c-panel) 94%, transparent);
+  box-shadow: var(--shadow-sm);
+  overflow-x: auto;
+  scrollbar-width: none;
+  animation: qj-pop 0.14s var(--ease-out) both;
+}
+.bt-sel-summary::-webkit-scrollbar {
+  display: none;
+}
+@media (max-width: 1024px) {
+  .bt-grid:has(.bt-batch-bar) .bt-sel-summary {
+    bottom: 92px;
+  }
+}
+.bt-sel-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.bt-sel-stat:hover {
+  background: var(--bt-accent-light);
+  color: var(--bt-blue);
+}
+.bt-sel-stat-label {
+  color: var(--c-text-3);
+}
+.bt-sel-stat:hover .bt-sel-stat-label {
+  color: var(--bt-blue);
+}
+.bt-sel-stat-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* batch summary popover */
+.bt-batch-sum-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--c-text-3);
+}
+.bt-batch-sum-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.bt-batch-sum-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bt-batch-sum-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--c-text-2);
+}
+.bt-batch-sum-head svg {
+  flex: none;
+  color: var(--c-text-3);
+}
+.bt-batch-sum-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.bt-batch-sum-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  background: var(--c-surface-low);
+  color: var(--c-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.bt-batch-sum-chip:hover {
+  border-color: var(--bt-blue);
+  background: var(--bt-accent-subtle);
+  color: var(--bt-blue);
+}
+.bt-batch-sum-label {
+  color: var(--c-text-3);
+}
+.bt-batch-sum-chip:hover .bt-batch-sum-label {
+  color: var(--bt-blue);
+}
+.bt-batch-sum-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* floating batch action bar (Feishu Bitable multi-row selection) */
 .bt-batch-bar {
   position: absolute;

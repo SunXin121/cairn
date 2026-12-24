@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type RecentDoc } from '../api'
+import { toast } from '../components/dialog'
 import { editRepoDialog, repoMenu } from '../components/RepoDialog'
 import {
+  IconClipper,
   IconClock,
   IconDoc,
   IconDocPlus,
@@ -12,24 +14,28 @@ import {
   IconPlus,
   IconSearch,
   IconSparkles,
+  IconStar,
   IconTable,
   RepoMark,
 } from '../components/icons'
 import { Crumb, PageBody, RowIcon, RowList, rowClass, Section } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
-import { Badge, Button, IconButton, Kbd } from '../components/ui'
+import { Badge, Button, cn, IconButton, Kbd } from '../components/ui'
 import { nodeTitle, useStore } from '../store'
 
 export default function Home() {
-  const { repos, loadRepos, loadTree, setSearchOpen } = useStore()
+  const { repos, pins, togglePin, loadPins, loadRepos, loadTree, setSearchOpen } = useStore()
   const [recent, setRecent] = useState<RecentDoc[]>([])
+  const [recentTab, setRecentTab] = useState<'all' | 'clipped'>('all')
   const [creatingNote, setCreatingNote] = useState(false)
+  const [creatingSample, setCreatingSample] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
     loadRepos().catch(() => {})
+    loadPins().catch(() => {})
     api.recent().then(setRecent).catch(() => {})
-  }, [loadRepos])
+  }, [loadRepos, loadPins])
 
   const createRepo = async () => {
     const v = await editRepoDialog()
@@ -37,6 +43,21 @@ export default function Home() {
     const r = await api.createRepo(v.name, v.description, v.icon)
     await loadRepos()
     navigate(`/r/${r.id}`)
+  }
+
+  const createSample = async () => {
+    setCreatingSample(true)
+    try {
+      const { createSampleKnowledgeBase } = await import('../onboarding')
+      const { repoId, welcomeDocId } = await createSampleKnowledgeBase()
+      await Promise.all([loadRepos(), loadPins()])
+      toast('已创建示例知识库')
+      navigate(`/r/${repoId}/d/${welcomeDocId}`)
+    } catch (e: any) {
+      toast(e.message || '创建示例知识库失败')
+    } finally {
+      setCreatingSample(false)
+    }
   }
 
   const preferredRepo = useMemo(() => {
@@ -55,6 +76,9 @@ export default function Home() {
       setCreatingNote(false)
     }
   }
+
+  const clippedDocs = useMemo(() => recent.filter((d) => d.clipped), [recent])
+  const shownRecent = recentTab === 'clipped' && clippedDocs.length > 0 ? clippedDocs : recent
 
   const hour = new Date().getHours()
   const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
@@ -81,17 +105,17 @@ export default function Home() {
       <PageBody>
         <section
           aria-label="概览与快捷操作"
-          className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-7"
+          className="relative overflow-hidden rounded-xl border border-line-subtle bg-surface p-5 shadow-card md:p-7"
         >
-          <div className="pointer-events-none absolute -top-24 -right-16 size-80 rounded-full bg-[radial-gradient(closest-side,var(--accent-soft),transparent)]" />
-          <div className="pointer-events-none absolute -bottom-24 -left-16 size-64 rounded-full bg-[radial-gradient(closest-side,var(--accent-softer),transparent)]" />
-
           <div className="relative flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
             <div className="min-w-0 flex-1">
-              <div className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-inset/80 px-2.5 py-1 text-[11.5px] font-medium text-ink-2">
-                <IconSparkles width={13} height={13} className="text-accent" /> {today}
-              </div>
-              <h1 className="m-0 font-serif text-[28px] leading-tight font-bold tracking-[0.02em] text-ink md:text-[32px]">{greet}</h1>
+              <div className="mb-2 text-[12px] font-medium text-ink-3">{today}</div>
+              <h1 className="m-0 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-ink md:text-[30px]">{greet}</h1>
+              {repos.length === 0 && (
+                <p className="mt-2 mb-0 max-w-lg text-[13px] leading-relaxed text-ink-3">
+                  欢迎使用 Cairn。你可以从零创建第一个知识库，或一键生成包含流程图、双链与多维表格的交互式示例知识库。
+                </p>
+              )}
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 {preferredRepo ? (
                   <>
@@ -109,9 +133,14 @@ export default function Home() {
                     </Button>
                   </>
                 ) : (
-                  <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
-                    新建知识库
-                  </Button>
+                  <>
+                    <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
+                      新建知识库
+                    </Button>
+                    <Button loading={creatingSample} icon={<IconSparkles width={15} height={15} className="text-accent" />} onClick={createSample}>
+                      一键生成示例知识库
+                    </Button>
+                  </>
                 )}
                 <Button variant="ghost" icon={<IconSearch width={15} height={15} />} className="sm:hidden" onClick={() => setSearchOpen(true)}>
                   搜索
@@ -136,6 +165,43 @@ export default function Home() {
           </div>
         </section>
 
+        {pins.length > 0 && (
+          <Section title="收藏置顶" icon={<IconStar className="text-warning" />} count={pins.length} className="mt-8">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {pins.map((p) => {
+                const loc = p.path ? `${p.repo_name} / ${p.path}` : p.repo_name
+                return (
+                  <Link
+                    key={p.id}
+                    to={nodePath(p)}
+                    className="group relative flex items-center gap-3 rounded-lg border border-line-subtle bg-surface px-3.5 py-3 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
+                  >
+                    <RowIcon accent={p.type === 'table'}>{p.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13.5px] font-medium text-ink">{nodeTitle(p)}</div>
+                      <div className="mt-0.5 truncate text-[11.5px] text-ink-4" title={loc}>
+                        {loc}
+                      </div>
+                    </div>
+                    <IconButton
+                      label="取消收藏置顶"
+                      size="sm"
+                      className="text-warning opacity-80 hover:opacity-100"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        togglePin(p.id).then(() => toast('已取消收藏置顶'))
+                      }}
+                    >
+                      <IconStar width={14} height={14} fill="currentColor" />
+                    </IconButton>
+                  </Link>
+                )
+              })}
+            </div>
+          </Section>
+        )}
+
         <Section
           title="知识库"
           icon={<IconLibrary />}
@@ -155,12 +221,12 @@ export default function Home() {
                 key={r.id}
                 to={`/r/${r.id}`}
                 data-repo-id={r.id}
-                className="group relative flex flex-col justify-between gap-3 rounded-xl border border-line-subtle bg-surface p-4 shadow-card transition-[border-color,box-shadow,transform] duration-(--dur-base) ease-out hover:-translate-y-0.5 hover:border-line hover:shadow-pop"
+                className="group relative flex flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-surface p-4 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
               >
                 <div className="flex items-start gap-3">
-                  <RepoMark repo={r} size={38} className="mt-0.5" />
+                  <RepoMark repo={r} size={36} className="mt-0.5" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[14px] font-semibold text-ink transition-colors group-hover:text-accent">{r.name}</div>
+                    <div className="truncate text-[14px] font-semibold text-ink">{r.name}</div>
                     {r.description && <div className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">{r.description}</div>}
                   </div>
                   <IconButton
@@ -188,34 +254,81 @@ export default function Home() {
               </Link>
             ))}
             {repos.length === 0 && (
-              <button
-                type="button"
-                className="flex min-h-[96px] items-center justify-center gap-2 rounded-xl border border-dashed border-line-strong bg-surface/50 p-5 text-[13px] font-medium text-ink-3 transition-colors hover:border-accent hover:bg-accent-softer hover:text-accent sm:col-span-2 lg:col-span-3"
-                onClick={createRepo}
-              >
-                <IconPlus width={16} height={16} />
-                <span>新建第一个知识库</span>
-              </button>
+              <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line-strong bg-surface/50 px-5 py-8 text-center sm:col-span-2 lg:col-span-3">
+                <div className="text-[13.5px] font-medium text-ink-2">还没有创建任何知识库</div>
+                <div className="max-w-md text-[12.5px] leading-relaxed text-ink-3">
+                  支持多知识库隔离管理、原生 Markdown 所见即所得、六种内嵌绘图与飞书风格多维表格。
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
+                  <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
+                    新建第一个知识库
+                  </Button>
+                  <Button loading={creatingSample} icon={<IconSparkles width={15} height={15} className="text-accent" />} onClick={createSample}>
+                    生成示例知识库体验
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
         </Section>
 
         {recent.length > 0 && (
-          <Section title="最近编辑" icon={<IconClock />} count={recent.length}>
+          <Section
+            title="最近编辑"
+            icon={<IconClock />}
+            count={shownRecent.length}
+            action={
+              clippedDocs.length > 0 && (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-inset p-0.5 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => setRecentTab('all')}
+                    className={cn(
+                      'rounded-md px-2.5 py-0.5 font-medium transition-colors',
+                      recentTab === 'all' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
+                    )}
+                  >
+                    全部
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRecentTab('clipped')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors',
+                      recentTab === 'clipped' ? 'bg-surface text-accent shadow-xs' : 'text-ink-3 hover:text-ink',
+                    )}
+                  >
+                    <IconClipper width={12} height={12} />
+                    网页剪藏 ({clippedDocs.length})
+                  </button>
+                </div>
+              )
+            }
+          >
             <RowList>
-              {recent.map((d) => (
-                <Link key={d.id} to={nodePath(d)} className={rowClass}>
-                  <RowIcon accent={d.type === 'table'}>{d.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
-                  <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(d)}</span>
-                  {d.type === 'table' && (
-                    <Badge tone="accent" className="max-sm:hidden">
-                      表格
-                    </Badge>
-                  )}
-                  <span className="max-w-36 shrink-0 truncate rounded-full bg-inset px-2.5 py-0.5 text-[11px] text-ink-3 max-sm:hidden">{d.repo_name}</span>
-                  <span className="tabular w-24 shrink-0 text-right text-[11.5px] text-ink-4 max-sm:w-auto">{formatTime(d.updated_at)}</span>
-                </Link>
-              ))}
+              {shownRecent.map((d) => {
+                const loc = d.path ? `${d.repo_name} / ${d.path}` : d.repo_name
+                return (
+                  <Link key={d.id} to={nodePath(d)} className={rowClass}>
+                    <RowIcon accent={d.type === 'table'}>{d.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                    <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(d)}</span>
+                    {d.clipped && (
+                      <Badge tone="neutral" className="max-sm:hidden">
+                        <IconClipper width={11} height={11} /> 剪藏
+                      </Badge>
+                    )}
+                    {d.type === 'table' && (
+                      <Badge tone="accent" className="max-sm:hidden">
+                        表格
+                      </Badge>
+                    )}
+                    <span title={loc} className="max-w-48 shrink-0 truncate rounded-full bg-inset px-2.5 py-0.5 text-[11px] text-ink-3 max-sm:hidden">
+                      {loc}
+                    </span>
+                    <span className="tabular w-24 shrink-0 text-right text-[11.5px] text-ink-4 max-sm:w-auto">{formatTime(d.updated_at)}</span>
+                  </Link>
+                )
+              })}
             </RowList>
           </Section>
         )}

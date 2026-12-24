@@ -1,11 +1,7 @@
 /* =====================================================================
    Cairn — legacy token aliases
-   Porcelain & Nordic slate greys with a Fjord Sky primary accent.
-   ===================================================================== */
-/* =====================================================================
-   Legacy variable names, kept as aliases of the design tokens (tokens.css) for the
-   stylesheets not yet rewritten (editor, tables, drawings). New code uses the tokens or
-   the Tailwind theme directly.
+   Kept as aliases of the Notion design tokens (tokens.css) for editor, table,
+   and drawing stylesheets. New code uses the tokens or the Tailwind theme directly.
    ===================================================================== */
 :root {
   --c-bg: var(--bg-editor);
@@ -23,45 +19,45 @@
   --c-primary-hover: var(--accent-hover);
   --c-primary-soft: var(--accent-soft);
   --c-primary-ring: var(--accent-ring);
-  --c-primary-shadow: oklch(0% 0 0 / 14%);
+  --c-primary-shadow: rgba(15, 15, 15, 0.12);
   --c-on-primary: var(--accent-contrast);
   --c-danger: var(--danger);
   --c-warn-bg: color-mix(in oklab, var(--warning) 12%, var(--bg-surface));
-  --c-warn-border: color-mix(in oklab, var(--warning) 40%, transparent);
+  --c-warn-border: color-mix(in oklab, var(--warning) 36%, transparent);
   --c-mark: var(--highlight);
-  --c-header-bg: color-mix(in oklab, var(--bg-editor) 86%, transparent);
+  --c-header-bg: color-mix(in oklab, var(--bg-editor) 90%, transparent);
   --c-placeholder: var(--text-quaternary);
-  --c-code-bg: var(--bg-inset);
+  --c-code-bg: #f7f6f3;
   --c-surface: var(--bg-inset);
   --c-surface-low: var(--bg-active);
   --c-selected: var(--selection);
-  --c-inline-code: color-mix(in oklab, var(--accent) 80%, var(--text-primary));
-  --c-inline-code-bg: var(--bg-active);
+  --c-inline-code: #eb5757;
+  --c-inline-code-bg: rgba(135, 131, 120, 0.15);
   --c-overlay: var(--scrim);
   --c-overlay-soft: var(--scrim);
-  --c-toast-bg: color-mix(in oklab, var(--text-primary) 94%, transparent);
+  --c-toast-bg: #2f2f2f;
   --c-paper: #ffffff; /* background behind exported drawings / graphviz, which assume light */
-  --c-add-bg: color-mix(in oklab, var(--success) 12%, var(--bg-surface));
-  --c-add-mark: color-mix(in oklab, var(--success) 32%, var(--bg-surface));
+  --c-add-bg: color-mix(in oklab, var(--success) 11%, var(--bg-surface));
+  --c-add-mark: color-mix(in oklab, var(--success) 28%, var(--bg-surface));
   --c-del-bg: color-mix(in oklab, var(--danger) 10%, var(--bg-surface));
-  --c-del-mark: color-mix(in oklab, var(--danger) 28%, var(--bg-surface));
-  --c-info: var(--info);
-  --c-info-bg: color-mix(in oklab, var(--info) 8%, transparent);
-  --c-warn: var(--warning);
-  --c-warn-soft: color-mix(in oklab, var(--warning) 9%, transparent);
-  --c-success: var(--success);
-  --c-success-bg: color-mix(in oklab, var(--success) 9%, transparent);
-  --c-error: var(--danger);
-  --c-error-bg: color-mix(in oklab, var(--danger) 8%, transparent);
+  --c-del-mark: color-mix(in oklab, var(--danger) 26%, var(--bg-surface));
+  --c-info: #2383e2;
+  --c-info-bg: #eef6fc;
+  --c-warn: #cb912f;
+  --c-warn-soft: #fbf3db;
+  --c-success: #0f7b6c;
+  --c-success-bg: #edf3ec;
+  --c-error: #e03e3e;
+  --c-error-bg: #fdebec;
   --logo: var(--text-primary);
   --on-logo: var(--bg-editor);
-  /* repo accent tones */
-  --tone-0: #4b6178;
-  --tone-1: #0284c7;
-  --tone-2: #6344f5;
-  --tone-3: #0d8a6a;
-  --tone-4: #2563eb;
-  --tone-5: #b46914;
+  /* Notion-style muted repo badge tones */
+  --tone-0: #5a5853;
+  --tone-1: #2383e2;
+  --tone-2: #6940a5;
+  --tone-3: #0f7b6c;
+  --tone-4: #9f6b53;
+  --tone-5: #cb912f;
   --radius-sm: var(--r-sm);
   --radius: var(--r-md);
   --radius-lg: var(--r-lg);
@@ -71,13 +67,25 @@
   --ease: var(--ease-out);
 }
 :root[data-theme='dark'] {
-  --c-primary-shadow: oklch(0% 0 0 / 35%);
-  --tone-0: #9bb0c7;
-  --tone-1: #38bdf8;
-  --tone-2: #a78bfa;
-  --tone-3: #34d399;
-  --tone-4: #60a5fa;
-  --tone-5: #f5b864;
+  --c-primary-shadow: rgba(0, 0, 0, 0.35);
+  --c-code-bg: #202020;
+  --c-inline-code: #ff7b72;
+  --c-inline-code-bg: rgba(135, 131, 120, 0.22);
+  --c-toast-bg: #2f2f2f;
+  --c-info: #529cca;
+  --c-info-bg: rgba(82, 156, 202, 0.12);
+  --c-warn: #e2ac4b;
+  --c-warn-soft: rgba(203, 145, 47, 0.14);
+  --c-success: #4dab9a;
+  --c-success-bg: rgba(77, 171, 154, 0.13);
+  --c-error: #ff7369;
+  --c-error-bg: rgba(255, 115, 105, 0.13);
+  --tone-0: #a8a7a3;
+  --tone-1: #529cca;
+  --tone-2: #9a6dd7;
+  --tone-3: #4dab9a;
+  --tone-4: #c7927a;
+  --tone-5: #e2ac4b;
 }
 
 kbd {
@@ -88,7 +96,7 @@ kbd {
   height: 18px;
   padding: 0 5px;
   border: 1px solid var(--border-default);
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--bg-raised);
   color: var(--text-tertiary);
   font-size: 10.5px;
@@ -108,7 +116,8 @@ kbd {
   flex: 1;
 }
 
-/* Compact controls center a single text line,independent of body leading. */
-.btn,.icon-btn{
+/* Compact controls center a single text line, independent of body leading. */
+.btn,
+.icon-btn {
   line-height: 1;
 }

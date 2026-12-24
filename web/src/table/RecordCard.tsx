@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { confirmDialog, toast } from '../components/dialog'
+import { toast } from '../components/dialog'
 import { IconClose, IconCopy, IconDown, IconPlus, IconTrash, IconUp } from '../components/icons'
 import { FieldInput } from './editors'
 import { openFieldEditor } from './FieldEditor'
@@ -111,12 +111,20 @@ export default function RecordCard({ model, viewId, recordId, list, readOnly, on
                 className="icon-btn sm"
                 title="删除记录"
                 aria-label="删除记录"
-                onClick={async () => {
-                  if (!(await confirmDialog('确定删除这条记录吗？可用 Ctrl+Z 撤销。', { danger: true, okText: '删除' }))) return
+                onClick={() => {
                   const target = next ?? prev
                   model.deleteRecords([rec.id])
                   if (target) onNavigate(target)
                   else onClose()
+                  toast('已删除记录', {
+                    ms: 4200,
+                    action: {
+                      label: '撤销',
+                      onClick: () => {
+                        model.undo()
+                      },
+                    },
+                  })
                 }}
               >
                 <IconTrash width={15} height={15} />

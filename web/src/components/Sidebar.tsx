@@ -1,29 +1,33 @@
-import { memo, useEffect, useMemo, useState, type DragEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link, NavLink, useMatch, useNavigate } from 'react-router'
 import { api, nodePath, type NodeType, type TreeNode } from '../api'
-import { childrenMap, nodeTitle, useStore, useStoreUI } from '../store'
+import { childrenMap, DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreUI } from '../store'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
-import { confirmDialog, openMenu, promptText, toast, type MenuItem } from './dialog'
+import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, promptText, toast, type MenuItem } from './dialog'
 import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from './ImportDialog'
 import { editRepoDialog, repoMenu } from './RepoDialog'
 import { openShareDialog } from './ShareDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
-import { Caption, cn, IconButton, Kbd } from './ui'
+import { Button, Caption, cn, IconButton, Kbd } from './ui'
 import { useWindowed } from './useWindowed'
 import {
   IconChevron,
   IconChevronsUpDown,
   IconClose,
+  IconCollapseAll,
+  IconCopyPlus,
   IconDoc,
   IconDocPlus,
   IconDown,
   IconEdit,
   IconFolder,
+  IconFolderInput,
   IconFolderOpen,
   IconFolderPlus,
   IconHome,
   IconIndent,
   IconKeyboard,
+  IconLocate,
   IconLogout,
   IconMoon,
   IconMore,
@@ -33,6 +37,7 @@ import {
   IconSettings,
   IconShare,
   IconSidebarClose,
+  IconStar,
   IconSun,
   IconTable,
   IconTrash,
@@ -52,12 +57,13 @@ function loadExpanded(): Set<string> {
 }
 
 export default function Sidebar() {
-  const { repos, loadRepos, setSidebarOpen, setSidebarCollapsed, setSearchOpen } = useStore()
-  const { sidebarOpen, sidebarCollapsed } = useStoreUI()
+  const { repos, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
+  const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const repoId = repoMatch?.params.repoId
   const navigate = useNavigate()
   const [dark, setDark] = useState(isDark)
+  const [pinsOpen, setPinsOpen] = useState(true)
 
   useEffect(() => {
     loadRepos().catch(() => {})
@@ -84,12 +90,34 @@ export default function Sidebar() {
     setDark(next === 'dark')
   }
 
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const target = e.currentTarget
+    target.setPointerCapture(e.pointerId)
+    let latest = e.clientX
+    setSidebarWidth(latest, false)
+    const onMove = (ev: PointerEvent) => {
+      latest = ev.clientX
+      setSidebarWidth(latest, false)
+    }
+    const onEnd = () => {
+      target.removeEventListener('pointermove', onMove)
+      target.removeEventListener('pointerup', onEnd)
+      target.removeEventListener('pointercancel', onEnd)
+      setSidebarWidth(latest, true)
+    }
+    target.addEventListener('pointermove', onMove)
+    target.addEventListener('pointerup', onEnd)
+    target.addEventListener('pointercancel', onEnd)
+  }
+
   return (
     <aside
       aria-label="主导航侧边栏"
       className={cn(
         'fixed inset-y-0 left-0 z-30 flex w-(--side-w) flex-col border-r border-line-subtle bg-sunken pt-(--safe-t)',
-        'transition-transform duration-(--dur-base) ease-out',
+        !sidebarResizing && 'transition-transform duration-(--dur-base) ease-out',
         'max-md:w-[min(300px,84vw)] max-md:-translate-x-full',
         sidebarOpen && 'max-md:translate-x-0 max-md:shadow-modal',
         sidebarCollapsed && 'md:-translate-x-full',
@@ -97,13 +125,20 @@ export default function Sidebar() {
       onClick={(e) => (e.target as Element).closest('a') && setSidebarOpen(false)}
     >
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
-        <Link to="/" className="-ml-1 flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover">
+        <Link to="/" className="-ml-1 flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover" title="返回 Cairn 首页">
           <Logo size={24} className="rounded-[6px] shadow-[0_1px_2px_rgb(15_30_46/0.08)]" />
           <span className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink">Cairn</span>
         </Link>
-        <IconButton label="收起侧边栏 (Ctrl+\\)" size="sm" className="max-md:hidden" onClick={() => setSidebarCollapsed(true)}>
-          <IconSidebarClose width={15} height={15} />
-        </IconButton>
+        <div className="flex items-center gap-0.5">
+          {repoId && (
+            <IconButton label="返回首页" size="sm" onClick={() => navigate('/')}>
+              <IconHome width={15} height={15} />
+            </IconButton>
+          )}
+          <IconButton label="收起侧边栏 (Ctrl+\\)" size="sm" className="max-md:hidden" onClick={() => setSidebarCollapsed(true)}>
+            <IconSidebarClose width={15} height={15} />
+          </IconButton>
+        </div>
       </div>
 
       <button
@@ -133,8 +168,51 @@ export default function Sidebar() {
               回收站
             </SideLink>
           </nav>
+
+          {pins.length > 0 && (
+            <div className="mt-3 px-2">
+              <button
+                type="button"
+                className="flex h-6 w-full items-center gap-1 rounded-md px-2 text-[11.5px] font-medium tracking-wide text-ink-4 transition-colors hover:text-ink-2"
+                onClick={() => setPinsOpen((v) => !v)}
+              >
+                <IconChevron width={12} height={12} className={cn('transition-transform duration-(--dur-fast)', pinsOpen && 'rotate-90')} />
+                <span>收藏置顶</span>
+                <span className="tabular ml-auto text-[11px]">{pins.length}</span>
+              </button>
+              {pinsOpen && (
+                <div className="mt-0.5 flex max-h-40 flex-col gap-px overflow-y-auto">
+                  {pins.map((p) => (
+                    <div key={p.id} className="group/pin relative flex items-center">
+                      <SideLink
+                        to={nodePath(p)}
+                        title={`${p.repo_name}${p.path ? ' / ' + p.path : ''} / ${nodeTitle(p)}`}
+                        icon={p.type === 'table' ? <IconTable /> : <IconDoc />}
+                      >
+                        {nodeTitle(p)}
+                      </SideLink>
+                      <button
+                        type="button"
+                        aria-label="取消置顶"
+                        title="取消置顶"
+                        className="absolute right-1.5 hidden size-5 place-items-center rounded-xs text-warning opacity-85 hover:bg-active hover:opacity-100 group-hover/pin:grid"
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          togglePin(p.id).then(() => toast('已取消收藏置顶'))
+                        }}
+                      >
+                        <IconStar width={12} height={12} fill="currentColor" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <Caption
-            className="mt-4 px-4"
+            className="mt-3 px-4"
             action={
               <IconButton label="新建知识库" size="sm" onClick={newRepo} className="-mr-1">
                 <IconPlus width={14} height={14} />
@@ -145,7 +223,7 @@ export default function Sidebar() {
           </Caption>
           <nav aria-label="知识库列表" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
             {repos.map((r) => (
-              <SideLink key={r.id} to={`/r/${r.id}`} icon={<RepoMark repo={r} size={18} />} count={r.doc_count || undefined}>
+              <SideLink key={r.id} to={`/r/${r.id}`} title={r.name} icon={<RepoMark repo={r} size={18} />} count={r.doc_count || undefined}>
                 {r.name}
               </SideLink>
             ))}
@@ -168,13 +246,18 @@ export default function Sidebar() {
           className={({ isActive }) =>
             cn(
               'flex h-9 flex-1 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors duration-(--dur-fast) md:h-8',
-              isActive ? 'bg-accent-soft font-medium text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              isActive ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
             )
           }
         >
           <IconSettings width={15} height={15} className="opacity-85" />
           <span>设置</span>
         </NavLink>
+        {repoId && (
+          <IconButton label="回收站" size="sm" onClick={() => navigate('/trash')}>
+            <IconTrash width={15} height={15} />
+          </IconButton>
+        )}
         <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" onClick={toggleTheme}>
           {dark ? <IconSun width={15} height={15} /> : <IconMoon width={15} height={15} />}
         </IconButton>
@@ -185,54 +268,126 @@ export default function Sidebar() {
           <IconLogout width={15} height={15} />
         </IconButton>
       </div>
+
+      {/* Desktop drag-to-resize handle (double-click resets width) */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调整侧边栏宽度（双击恢复默认）"
+        title="拖拽调整宽度 · 双击恢复默认"
+        className={cn(
+          'absolute inset-y-0 -right-[3px] z-40 w-[6px] cursor-col-resize select-none max-md:hidden',
+          'after:absolute after:inset-y-0 after:left-[2px] after:w-[2px] after:transition-colors hover:after:bg-accent/45',
+          sidebarResizing && 'after:bg-accent',
+        )}
+        onPointerDown={startResize}
+        onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_W, true)}
+      />
     </aside>
   )
 }
 
 /** A navigation row in the sidebar. */
-function SideLink({ to, end, icon, count, children }: { to: string; end?: boolean; icon: React.ReactNode; count?: number; children: React.ReactNode }) {
+function SideLink({
+  to,
+  end,
+  icon,
+  count,
+  title,
+  children,
+}: {
+  to: string
+  end?: boolean
+  icon: React.ReactNode
+  count?: number
+  title?: string
+  children: React.ReactNode
+}) {
   return (
     <NavLink
       to={to}
       end={end}
+      title={title}
       className={({ isActive }) =>
         cn(
           'group flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors duration-(--dur-fast) md:h-8 touch:h-10',
           '[&>svg]:size-4 [&>svg]:shrink-0',
-          isActive ? 'bg-accent-soft font-medium text-accent [&>svg]:text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink [&>svg]:text-ink-3',
+          isActive ? 'bg-active font-medium text-ink [&>svg]:text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink [&>svg]:text-ink-3',
         )
       }
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {count !== undefined && <span className="tabular shrink-0 pl-1.5 text-[11.5px] text-ink-4 group-[.active]:text-accent/70">{count}</span>}
+      {count !== undefined && <span className="tabular shrink-0 pl-1.5 text-[11.5px] text-ink-4">{count}</span>}
     </NavLink>
   )
 }
 
 type DropPos = 'before' | 'after' | 'inside'
 
+function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string }[], currentRepoId: string, nodeName: string): Promise<string | null> {
+  const targets = repos.filter((r) => r.id !== currentRepoId)
+  if (!targets.length) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    mount((close) => {
+      const done = (id: string | null) => {
+        close()
+        resolve(id)
+      }
+      return (
+        <Modal title={`移动「${nodeName}」到其他知识库`} onClose={() => done(null)}>
+          <ModalBody className="flex flex-col gap-1.5">
+            <div className="mb-1 text-[12px] text-ink-3">选择目标知识库（包含所有子节点与双链将自动同步更新）：</div>
+            {targets.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 text-left text-[13px] font-medium text-ink transition-colors hover:border-accent hover:bg-accent-softer"
+                onClick={() => done(r.id)}
+              >
+                <RepoMark repo={r} size={20} />
+                <span className="min-w-0 flex-1 truncate">{r.name}</span>
+              </button>
+            ))}
+          </ModalBody>
+          <ModalActions>
+            <Button onClick={() => done(null)}>取消</Button>
+          </ModalActions>
+        </Modal>
+      )
+    })
+  })
+}
+
 const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string; onNewRepo: () => void }) {
-  const { repos, tree, treeRepoId, loadTree, loadRepos, setSidebarOpen } = useStore()
+  const { repos, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
   const navigate = useNavigate()
   const docMatch = useMatch('/r/:repoId/d/:docId')
   const tableMatch = useMatch('/r/:repoId/t/:tableId')
   const activeId = docMatch?.params.docId ?? tableMatch?.params.tableId
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded)
   const [filter, setFilter] = useState('')
+  const [pinsOpen, setPinsOpen] = useState(true)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameText, setRenameText] = useState('')
   const [drag, setDrag] = useState<{ id: string; over?: string; pos?: DropPos } | null>(null)
   // files dragged in from the desktop: false = none, null = the root, else the node to import into
   const [fileDrop, setFileDrop] = useState<string | null | false>(false)
+  const treeScrollRef = useRef<HTMLDivElement>(null)
   const repo = repos.find((r) => r.id === repoId)
+  const repoPins = useMemo(() => pins.filter((p) => p.repo_id === repoId), [pins, repoId])
 
   useEffect(() => {
     setFilter('')
+    setRenamingId(null)
     loadTree(repoId).catch((e) => toast(e.message))
   }, [repoId, loadTree])
 
   const nodes = useMemo(() => (treeRepoId === repoId ? tree : []), [treeRepoId, repoId, tree])
   const kids = useMemo(() => childrenMap(nodes), [nodes])
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const hasExpandable = useMemo(() => nodes.some((n) => (kids.get(n.id)?.length ?? 0) > 0), [nodes, kids])
+  const hasExpandedInRepo = useMemo(() => nodes.some((n) => expanded.has(n.id) && (kids.get(n.id)?.length ?? 0) > 0), [nodes, expanded, kids])
 
   // make sure the active doc is visible
   useEffect(() => {
@@ -262,6 +417,49 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     setExpandedPersist(s)
   }
 
+  const collapseAll = () => {
+    const repoNodeIds = new Set(nodes.map((n) => n.id))
+    const next = new Set([...expanded].filter((id) => !repoNodeIds.has(id)))
+    setExpandedPersist(next)
+  }
+
+  const locateActive = () => {
+    if (!activeId) return
+    let cur = byId.get(activeId)
+    const add: string[] = []
+    while (cur?.parent_id) {
+      add.push(cur.parent_id)
+      cur = byId.get(cur.parent_id)
+    }
+    if (add.length) setExpandedPersist(new Set([...expanded, ...add]))
+    if (filter) setFilter('')
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-node-id="${activeId}"]`)
+        if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      })
+    })
+  }
+
+  const startInlineRename = (n: TreeNode) => {
+    setRenamingId(n.id)
+    setRenameText(n.title)
+  }
+
+  const commitInlineRename = async (n: TreeNode) => {
+    if (renamingId !== n.id) return
+    const next = renameText.trim()
+    setRenamingId(null)
+    if (next === n.title) return
+    try {
+      const updated = await api.renameNode(n.id, next, { type: n.type, title: n.title })
+      patchNode(n.id, { title: updated.title, updated_at: updated.updated_at })
+      await loadTree(repoId)
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
+
   const create = async (parent: string | null, type: NodeType) => {
     let title = ''
     if (type === 'group') {
@@ -273,10 +471,76 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const n = await api.createNode(repoId, parent, type, title)
     if (parent) setExpandedPersist(new Set([...expanded, parent]))
     await loadTree(repoId)
+    loadRepos().catch(() => {})
     if (type !== 'group') {
       navigate(nodePath(n))
       setSidebarOpen(false)
     }
+  }
+
+  const duplicate = async (n: TreeNode) => {
+    try {
+      const copy = await api.duplicateNode(n.id)
+      await loadTree(repoId)
+      loadRepos().catch(() => {})
+      toast(`已创建副本「${nodeTitle(copy)}」`)
+      if (copy.type !== 'group') {
+        navigate(nodePath(copy))
+        setSidebarOpen(false)
+      }
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
+
+  const moveToRepo = async (n: TreeNode) => {
+    const targetRepoId = await pickMoveRepoDialog(repos, repoId, nodeTitle(n))
+    if (!targetRepoId) return
+    try {
+      await api.moveNode(n.id, null, undefined, targetRepoId)
+      await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+      const targetName = repos.find((r) => r.id === targetRepoId)?.name ?? '目标知识库'
+      toast(`已移动到「${targetName}」`, {
+        action: {
+          label: '前往查看',
+          onClick: () => navigate(n.type === 'group' ? `/r/${targetRepoId}` : nodePath({ id: n.id, repo_id: targetRepoId, type: n.type })),
+        },
+      })
+      if (activeId && (activeId === n.id || isDescendant(byId, activeId, n.id))) {
+        navigate(n.type === 'group' ? `/r/${targetRepoId}` : nodePath({ id: n.id, repo_id: targetRepoId, type: n.type }))
+      }
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
+
+  const removeNode = async (n: TreeNode) => {
+    const hasKids = (kids.get(n.id) ?? []).length > 0
+    const title = nodeTitle(n)
+    if (hasKids) {
+      const ok = await confirmDialog(`确定删除「${title}」及其所有子节点吗？可在回收站中恢复。`, { danger: true, okText: '删除' })
+      if (!ok) return
+    }
+    const wasActive = Boolean(activeId && (activeId === n.id || isDescendant(byId, activeId, n.id)))
+    await api.deleteNode(n.id)
+    await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+    if (wasActive) navigate(`/r/${repoId}`)
+    toast(`已将「${title}」移入回收站`, {
+      ms: 4800,
+      action: {
+        label: '撤销',
+        onClick: async () => {
+          try {
+            await api.restoreTrash('node', n.id)
+            await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+            toast('已恢复')
+            if (wasActive && n.type !== 'group') navigate(nodePath(n))
+          } catch (e: any) {
+            toast(e.message)
+          }
+        },
+      },
+    })
   }
 
   const importInto = async (parent: string | null, picked: Awaited<ReturnType<typeof pickImport>>) => {
@@ -327,7 +591,8 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     openMenu(
       el,
       [
-        { label: '返回首页', icon: <IconHome />, onClick: () => navigate('/') },
+        { label: '知识库目录主页', icon: repo ? <RepoMark repo={repo} size={16} /> : <IconFolder />, onClick: () => navigate(`/r/${repoId}`) },
+        { label: '返回首页', icon: <IconHome />, divider: true, onClick: () => navigate('/') },
         { label: '分享管理', icon: <IconShare />, onClick: () => navigate('/shares') },
         { label: '回收站', icon: <IconTrash />, onClick: () => navigate('/trash') },
         ...repos.map((r, idx) => ({
@@ -339,55 +604,70 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         })),
         { label: '新建知识库…', icon: <IconPlus />, divider: true, onClick: onNewRepo },
       ],
-      { align: 'left', width: 220 },
+      { align: 'left', width: 224 },
     )
   }
 
-  const nodeMenu = (el: HTMLElement, n: TreeNode) => {
+  const nodeMenu = (anchor: HTMLElement | { left: number; top: number; right: number; bottom: number }, n: TreeNode) => {
     const siblings = kids.get(n.parent_id) ?? []
     const i = siblings.findIndex((s) => s.id === n.id)
     const parent = n.parent_id ? byId.get(n.parent_id) : undefined
-    openMenu(el, [
-      { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
-      { label: '新建子分组', icon: <IconFolderPlus />, onClick: () => create(n.id, 'group') },
-      { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
-      ...importItems(n.id),
-      {
-        label: '重命名',
-        icon: <IconEdit />,
-        divider: true,
-        onClick: async () => {
-          const t = await promptText('重命名', n.title)
-          if (t === null) return
-          await api.renameNode(n.id, t, { type: n.type, title: n.title })
-          await loadTree(repoId)
+    const pinned = pinnedIds.has(n.id)
+    openMenu(
+      anchor,
+      [
+        { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
+        { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
+        { label: '新建子分组', icon: <IconFolderPlus />, onClick: () => create(n.id, 'group') },
+        ...importItems(n.id),
+        {
+          label: pinned ? '取消收藏置顶' : '收藏置顶',
+          icon: <IconStar fill={pinned ? 'currentColor' : 'none'} />,
+          divider: true,
+          hidden: n.type === 'group',
+          onClick: async () => {
+            const on = await togglePin(n.id)
+            toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+          },
         },
-      },
-      {
-        label: '分享分组',
-        icon: <IconShare />,
-        hidden: n.type !== 'group',
-        onClick: () => openShareDialog({ target_type: 'node', target_id: n.id, node_type: 'group', title: nodeTitle(n) }),
-      },
-      { label: '上移', icon: <IconUp />, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'before')) },
-      { label: '下移', icon: <IconDown />, hidden: i >= siblings.length - 1, onClick: () => move(n, ...placement(siblings[i + 1], 'after')) },
-      { label: '移入上一项', icon: <IconIndent />, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'inside')) },
-      { label: '移出到上一级', icon: <IconOutdent />, hidden: !parent, onClick: () => parent && move(n, ...placement(parent, 'after')) },
-      {
-        label: '删除',
-        icon: <IconTrash />,
-        danger: true,
-        divider: true,
-        onClick: async () => {
-          const hasKids = (kids.get(n.id) ?? []).length > 0
-          const ok = await confirmDialog(`确定删除「${nodeTitle(n)}」${hasKids ? '及其所有子节点' : ''}吗？可在回收站中恢复。`, { danger: true, okText: '删除' })
-          if (!ok) return
-          await api.deleteNode(n.id)
-          await loadTree(repoId)
-          if (activeId && (activeId === n.id || isDescendant(byId, activeId, n.id))) navigate(`/r/${repoId}`)
+        {
+          label: '重命名 (F2)',
+          icon: <IconEdit />,
+          divider: n.type === 'group',
+          onClick: () => startInlineRename(n),
         },
-      },
-    ])
+        {
+          label: '创建副本',
+          icon: <IconCopyPlus />,
+          hidden: n.type === 'group',
+          onClick: () => duplicate(n),
+        },
+        {
+          label: '移动到其他知识库…',
+          icon: <IconFolderInput />,
+          hidden: repos.length <= 1,
+          onClick: () => moveToRepo(n),
+        },
+        {
+          label: '分享分组',
+          icon: <IconShare />,
+          hidden: n.type !== 'group',
+          onClick: () => openShareDialog({ target_type: 'node', target_id: n.id, node_type: 'group', title: nodeTitle(n) }),
+        },
+        { label: '上移', icon: <IconUp />, divider: true, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'before')) },
+        { label: '下移', icon: <IconDown />, hidden: i >= siblings.length - 1, onClick: () => move(n, ...placement(siblings[i + 1], 'after')) },
+        { label: '移入上一项', icon: <IconIndent />, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'inside')) },
+        { label: '移出到上一级', icon: <IconOutdent />, hidden: !parent, onClick: () => parent && move(n, ...placement(parent, 'after')) },
+        {
+          label: '删除',
+          icon: <IconTrash />,
+          danger: true,
+          divider: true,
+          onClick: () => removeNode(n),
+        },
+      ],
+      { align: 'left', width: 204 },
+    )
   }
 
   const onDragOver = (e: DragEvent, n: TreeNode) => {
@@ -465,9 +745,13 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const children = kids.get(n.id) ?? []
     const open = Boolean(trimmedFilter) || expanded.has(n.id)
     const active = n.id === activeId
+    const isRenaming = renamingId === n.id
+    const isPinned = pinnedIds.has(n.id)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
     const Icon = n.type === 'group' ? (open ? IconFolderOpen : IconFolder) : n.type === 'table' ? IconTable : IconDoc
+    const label = nodeTitle(n)
     const activate = () => {
+      if (isRenaming) return
       if (n.type === 'group') toggle(n.id)
       else {
         navigate(nodePath(n))
@@ -482,20 +766,21 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         data-node-type={n.type}
         role="treeitem"
         tabIndex={0}
+        title={isRenaming ? undefined : label}
         aria-level={depth + 1}
         aria-expanded={children.length > 0 ? open : undefined}
         aria-selected={active}
         className={cn(
           'group relative mb-px flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none select-none touch:h-10',
           'transition-colors duration-(--dur-fast) focus-visible:ring-2 focus-visible:ring-accent-ring',
-          active ? 'bg-accent-soft font-medium text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink',
+          active ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
           dropInside && 'bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent)]',
           drag?.id === n.id && 'opacity-40',
           drag?.over === n.id && drag.pos === 'before' && 'before:absolute before:inset-x-2 before:-top-px before:h-0.5 before:rounded-full before:bg-accent',
           drag?.over === n.id && drag.pos === 'after' && 'after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent',
         )}
         style={{ paddingLeft: 6 + depth * 16 }}
-        draggable={!trimmedFilter}
+        draggable={!trimmedFilter && !isRenaming}
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', n.id)
@@ -505,8 +790,21 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         onDragOver={(e) => onDragOver(e, n)}
         onDrop={(e) => onDrop(e, n)}
         onClick={activate}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          startInlineRename(n)
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          nodeMenu({ left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY }, n)
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (isRenaming) return
+          if (e.key === 'F2') {
+            e.preventDefault()
+            startInlineRename(n)
+          } else if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
             activate()
           } else if (e.key === 'ArrowRight' && children.length > 0 && !open) {
@@ -534,32 +832,75 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         >
           <IconChevron width={13} height={13} />
         </button>
-        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-accent' : 'text-ink-3')} />
-        <span className="min-w-0 flex-1 truncate pl-1">{nodeTitle(n)}</span>
-        <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
-          <IconButton
-            label="新建子文档"
-            size="sm"
-            className="hover:bg-active"
-            onClick={(e) => {
-              e.stopPropagation()
-              create(n.id, 'doc')
+        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
+        {isRenaming ? (
+          <input
+            autoFocus
+            aria-label="重命名节点"
+            value={renameText}
+            placeholder={n.type === 'group' ? '分组名称' : n.type === 'table' ? '未命名表格' : '无标题文档'}
+            className="ml-1 h-6 min-w-0 flex-1 rounded-xs border border-accent bg-surface px-1.5 text-[12.5px] font-normal text-ink outline-none"
+            onClick={(e) => e.stopPropagation()}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => setRenameText(e.target.value)}
+            onBlur={() => commitInlineRename(n)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                e.stopPropagation()
+                commitInlineRename(n)
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setRenamingId(null)
+              }
             }}
-          >
-            <IconPlus width={14} height={14} />
-          </IconButton>
-          <IconButton
-            label="更多操作"
-            size="sm"
-            className="hover:bg-active"
-            onClick={(e) => {
-              e.stopPropagation()
-              nodeMenu(e.currentTarget, n)
-            }}
-          >
-            <IconMore width={14} height={14} />
-          </IconButton>
-        </span>
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate pl-1">{label}</span>
+        )}
+        {!isRenaming && isPinned && (
+          <IconStar width={11} height={11} fill="currentColor" className="mr-0.5 shrink-0 text-warning opacity-80 group-hover:hidden" />
+        )}
+        {!isRenaming && (
+          <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
+            <IconButton
+              label={n.type === 'group' ? '在此分组下新建…' : '新建子文档'}
+              size="sm"
+              className="hover:bg-active"
+              onClick={(e) => {
+                e.stopPropagation()
+                if (n.type === 'group') {
+                  openMenu(
+                    e.currentTarget,
+                    [
+                      { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
+                      { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
+                      { label: '新建子分组', icon: <IconFolderPlus />, onClick: () => create(n.id, 'group') },
+                    ],
+                    { align: 'left', width: 168 },
+                  )
+                } else {
+                  create(n.id, 'doc')
+                }
+              }}
+            >
+              <IconPlus width={14} height={14} />
+            </IconButton>
+            <IconButton
+              label="更多操作"
+              size="sm"
+              className="hover:bg-active"
+              onClick={(e) => {
+                e.stopPropagation()
+                nodeMenu(e.currentTarget, n)
+              }}
+            >
+              <IconMore width={14} height={14} />
+            </IconButton>
+          </span>
+        )}
       </div>
     )
   }
@@ -567,25 +908,24 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   return (
     <>
       <div className="flex shrink-0 items-center gap-0.5 px-2 pb-1.5">
-        <Link
-          to={`/r/${repoId}`}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-[13.5px] font-semibold text-ink transition-colors hover:bg-hover"
-          title="知识库目录主页"
+        <button
+          type="button"
+          className="group/sw flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13.5px] font-semibold text-ink transition-colors hover:bg-hover"
+          title="切换知识库或前往知识库目录"
+          onClick={(e) => openSwitcher(e.currentTarget)}
         >
           {repo && <RepoMark repo={repo} size={20} />}
-          <span className="truncate">{repo?.name ?? '知识库'}</span>
-        </Link>
-        <IconButton label="切换知识库或返回首页" size="sm" onClick={(e) => openSwitcher(e.currentTarget)}>
-          <IconChevronsUpDown width={14} height={14} />
-        </IconButton>
+          <span className="min-w-0 flex-1 truncate">{repo?.name ?? '知识库'}</span>
+          <IconChevronsUpDown width={13} height={13} className="shrink-0 text-ink-4 transition-colors group-hover/sw:text-ink-2" />
+        </button>
         <IconButton
           label="新建内容"
           size="sm"
           onClick={(e) =>
             openMenu(e.currentTarget, [
               { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
-              { label: '新建分组', icon: <IconFolderPlus />, onClick: () => create(null, 'group') },
               { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
+              { label: '新建分组', icon: <IconFolderPlus />, onClick: () => create(null, 'group') },
             ])
           }
         >
@@ -610,32 +950,95 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         )}
       </div>
 
-      {nodes.length > 6 && (
-        <div className="mx-2.5 mb-1.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_55%,transparent)] px-2 text-[12px] focus-within:border-line-strong focus-within:bg-surface">
-          <IconSearch width={12} height={12} className="shrink-0 text-ink-4" />
-          <input
-            value={filter}
-            aria-label="筛选目录"
-            placeholder="筛选目录…"
-            className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
-            onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
-          />
-          {filter && (
-            <button type="button" aria-label="清除筛选" className="grid size-4 place-items-center rounded-xs text-ink-4 hover:text-ink" onClick={() => setFilter('')}>
-              <IconClose width={11} height={11} />
-            </button>
+      {repoPins.length > 0 && !trimmedFilter && (
+        <div className="mx-2 mb-1.5 rounded-lg border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_45%,transparent)] px-1.5 py-1">
+          <button
+            type="button"
+            className="flex h-5 w-full items-center gap-1 px-1 text-[11px] font-medium text-ink-4 hover:text-ink-2"
+            onClick={() => setPinsOpen((v) => !v)}
+          >
+            <IconStar width={11} height={11} fill="currentColor" className="text-warning" />
+            <span>本库置顶</span>
+            <span className="tabular ml-auto">{repoPins.length}</span>
+            <IconChevron width={11} height={11} className={cn('transition-transform', pinsOpen && 'rotate-90')} />
+          </button>
+          {pinsOpen && (
+            <div className="mt-0.5 flex max-h-28 flex-col gap-px overflow-y-auto">
+              {repoPins.map((p) => {
+                const on = p.id === activeId
+                return (
+                  <Link
+                    key={p.id}
+                    to={nodePath(p)}
+                    title={p.path ? `${p.path} / ${nodeTitle(p)}` : nodeTitle(p)}
+                    className={cn(
+                      'flex h-7 items-center gap-1.5 rounded-sm px-1.5 text-[12.5px] transition-colors',
+                      on ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                    )}
+                  >
+                    {p.type === 'table' ? <IconTable width={13.5} height={13.5} className="shrink-0" /> : <IconDoc width={13.5} height={13.5} className="shrink-0" />}
+                    <span className="min-w-0 flex-1 truncate">{nodeTitle(p)}</span>
+                  </Link>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {nodes.length > 0 && (
+        <div className="mx-2.5 mb-1.5 flex shrink-0 items-center gap-1">
+          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_55%,transparent)] px-2 text-[12px] focus-within:border-line-strong focus-within:bg-surface">
+            <IconSearch width={12} height={12} className="shrink-0 text-ink-4" />
+            <input
+              value={filter}
+              aria-label="筛选目录"
+              placeholder="筛选目录…"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
+            />
+            {filter && (
+              <button type="button" aria-label="清除筛选" className="grid size-4 place-items-center rounded-xs text-ink-4 hover:text-ink" onClick={() => setFilter('')}>
+                <IconClose width={11} height={11} />
+              </button>
+            )}
+          </div>
+          {activeId && (
+            <IconButton label="定位当前文档" size="sm" onClick={locateActive}>
+              <IconLocate width={13} height={13} />
+            </IconButton>
+          )}
+          {hasExpandable && (
+            <IconButton label="折叠全部目录" size="sm" disabled={!hasExpandedInRepo} onClick={collapseAll}>
+              <IconCollapseAll width={14} height={14} />
+            </IconButton>
           )}
         </div>
       )}
 
       <div
+        ref={treeScrollRef}
         role="tree"
         aria-label={`${repo?.name ?? '知识库'}目录树`}
         className={cn(
           'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2',
           fileDrop === null && 'rounded-md bg-accent-softer shadow-[inset_0_0_0_1px_var(--accent-ring)]',
         )}
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest('[data-row]')) return
+          e.preventDefault()
+          openMenu(
+            { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
+            [
+              { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
+              { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
+              { label: '新建分组', icon: <IconFolderPlus />, onClick: () => create(null, 'group') },
+              ...importItems(null),
+            ],
+            { align: 'left', width: 184 },
+          )
+        }}
         onDragOver={(e) => {
           if (drag || !isFileDrag(e.dataTransfer)) return
           e.preventDefault()
@@ -653,13 +1056,20 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           <div style={{ height: win.after }} />
         </div>
         {nodes.length === 0 && (
-          <div className="flex flex-col items-center px-3 py-6 text-center">
+          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
             <button
               type="button"
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink shadow-sm transition-colors hover:bg-hover"
               onClick={() => create(null, 'doc')}
             >
               <IconDocPlus width={15} height={15} /> 新建第一篇文档
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+              onClick={() => create(null, 'table')}
+            >
+              <IconTable width={13.5} height={13.5} /> 或新建多维表格
             </button>
           </div>
         )}

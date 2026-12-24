@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { choiceCollector, groupPaths, groupRows, makeMatcher, parseCSV, parseText, sortRecords, summarize, toCSV, viewRecords, visibleFields } from './engine'
+import { derive } from './compute'
+import {
+  choiceCollector,
+  defaultSummaryKind,
+  groupPaths,
+  groupRows,
+  makeMatcher,
+  parseCSV,
+  parseText,
+  sortRecords,
+  summarize,
+  summarizeParts,
+  summarizeSelection,
+  summaryKinds,
+  toCSV,
+  viewRecords,
+  visibleFields,
+} from './engine'
 import type { Field, Rec, TableData, View } from './types'
 
 const field = (id: string, type: Field['type'] = 'text'): Field => ({ id, name: id, type, sort: 0, options: {} })
@@ -66,5 +83,87 @@ describe('table engine regressions', () => {
     expect(collector.added.get('tags')).toHaveLength(1)
     expect(parseText(field('p', 'progress'), '50%', collector.resolve)).toBe(0.5)
     expect(parseText(field('n', 'number'), '$1,234.50', collector.resolve)).toBe(1234.5)
+  })
+
+  it('supports numeric formula summaries, checkbox ratios, group subtotals and selection metrics', () => {
+    const price: Field = { ...field('price', 'number'), options: { precision: 0, thousands: true } }
+    const qty = field('qty', 'number')
+    const total: Field = { ...field('total', 'formula'), options: { expr: '{#price} * {#qty}', precision: 0, thousands: true } }
+    const done = field('done', 'checkbox')
+    const big: Field = { ...field('big', 'formula'), options: { expr: '{#price} >= 1000' } }
+    const dept = field('dept', 'text')
+    const derived = derive(
+      table(
+        [field('title'), dept, price, qty, total, done, big],
+        [
+          rec('r1', { title: 'A', dept: '研发', price: 1200, qty: 2, done: true }),
+          rec('r2', { title: 'B', dept: '研发', price: 300, qty: 3, done: false }),
+          rec('r3', { title: 'C', dept: '市场', price: 1500, qty: 1, done: true }),
+          rec('r4', { title: 'D', dept: '市场', price: 500, qty: 1 }),
+        ],
+      ),
+    )
+
+    const totalField = derived.fields.find((f) => f.id === 'total')!
+    const doneField = derived.fields.find((f) => f.id === 'done')!
+    const bigField = derived.fields.find((f) => f.id === 'big')!
+    const priceField = derived.fields.find((f) => f.id === 'price')!
+
+    // Numeric formula exposes numeric summary kinds and formats sums/averages
+    expect(summaryKinds(totalField).map((k) => k.kind)).toEqual(expect.arrayContaining(['sum', 'avg', 'min', 'max']))
+    expect(defaultSummaryKind(totalField)).toBe('sum')
+    expect(summarize(totalField, 'sum', derived.records)).toBe('求和 5,300')
+    expect(summarize(totalField, 'avg', derived.records)).toBe('平均值 1,325.00')
+
+    // Checkbox & boolean formula ratios
+    expect(summaryKinds(doneField).map((k) => k.kind)).toEqual(['none', 'count', 'checked', 'empty', 'percent_checked', 'percent_unchecked'])
+    expect(defaultSummaryKind(doneField)).toBe('percent_checked')
+    expect(summarize(doneField, 'percent_checked', derived.records)).toBe('已勾选占比 50%')
+    expect(summarize(doneField, 'percent_unchecked', derived.records)).toBe('未勾选占比 50%')
+    expect(summaryKinds(bigField).map((k) => k.kind)).toContain('percent_checked')
+    expect(summarize(bigField, 'percent_checked', derived.records)).toBe('已勾选占比 50%')
+
+    // Group rows retain full record slices even when collapsed for per-group subtotals
+    const sorted = sortRecords(derived, derived.records, [{ field: 'dept' }])
+    const grouped = groupRows(derived, sorted, [{ field: 'dept' }], new Set(['/dept:研发', '/dept:市场']))
+    expect(grouped).toHaveLength(2)
+    const byKey = new Map(grouped.filter((g) => g.kind === 'group').map((g) => [g.key, g]))
+    expect(summarizeParts(totalField, 'sum', byKey.get('研发')!.records)).toEqual({ label: '求和', value: '3,300' })
+    expect(summarizeParts(totalField, 'sum', byKey.get('市场')!.records)).toEqual({ label: '求和', value: '2,000' })
+
+    // Selection summary: <2 cells returns empty; numeric, checkbox and text ranges compute expected stats
+    expect(summarizeSelection([{ rec: derived.records[0], field: totalField }])).toEqual([])
+    expect(
+      summarizeSelection([
+        { rec: derived.records[0], field: totalField },
+        { rec: derived.records[1], field: totalField },
+        { rec: derived.records[2], field: totalField },
+      ]),
+    ).toEqual([
+      { label: '计数', value: '3' },
+      { label: '求和', value: '4,800' },
+      { label: '平均值', value: '1,600.00' },
+      { label: '最小值', value: '900' },
+      { label: '最大值', value: '2,400' },
+    ])
+    expect(
+      summarizeSelection([
+        { rec: derived.records[0], field: priceField },
+        { rec: derived.records[0], field: qty },
+      ]),
+    ).toEqual([
+      { label: '计数', value: '2' },
+      { label: '求和', value: '1,202' },
+      { label: '平均值', value: '601' },
+      { label: '最小值', value: '2' },
+      { label: '最大值', value: '1,200' },
+    ])
+    expect(
+      summarizeSelection(derived.records.slice(0, 3).map((r) => ({ rec: r, field: doneField }))),
+    ).toEqual([
+      { label: '计数', value: '3' },
+      { label: '已勾选', value: '2' },
+      { label: '已勾选占比', value: '66.7%' },
+    ])
   })
 })

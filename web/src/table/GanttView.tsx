@@ -32,6 +32,23 @@ const OVERSCAN = 8
 /** pointer movement before a press on a bar becomes a drag */
 const DRAG_SLOP = 4
 
+const GANTT_LIST_W_KEY = 'qj.ganttListW'
+function loadGanttListW(): number {
+  try {
+    const v = Number(localStorage.getItem(GANTT_LIST_W_KEY))
+    if (Number.isFinite(v) && v >= 168 && v <= 460) return Math.round(v)
+  } catch {
+    /* ignore */
+  }
+  return 252
+}
+
+function estimateLabelPx(text: string): number {
+  let w = 22
+  for (const ch of text) w += ch.charCodeAt(0) > 255 ? 12.6 : 7.2
+  return w
+}
+
 /** Fields that can colour the bars. */
 export const ganttColorOk = (f: Field) => f.type === 'select'
 /** Fields drawn as progress inside the bars. */
@@ -117,13 +134,46 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
   const dw = DAY_W[scale]
   const today = dayStr(new Date())
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 600px)').matches)
+  const [desktopListW, setDesktopListW] = useState(loadGanttListW)
+  const [resizingCol, setResizingCol] = useState(false)
+  const [hoveredRec, setHoveredRec] = useState<string | null>(null)
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 600px)')
     const on = () => setNarrow(mq.matches)
     mq.addEventListener('change', on)
     return () => mq.removeEventListener('change', on)
   }, [])
-  const listW = narrow ? 128 : 240
+  const listW = narrow ? 136 : desktopListW
+
+  const startColResize = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (narrow || e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const x0 = e.clientX
+    const w0 = desktopListW
+    let latest = w0
+    setResizingCol(true)
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.max(168, Math.min(460, Math.round(w0 + (ev.clientX - x0))))
+      setDesktopListW(latest)
+    }
+    const onEnd = () => {
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerup', onEnd)
+      el.removeEventListener('pointercancel', onEnd)
+      setResizingCol(false)
+      try {
+        localStorage.setItem(GANTT_LIST_W_KEY, String(latest))
+      } catch {
+        /* ignore */
+      }
+    }
+    el.addEventListener('pointermove', onMove)
+    el.addEventListener('pointerup', onEnd)
+    el.addEventListener('pointercancel', onEnd)
+  }
 
   const [drag, setDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)
@@ -375,7 +425,27 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
         <div className="bt-gantt-canvas" style={{ width: listW + tw }}>
           <div className="bt-gantt-header" style={{ height: HEAD_H }}>
             <div className="bt-gantt-corner" style={{ width: listW }}>
-              {cfg.titleExpr !== undefined ? '记录' : (cfg.titleFields ?? []).map((id) => table.fields.find((f) => f.id === id)?.name).filter(Boolean).join(' · ') || table.fields[0]?.name}
+              <span className="ellipsis">
+                {cfg.titleExpr !== undefined ? '记录' : (cfg.titleFields ?? []).map((id) => table.fields.find((f) => f.id === id)?.name).filter(Boolean).join(' · ') || table.fields[0]?.name}
+              </span>
+              {!narrow && (
+                <span
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="拖拽调整标题列宽度"
+                  title="拖拽调整列宽 · 双击恢复默认"
+                  className={'bt-gantt-resize' + (resizingCol ? ' active' : '')}
+                  onPointerDown={startColResize}
+                  onDoubleClick={() => {
+                    setDesktopListW(252)
+                    try {
+                      localStorage.setItem(GANTT_LIST_W_KEY, '252')
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                />
+              )}
             </div>
             <div className="bt-gantt-scale" style={{ width: tw }}>
               <div className="bt-gantt-scale-row">
@@ -413,18 +483,30 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
             {arrows.length > 0 && (
               <svg className="bt-gantt-deps" style={{ left: listW }} width={tw} height={bodyH}>
                 <defs>
-                  <marker id="bt-gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                    <path d="M0 0L8 4L0 8z" className="bt-gantt-head" />
+                  <marker id="bt-gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M0 0.8L7.5 4L0 7.2z" className="bt-gantt-head" />
                   </marker>
-                  <marker id="bt-gantt-arrow-bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                    <path d="M0 0L8 4L0 8z" className="bt-gantt-head bad" />
+                  <marker id="bt-gantt-arrow-bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M0 0.8L7.5 4L0 7.2z" className="bt-gantt-head bad" />
+                  </marker>
+                  <marker id="bt-gantt-arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M0 0.8L7.5 4L0 7.2z" className="bt-gantt-head active" />
                   </marker>
                 </defs>
-                {arrows.map((a) => (
-                  <path key={a.key} d={a.d} className={'bt-gantt-dep' + (a.bad ? ' bad' : '')} markerEnd={`url(#bt-gantt-arrow${a.bad ? '-bad' : ''})`}>
-                    {a.bad && <title>开始早于前置任务结束</title>}
-                  </path>
-                ))}
+                {arrows.map((a) => {
+                  const isHi = hoveredRec !== null && (a.from === hoveredRec || a.to === hoveredRec)
+                  const marker = isHi ? '-active' : a.bad ? '-bad' : ''
+                  return (
+                    <path
+                      key={a.key}
+                      d={a.d}
+                      className={'bt-gantt-dep' + (a.bad ? ' bad' : '') + (isHi ? ' active' : '')}
+                      markerEnd={`url(#bt-gantt-arrow${marker})`}
+                    >
+                      {a.bad && <title>排期交叠：当前任务开始早于前置任务结束</title>}
+                    </path>
+                  )
+                })}
               </svg>
             )}
             {rows.slice(first, last).map((row, k) => {
@@ -449,7 +531,13 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
               const name = title(r)
               const indent = rules.length ? 8 + rules.length * 14 : 12
               return (
-                <div key={r.id} className="bt-gantt-row" style={{ top: i * ROW_H, height: ROW_H }}>
+                <div
+                  key={r.id}
+                  className="bt-gantt-row"
+                  style={{ top: i * ROW_H, height: ROW_H }}
+                  onMouseEnter={() => setHoveredRec(r.id)}
+                  onMouseLeave={() => setHoveredRec((cur) => (cur === r.id ? null : cur))}
+                >
                   <button className="bt-gantt-cell" style={{ width: listW, paddingLeft: indent }} onClick={() => onOpenRecord(r.id, ids)} title={name}>
                     <span className="ellipsis">{name}</span>
                   </button>
@@ -537,6 +625,7 @@ function Bar({ rec, span, name, left, width, color, progress, resizable, draggab
   const n = diffDays(span[1], span[0]) + 1
   const p = typeof progress === 'number' ? Math.max(0, Math.min(1, progress)) : undefined
   const w = Math.max(width, 6)
+  const showInside = w >= estimateLabelPx(name) || w >= 196
   return (
     <>
       <div
@@ -550,7 +639,7 @@ function Bar({ rec, span, name, left, width, color, progress, resizable, draggab
         onClick={draggable ? undefined : onOpen}
       >
         {p !== undefined && <div className="bt-gantt-fill" style={{ width: `${p * 100}%` }} />}
-        {w >= 72 && <span className="bt-gantt-label">{name}</span>}
+        {showInside && <span className="bt-gantt-label">{name}</span>}
         {resizable && (
           <>
             <span className="bt-gantt-handle start" data-edge="start" />
@@ -558,8 +647,8 @@ function Bar({ rec, span, name, left, width, color, progress, resizable, draggab
           </>
         )}
       </div>
-      {w < 72 && (
-        <span className="bt-gantt-outlabel" style={{ left: left + w + 6 }}>
+      {!showInside && (
+        <span className="bt-gantt-outlabel" style={{ left: left + w + 8 }}>
           {name}
         </span>
       )}
@@ -574,8 +663,40 @@ function Bar({ rec, span, name, left, width, color, progress, resizable, draggab
 
 interface Arrow {
   key: string
+  from: string
+  to: string
   d: string
   bad: boolean
+}
+
+/** Orthogonal path with subtle rounded corners so multi-row lines read cleanly. */
+function roundedOrthogonalPath(pts: [number, number][], radius = 5): string {
+  if (pts.length < 2) return ''
+  let d = `M${pts[0][0]} ${pts[0][1]}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1]
+    const [cx, cy] = pts[i]
+    const [nx, ny] = pts[i + 1]
+    const dx1 = cx - px
+    const dy1 = cy - py
+    const len1 = Math.hypot(dx1, dy1)
+    const dx2 = nx - cx
+    const dy2 = ny - cy
+    const len2 = Math.hypot(dx2, dy2)
+    const r = Math.min(radius, len1 / 2, len2 / 2)
+    if (r < 1) {
+      d += `L${cx} ${cy}`
+    } else {
+      const sx = cx - (dx1 / len1) * r
+      const sy = cy - (dy1 / len1) * r
+      const ex = cx + (dx2 / len2) * r
+      const ey = cy + (dy2 / len2) * r
+      d += `L${sx.toFixed(1)} ${sy.toFixed(1)}Q${cx} ${cy} ${ex.toFixed(1)} ${ey.toFixed(1)}`
+    }
+  }
+  const last = pts[pts.length - 1]
+  d += `L${last[0]} ${last[1]}`
+  return d
 }
 
 /** Elbow arrows from the end of each predecessor's bar to the start of its successor's. */
@@ -603,13 +724,33 @@ function dependencyArrows(dep: Field | undefined, rows: ReturnType<typeof groupR
       const y1 = j * ROW_H + ROW_H / 2
       const x2 = xOf(sp[0])
       const y2 = i * ROW_H + ROW_H / 2
-      let d: string
-      if (x2 - x1 >= 16) d = `M${x1} ${y1}H${x1 + 8}V${y2}H${x2 - 1}`
-      else {
-        const ym = j < i ? i * ROW_H : (i + 1) * ROW_H
-        d = `M${x1} ${y1}H${x1 + 8}V${ym}H${x2 - 10}V${y2}H${x2 - 1}`
+      let pts: [number, number][]
+      if (x2 - x1 >= 18) {
+        pts = [
+          [x1, y1],
+          [x1 + 10, y1],
+          [x1 + 10, y2],
+          [x2 - 1, y2],
+        ]
+      } else {
+        // Route horizontally along the row boundary gutter between predecessor and successor
+        const ym = j < i ? (j + 1) * ROW_H : j * ROW_H
+        pts = [
+          [x1, y1],
+          [x1 + 10, y1],
+          [x1 + 10, ym],
+          [x2 - 10, ym],
+          [x2 - 10, y2],
+          [x2 - 1, y2],
+        ]
       }
-      out.push({ key: pid + '>' + row.rec.id, d, bad: ps[1] >= sp[0] })
+      out.push({
+        key: pid + '>' + row.rec.id,
+        from: pid,
+        to: row.rec.id,
+        d: roundedOrthogonalPath(pts, 4.5),
+        bad: ps[1] > sp[0],
+      })
     }
   })
   return out

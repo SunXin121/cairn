@@ -13,7 +13,11 @@ func TestRestrictedShareData(t *testing.T) {
 	_, tb := e.table("/api/tables/" + id)
 	primary, secret, date := tb.Fields[0].ID, tb.Fields[1].ID, tb.Fields[2].ID
 	view := tb.Views[0].ID
-	config := map[string]any{"hidden": []string{secret, date}, "filter": map[string]any{"conj": "and", "conds": []any{map[string]any{"field": primary, "op": "is", "value": "allowed"}}}}
+	config := map[string]any{
+		"hidden":        []string{secret, date},
+		"kanbanSummary": map[string]any{"field": secret, "kind": "sum"},
+		"filter":        map[string]any{"conj": "and", "conds": []any{map[string]any{"field": primary, "op": "is", "value": "allowed"}}},
+	}
 	code, out := e.ops(id,
 		map[string]any{"op": "record.update", "id": tb.Records[0].ID, "data": map[string]any{primary: "allowed", date: "private-date"}},
 		map[string]any{"op": "record.update", "id": tb.Records[1].ID, "data": map[string]any{primary: "secret-row"}},
@@ -46,7 +50,7 @@ func TestRestrictedShareData(t *testing.T) {
 		if code != http.StatusOK || len(data.Fields) != 1 || len(data.Records) != 1 || data.Records[0].ID != tb.Records[0].ID || len(data.Views) != 1 || data.Views[0].ID != view {
 			t.Fatalf("projection: %d %s", code, raw)
 		}
-		if strings.Contains(string(raw), "private-date") || strings.Contains(string(raw), "secret-row") || strings.Contains(string(data.Records[0].Data), secret) || strings.Contains(string(data.Views[0].Config), "allowed") {
+		if strings.Contains(string(raw), "private-date") || strings.Contains(string(raw), "secret-row") || strings.Contains(string(data.Records[0].Data), secret) || strings.Contains(string(data.Views[0].Config), "allowed") || strings.Contains(string(data.Views[0].Config), secret) {
 			t.Fatalf("private value leaked: %s", raw)
 		}
 	}

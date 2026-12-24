@@ -1,5 +1,34 @@
+.bt-mobile-cards-toggle {
+  display: none;
+}
+.bt-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  overflow-y: auto;
+  padding: 10px 12px calc(28px + var(--safe-b));
+}
+.bt-mobile-card {
+  cursor: pointer;
+}
+.bt-mobile-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.bt-mobile-card-idx {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-3);
+}
+
 /* ---------- phones ---------- */
 @media (max-width: 767px) {
+  .bt-mobile-cards-toggle {
+    display: inline-flex;
+  }
   .bt-tabs,
   .bt-toolbar {
     padding-left: 10px;

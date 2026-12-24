@@ -1,188 +1,141 @@
 /* =====================================================================
-   Cairn — design tokens
-   Layered porcelain & daylight backgrounds, four cool-slate text levels, translucent
-   borders that work on any layer, Fjord Sky primary accent (data-accent), and a shared
-   motion scale. The resolved theme lives on <html data-theme>, the accent on data-accent
-   and the page background on data-background (see theme.ts).
+   Cairn — Notion-inspired design tokens
+   Warm paper & stone-grey surfaces, #37352f warm charcoal ink, subtle translucent
+   dividers, Notion Blue (#2383e2) action accent, and Notion's native UI font stack
+   with fixed reading metrics (16px body, 1.5 line-height).
    ===================================================================== */
 :root {
-  --font-ui: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', Roboto,
-    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC',
-    sans-serif;
-  --font-serif: 'Iowan Old Style', 'Source Serif 4', Charter, Georgia, 'Songti SC', 'Noto Serif CJK SC',
-    'Source Han Serif SC', 'SimSun', serif;
-  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, 'Liberation Mono', Menlo,
-    'Sarasa Mono SC', monospace;
+  --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', Helvetica,
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', 'Apple Color Emoji',
+    Arial, sans-serif, 'Segoe UI Emoji', 'Segoe UI Symbol';
+  --font-serif: 'Lyon-Text', Georgia, ui-serif, YuMincho, 'Yu Mincho', 'Hiragino Mincho ProN', 'Hiragino Mincho Pro',
+    'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'SimSun', serif;
+  --font-mono: 'iawriter-mono', Nitti, ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'Sarasa Mono SC',
+    monospace;
 
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 12px;
-  --r-xl: 16px;
-  --r-2xl: 20px;
+  --r-xs: 3px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-xl: 12px;
+  --r-2xl: 14px;
 
-  --dur-fast: 130ms;
-  --dur-base: 220ms;
-  --dur-slow: 340ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 300ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 
-  --side-w: 248px;
-  --header-h: 48px;
+  --side-w: 244px;
+  --header-h: 45px;
   --statusbar-h: 28px;
 
-  /* reading / writing: the editor and share pages follow these (Settings → 外观) */
+  /* Fixed Notion reading & writing metrics; only --prose-width toggles (708px / 100%). */
   --prose-font: var(--font-ui);
   --prose-size: 16px;
-  --prose-line: 1.65;
-  --prose-tracking: 0px;
-  --prose-width: 760px;
+  --prose-line: 1.5;
+  --prose-width: 708px;
 
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
 }
 
-/* ---------- light (Frosted Porcelain & Fjord Daylight) ---------- */
+/* ---------- light (Notion Warm Paper & Charcoal Ink) ---------- */
 :root,
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg-sunken: #e9f0f7;
-  --bg-base: #f3f7fb;
+  --bg-sunken: #f7f7f5;
+  --bg-base: #fbfbfa;
   --bg-editor: #ffffff;
   --bg-surface: #ffffff;
   --bg-raised: #ffffff;
   --bg-overlay: #ffffff;
-  --bg-inset: #edf2f8;
-  --bg-hover: oklch(24% 0.028 245 / 5%);
-  --bg-active: oklch(24% 0.028 245 / 8.5%);
+  --bg-inset: #f7f6f3;
+  --bg-hover: rgba(55, 53, 47, 0.055);
+  --bg-active: rgba(55, 53, 47, 0.08);
 
-  --border-subtle: oklch(24% 0.028 245 / 7.5%);
-  --border-default: oklch(24% 0.028 245 / 11.5%);
-  --border-strong: oklch(24% 0.028 245 / 18.5%);
+  --border-subtle: rgba(55, 53, 47, 0.09);
+  --border-default: rgba(55, 53, 47, 0.14);
+  --border-strong: rgba(55, 53, 47, 0.22);
 
-  --text-primary: oklch(20% 0.024 248);
-  --text-secondary: oklch(44% 0.025 248);
-  --text-tertiary: oklch(58% 0.02 248);
-  --text-quaternary: oklch(67% 0.016 248);
-  --text-inverse: oklch(99% 0 0);
+  --text-primary: #37352f;
+  --text-secondary: #787774;
+  --text-tertiary: #9b9a97;
+  --text-quaternary: rgba(55, 53, 47, 0.38);
+  --text-inverse: #ffffff;
 
-  --shadow-sm: 0 1px 2px oklch(22% 0.03 245 / 5%);
-  --shadow-card: 0 0 0 1px oklch(22% 0.03 245 / 5.5%), 0 1px 2px oklch(22% 0.03 245 / 3.5%),
-    0 6px 16px -8px oklch(22% 0.03 245 / 7%);
-  --shadow-pop: 0 0 0 1px oklch(22% 0.03 245 / 7%), 0 4px 10px -2px oklch(22% 0.03 245 / 6%),
-    0 14px 32px -10px oklch(22% 0.03 245 / 13%), 0 24px 56px -16px oklch(22% 0.03 245 / 9%);
-  --shadow-modal: 0 0 0 1px oklch(22% 0.03 245 / 8%), 0 10px 24px -6px oklch(22% 0.03 245 / 10%),
-    0 28px 60px -14px oklch(22% 0.03 245 / 18%);
+  --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.04);
+  --shadow-card: 0 1px 2px rgba(15, 15, 15, 0.04);
+  --shadow-pop: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 3px 6px,
+    rgba(15, 15, 15, 0.2) 0 9px 24px;
+  --shadow-modal: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 5px 10px,
+    rgba(15, 15, 15, 0.2) 0 15px 40px;
 
-  --scrim: oklch(22% 0.03 245 / 30%);
-  --success: oklch(56% 0.13 162);
-  --warning: oklch(64% 0.13 75);
-  --danger: oklch(56% 0.18 22);
-  --info: oklch(56% 0.145 240);
-  --highlight: oklch(91% 0.1 225 / 65%);
+  --scrim: rgba(15, 15, 15, 0.45);
+  --accent: #2383e2;
+  --accent-hover: #0077d4;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(35, 131, 226, 0.12);
+  --accent-softer: rgba(35, 131, 226, 0.07);
+  --accent-ring: rgba(35, 131, 226, 0.35);
+  --accent-muted: color-mix(in oklab, var(--accent) 62%, var(--text-tertiary));
+  --selection: rgba(35, 131, 226, 0.22);
+
+  --success: #0f7b6c;
+  --warning: #cb912f;
+  --danger: #e03e3e;
+  --info: #2383e2;
+  --highlight: #fbf3db;
 }
 
-/* the plain white page background (Settings → 外观 → 背景) */
-:root[data-theme='light'][data-background='white'] {
-  --bg-sunken: #f5f7fa;
-  --bg-base: #fafbfc;
-  --bg-editor: #ffffff;
-  --bg-inset: #f1f4f8;
-  --bg-hover: oklch(22% 0.014 250 / 4.5%);
-  --bg-active: oklch(22% 0.014 250 / 7.5%);
-  --border-subtle: oklch(22% 0.014 250 / 7%);
-  --border-default: oklch(22% 0.014 250 / 11%);
-  --border-strong: oklch(22% 0.014 250 / 18%);
-}
-
-/* ---------- dark (Nordic Night Slate) ---------- */
+/* ---------- dark (Notion Dark #191919 & #202020) ---------- */
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg-sunken: #0b121c;
-  --bg-base: #0d1520;
-  --bg-editor: #101926;
-  --bg-surface: #141f2e;
-  --bg-raised: #192638;
-  --bg-overlay: #1e2d42;
-  --bg-inset: #090f17;
-  --bg-hover: oklch(95% 0.012 245 / 5%);
-  --bg-active: oklch(95% 0.012 245 / 8.5%);
+  --bg-sunken: #202020;
+  --bg-base: #191919;
+  --bg-editor: #191919;
+  --bg-surface: #202020;
+  --bg-raised: #2c2c2c;
+  --bg-overlay: #252525;
+  --bg-inset: #252525;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.085);
 
-  --border-subtle: oklch(92% 0.02 245 / 7%);
-  --border-default: oklch(92% 0.02 245 / 11%);
-  --border-strong: oklch(92% 0.02 245 / 18%);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.2);
 
-  --text-primary: oklch(94% 0.008 245);
-  --text-secondary: oklch(76% 0.016 245);
-  --text-tertiary: oklch(60% 0.018 245);
-  --text-quaternary: oklch(48% 0.016 245);
-  --text-inverse: oklch(15% 0.024 248);
+  --text-primary: rgba(255, 255, 255, 0.86);
+  --text-secondary: #9b9a97;
+  --text-tertiary: #7f7f7f;
+  --text-quaternary: rgba(255, 255, 255, 0.28);
+  --text-inverse: #191919;
 
-  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 40%);
-  --shadow-card: 0 0 0 1px oklch(92% 0.02 245 / 7%), 0 1px 2px oklch(0% 0 0 / 32%);
-  --shadow-pop: 0 0 0 1px oklch(92% 0.02 245 / 9%), 0 8px 24px -6px oklch(0% 0 0 / 60%),
-    0 20px 48px -12px oklch(0% 0 0 / 45%);
-  --shadow-modal: 0 0 0 1px oklch(92% 0.02 245 / 9%), 0 16px 40px -8px oklch(0% 0 0 / 65%),
-    0 40px 80px -20px oklch(0% 0 0 / 55%);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-pop: rgba(15, 15, 15, 0.2) 0 0 0 1px, rgba(15, 15, 15, 0.4) 0 3px 6px,
+    rgba(15, 15, 15, 0.6) 0 9px 24px;
+  --shadow-modal: rgba(15, 15, 15, 0.2) 0 0 0 1px, rgba(15, 15, 15, 0.4) 0 5px 10px,
+    rgba(15, 15, 15, 0.65) 0 15px 40px;
 
-  --scrim: oklch(6% 0.02 245 / 60%);
-  --success: oklch(73% 0.135 162);
-  --warning: oklch(80% 0.14 80);
-  --danger: oklch(69% 0.17 22);
-  --info: oklch(74% 0.135 235);
-  --highlight: oklch(45% 0.11 232 / 55%);
-}
+  --scrim: rgba(0, 0, 0, 0.6);
+  --accent: #2383e2;
+  --accent-hover: #318ef0;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(35, 131, 226, 0.18);
+  --accent-softer: rgba(35, 131, 226, 0.1);
+  --accent-ring: rgba(35, 131, 226, 0.42);
+  --accent-muted: color-mix(in oklab, var(--accent) 65%, var(--text-tertiary));
+  --selection: rgba(35, 131, 226, 0.3);
 
-:root[data-theme='dark'][data-background='white'] {
-  --bg-sunken: #0d0f13;
-  --bg-base: #11141a;
-  --bg-editor: #151820;
-  --bg-surface: #1b1f29;
-  --bg-raised: #212632;
-  --bg-overlay: #262c3a;
-  --bg-inset: #0a0c10;
-}
-
-/* ---------- accent ---------- */
-/* 晴蓝 Fjord Sky (default) */
-:root { --accent: oklch(57% 0.145 238); --accent-hover: oklch(51% 0.145 238); }
-:root[data-theme='dark'] { --accent: oklch(73% 0.135 234); --accent-hover: oklch(78% 0.13 232); }
-/* 霁蓝 Cobalt Indigo */
-:root[data-accent='indigo'] { --accent: oklch(54% 0.175 262); --accent-hover: oklch(48% 0.17 262); }
-:root[data-accent='indigo'][data-theme='dark'] { --accent: oklch(73% 0.14 260); --accent-hover: oklch(78% 0.135 260); }
-/* 翠微 Botanical Jade */
-:root[data-accent='celadon'] { --accent: oklch(55% 0.125 168); --accent-hover: oklch(49% 0.12 168); }
-:root[data-accent='celadon'][data-theme='dark'] { --accent: oklch(75% 0.13 166); --accent-hover: oklch(80% 0.125 166); }
-/* 青黛 Deep Teal */
-:root[data-accent='teal'] { --accent: oklch(53% 0.095 205); --accent-hover: oklch(47% 0.09 205); }
-:root[data-accent='teal'][data-theme='dark'] { --accent: oklch(76% 0.105 205); --accent-hover: oklch(81% 0.1 205); }
-/* 鸢尾 Soft Iris */
-:root[data-accent='wisteria'] { --accent: oklch(55% 0.18 282); --accent-hover: oklch(49% 0.175 282); }
-:root[data-accent='wisteria'][data-theme='dark'] { --accent: oklch(74% 0.145 282); --accent-hover: oklch(79% 0.14 282); }
-/* 琥珀 Amber */
-:root[data-accent='amber'] { --accent: oklch(60% 0.13 75); --accent-hover: oklch(54% 0.125 75); }
-:root[data-accent='amber'][data-theme='dark'] { --accent: oklch(80% 0.13 82); --accent-hover: oklch(85% 0.12 82); }
-/* 岩灰 Nordic Slate */
-:root[data-accent='slate'] { --accent: oklch(34% 0.028 248); --accent-hover: oklch(26% 0.026 248); }
-:root[data-accent='slate'][data-theme='dark'] { --accent: oklch(88% 0.012 245); --accent-hover: oklch(94% 0.008 245); }
-/* 自定义: the colour comes from Settings (theme.ts sets --accent-custom and the text colour) */
-:root[data-accent='custom'] { --accent: var(--accent-custom); --accent-hover: color-mix(in oklab, var(--accent-custom) 86%, black); }
-:root[data-accent='custom'][data-theme='dark'] { --accent: var(--accent-custom); --accent-hover: color-mix(in oklab, var(--accent-custom) 84%, white); }
-
-:root {
-  --accent-contrast: oklch(99% 0 0);
-  --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
-  --accent-softer: color-mix(in oklab, var(--accent) 7%, transparent);
-  --accent-ring: color-mix(in oklab, var(--accent) 34%, transparent);
-  --accent-muted: color-mix(in oklab, var(--accent) 62%, var(--text-tertiary));
-  --selection: color-mix(in oklab, var(--accent) 20%, transparent);
-}
-:root[data-theme='dark'] {
-  --accent-contrast: oklch(15% 0.024 248);
-  --selection: color-mix(in oklab, var(--accent) 30%, transparent);
+  --success: #4dab9a;
+  --warning: #d99b26;
+  --danger: #ff7369;
+  --info: #529cca;
+  --highlight: rgba(203, 145, 47, 0.28);
 }
 
 @media (prefers-reduced-motion: reduce) {

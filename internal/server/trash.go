@@ -16,11 +16,13 @@ type TrashItem struct {
 	Title     string `json:"title"`
 	RepoID    string `json:"repo_id"`
 	RepoName  string `json:"repo_name"`
+	Path      string `json:"path,omitempty"`
 	DeletedAt int64  `json:"deleted_at"`
 }
 
 func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	out := []TrashItem{}
+	var nodeIDs []string
 	err := scanRows(s.db, func(rows *sql.Rows) error {
 		it := TrashItem{Kind: "repo", Type: "repo"}
 		if err := rows.Scan(&it.ID, &it.Title, &it.DeletedAt); err != nil {
@@ -37,6 +39,7 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			out = append(out, it)
+			nodeIDs = append(nodeIDs, it.ID)
 			return nil
 		}, `SELECT n.id, n.type, n.title, n.repo_id, r.name, n.deleted_at FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
@@ -44,6 +47,12 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 	if err != nil {
 		serverError(w, r, err)
 		return
+	}
+	paths := nodeParentPaths(s.db, nodeIDs)
+	for i := range out {
+		if out[i].Kind == "node" {
+			out[i].Path = paths[out[i].ID]
+		}
 	}
 	// newest first
 	slices.SortStableFunc(out, func(a, b TrashItem) int { return cmp.Compare(b.DeletedAt, a.DeletedAt) })

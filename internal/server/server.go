@@ -120,9 +120,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/nodes", a(s.createNode))
 	mux.Handle("PATCH /api/nodes/{id}", a(s.updateNode))
 	mux.Handle("POST /api/nodes/{id}/move", a(s.moveNode))
+	mux.Handle("POST /api/nodes/{id}/duplicate", a(s.duplicateNode))
 	mux.Handle("DELETE /api/nodes/{id}", a(s.deleteNode))
 	mux.Handle("GET /api/nodes/{id}/backlinks", a(s.backlinks))
 	mux.Handle("GET /api/nodes/find", a(s.findNodes))
+
+	mux.Handle("GET /api/pins", a(s.listPins))
+	mux.Handle("PUT /api/pins/{id}", a(s.addPin))
+	mux.Handle("DELETE /api/pins/{id}", a(s.removePin))
 
 	mux.Handle("GET /api/docs/{id}", a(s.getDoc))
 	mux.Handle("PUT /api/docs/{id}", a(s.saveDoc))
@@ -272,12 +277,9 @@ func (s *Server) pageCSP() string {
 		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: blob: https: http:",
 		"media-src 'self' data: blob: https: http:",
-		// esm.sh: Excalidraw lists its CDN as the second source of every font face; the
-		// bundled fonts are used, but the browser reports each blocked alternative
-		// Online body fonts and their fallback sources (web/src/fontCatalog.ts).
-		"font-src 'self' data: https://esm.sh https://cdn.jsdelivr.net https://unpkg.com https://raw.githubusercontent.com",
-		// Font subset manifests are fetched before registering their font faces.
-		"connect-src 'self' data: blob: https://cloudflareinsights.com https://cdn.jsdelivr.net https://unpkg.com https://raw.githubusercontent.com",
+		// esm.sh & jsdelivr: Excalidraw assets and Chinese handwriting font chunks
+		"font-src 'self' data: https://esm.sh https://cdn.jsdelivr.net",
+		"connect-src 'self' data: blob: https://cloudflareinsights.com https://cdn.jsdelivr.net",
 		"worker-src 'self' blob:",
 		"frame-src " + frames,
 		"object-src 'none'",
