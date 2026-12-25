@@ -30,7 +30,9 @@ export function BacklinkList({ list, repoId, onOpen }: { list: Backlink[]; repoI
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return
     e.preventDefault()
     onOpen?.()
-    emitAppEvent('qj-nav', path)
+    const inSecondary = Boolean((e.target as HTMLElement | null)?.closest?.('[data-split-secondary]'))
+    if (e.altKey || inSecondary) emitAppEvent('qj-split-open', path)
+    else emitAppEvent('qj-nav', path)
   }
   return (
     <div className="flex flex-col gap-1.5">

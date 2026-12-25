@@ -360,19 +360,24 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
     root.addEventListener('qj-edit-drawing', onEditDrawing)
 
     const onClick = (e: MouseEvent) => {
+      const inSecondary = Boolean((e.target as Element).closest?.('[data-split-secondary]'))
       const nav = (e.target as Element).closest?.('a[data-qj-nav]')
       if (nav) {
         e.preventDefault()
         const href = nav.getAttribute('href')
-        if (href) emitAppEvent('qj-nav', href)
+        if (href) {
+          if (e.altKey || inSecondary) emitAppEvent('qj-split-open', href)
+          else emitAppEvent('qj-nav', href)
+        }
         return
       }
       if (readonly) return
       const a = (e.target as Element).closest?.('a[href]')
-      const path = a && !e.shiftKey && !e.altKey ? nodeLinkPath(a.getAttribute('href')) : null
+      const path = a && !e.shiftKey ? nodeLinkPath(a.getAttribute('href')) : null
       if (path) {
         e.preventDefault()
         if (e.ctrlKey || e.metaKey) window.open(path, '_blank')
+        else if (e.altKey || inSecondary) emitAppEvent('qj-split-open', path)
         else emitAppEvent('qj-nav', path)
       }
     }

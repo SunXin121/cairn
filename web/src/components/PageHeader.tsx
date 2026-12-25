@@ -3,14 +3,17 @@ import { useNavigate } from 'react-router'
 import { nodePath, type TreeNode } from '../api'
 import { nodeTitle, useStore, useStoreUI } from '../store'
 import { openMenu } from './dialog'
-import { IconChevron, IconDoc, IconMenu, IconMore, IconSidebarOpen, IconTable } from './icons'
+import { IconChevron, IconClose, IconDoc, IconExternal, IconMenu, IconMore, IconSidebarOpen, IconSwap, IconTable } from './icons'
 import { Crumb } from './page'
 import { cn, IconButton } from './ui'
+import { usePaneContext, useWorkspace } from '../workspace/WorkspaceContext'
 
-/** Sticky page header; carries the mobile drawer toggle and desktop sidebar expand button. */
+/** Sticky page header; carries the mobile drawer toggle, desktop sidebar expand button, and secondary split controls. */
 export default function PageHeader({ children, className }: { children?: ReactNode; className?: string }) {
   const { setSidebarOpen, setSidebarCollapsed } = useStore()
   const { sidebarCollapsed } = useStoreUI()
+  const { isSecondary } = usePaneContext()
+  const ws = useWorkspace()
   return (
     <header
       className={cn(
@@ -19,15 +22,32 @@ export default function PageHeader({ children, className }: { children?: ReactNo
         className,
       )}
     >
-      <IconButton label="打开导航菜单" className="md:hidden" onClick={() => setSidebarOpen(true)}>
-        <IconMenu width={18} height={18} />
-      </IconButton>
-      {sidebarCollapsed && (
-        <IconButton label="展开侧边栏 (Ctrl+\\)" className="max-md:hidden" onClick={() => setSidebarCollapsed(false)}>
-          <IconSidebarOpen width={17} height={17} />
-        </IconButton>
+      {!isSecondary && (
+        <>
+          <IconButton label="打开导航菜单" className="md:hidden" onClick={() => setSidebarOpen(true)}>
+            <IconMenu width={18} height={18} />
+          </IconButton>
+          {sidebarCollapsed && (
+            <IconButton label="展开侧边栏 (Ctrl+\\)" className="max-md:hidden" onClick={() => setSidebarCollapsed(false)}>
+              <IconSidebarOpen width={17} height={17} />
+            </IconButton>
+          )}
+        </>
       )}
       {children}
+      {isSecondary && ws && (
+        <div className="ml-1 flex shrink-0 items-center gap-0.5 border-l border-line-subtle pl-1.5 max-lg:hidden">
+          <IconButton label="交换左右面板" size="sm" onClick={ws.swapPanes}>
+            <IconSwap width={14} height={14} />
+          </IconButton>
+          <IconButton label="单屏全宽打开" size="sm" onClick={ws.promoteSecondary}>
+            <IconExternal width={14} height={14} />
+          </IconButton>
+          <IconButton label="关闭右侧分屏 (Ctrl+Shift+\\)" size="sm" onClick={ws.closeSplit}>
+            <IconClose width={14} height={14} />
+          </IconButton>
+        </div>
+      )}
     </header>
   )
 }

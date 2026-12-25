@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   ArrowUpLeft,
@@ -16,6 +17,7 @@ import {
   ChevronsUpDown,
   Clock,
   Cloud,
+  CloudUpload,
   Camera,
   Copy,
   CopyPlus,
@@ -35,6 +37,7 @@ import {
   FilePlus2,
   FileText,
   FileVideo,
+  Fingerprint,
   FoldHorizontal,
   Folder,
   FolderInput,
@@ -78,7 +81,9 @@ import {
   Settings,
   Share2,
   Sheet,
+  ShieldCheck,
   Slash,
+  Smartphone,
   Sparkles,
   SquareCheckBig,
   Star,
@@ -195,6 +200,11 @@ export const IconHash = wrap(Hash)
 export const IconTag = wrap(Tag)
 export const IconCode = wrap(Code2)
 export const IconSplit = wrap(Columns2)
+export const IconSwap = wrap(ArrowLeftRight)
+export const IconFingerprint = wrap(Fingerprint)
+export const IconShield = wrap(ShieldCheck)
+export const IconSmartphone = wrap(Smartphone)
+export const IconCloudUpload = wrap(CloudUpload)
 export const IconGrip = wrap(GripVertical)
 export const IconFileAudio = wrap(FileAudio)
 export const IconFileVideo = wrap(FileVideo)

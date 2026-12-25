@@ -111,6 +111,7 @@ interface Props {
   view: View
   readOnly: boolean
   onOpenRecord: (id: string, list: string[]) => void
+  onFocusRecord?: (id: string, list: string[]) => void
   /** height of the grid area in px */
   height: number
   /** table search text and the index of the current match */
@@ -129,7 +130,18 @@ interface DropTarget {
   y: number
 }
 
-export default function GridView({ model, table, view, readOnly, onOpenRecord, height, search, searchCursor, onSearchCount }: Props) {
+export default function GridView({
+  model,
+  table,
+  view,
+  readOnly,
+  onOpenRecord,
+  onFocusRecord,
+  height,
+  search,
+  searchCursor,
+  onSearchCount,
+}: Props) {
   const theme = useGridTheme()
   const ref = useRef<DataEditorRef>(null)
   const cfg = view.config
@@ -199,6 +211,15 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
 
   const [liveWidths, setLiveWidths] = useState<Record<string, number>>({})
   const [selection, setSelection] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() })
+
+  const activeSelectionRow = selection.current?.cell?.[1]
+  useEffect(() => {
+    if (!onFocusRecord || activeSelectionRow === undefined || activeSelectionRow < 0) return
+    const item = rows[activeSelectionRow]
+    if (item && item.kind === 'record') {
+      onFocusRecord(item.rec.id, recordIds)
+    }
+  }, [activeSelectionRow, onFocusRecord, rows, recordIds])
   const [dragId, setDragId] = useState<string | null>(null)
   const [hoveredRow, setHoveredRow] = useState<number>(-1)
   const prevHoverRef = useRef<number>(-1)

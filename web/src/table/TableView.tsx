@@ -50,6 +50,11 @@ interface Props {
   onViewChange?: (id: string) => void
   openRecordId?: string
   onRecordClosed?: () => void
+  /** Left-Table-Right-Doc synced split mode: clicking/focusing rows updates the right pane instead of popping a modal */
+  splitRecordMode?: boolean
+  selectedRecordId?: string
+  onSelectRecord?: (id: string, list: string[]) => void
+  openCardSignal?: { id: string; nonce: number } | null
 }
 
 export const viewIcon = (t: ViewType) => (
@@ -72,7 +77,19 @@ export const viewIcon = (t: ViewType) => (
   </span>
 )
 
-export default function TableView({ model, readOnly, shareToken, viewId, onViewChange, openRecordId, onRecordClosed }: Props) {
+export default function TableView({
+  model,
+  readOnly,
+  shareToken,
+  viewId,
+  onViewChange,
+  openRecordId,
+  onRecordClosed,
+  splitRecordMode,
+  selectedRecordId,
+  onSelectRecord,
+  openCardSignal,
+}: Props) {
   const table = useTable(model)
   const [localView, setLocalView] = useState<string | undefined>(viewId)
   const active: View = table.views.find((v) => v.id === (viewId ?? localView)) ?? table.views[0]
@@ -166,7 +183,16 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
     return () => window.removeEventListener('keydown', onKey)
   }, [model, readOnly])
 
-  const openRecord = useCallback((id: string, list: string[]) => setCard({ id, list }), [])
+  const openRecord = useCallback(
+    (id: string, list: string[]) => {
+      if (splitRecordMode && onSelectRecord) {
+        onSelectRecord(id, list)
+        return
+      }
+      setCard({ id, list })
+    },
+    [splitRecordMode, onSelectRecord],
+  )
   const closeCard = useCallback(() => {
     setCard(null)
     onRecordClosed?.()
@@ -177,8 +203,23 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
     if (!openRecordId || !active) return
     if (!table.records.some((r) => r.id === openRecordId)) return
     const list = viewRecords(table, active, model.sticky).map((r) => r.id)
-    setCard({ id: openRecordId, list: list.includes(openRecordId) ? list : [openRecordId, ...list] })
-  }, [openRecordId, active, table, model])
+    const ordered = list.includes(openRecordId) ? list : [openRecordId, ...list]
+    if (splitRecordMode && onSelectRecord) {
+      onSelectRecord(openRecordId, ordered)
+    } else {
+      setCard({ id: openRecordId, list: ordered })
+    }
+  }, [openRecordId, active, table, model, splitRecordMode, onSelectRecord])
+
+  useEffect(() => {
+    if (!openCardSignal || !active) return
+    if (!table.records.some((r) => r.id === openCardSignal.id)) return
+    const list = viewRecords(table, active, model.sticky).map((r) => r.id)
+    setCard({
+      id: openCardSignal.id,
+      list: list.includes(openCardSignal.id) ? list : [openCardSignal.id, ...list],
+    })
+  }, [openCardSignal, active, table, model])
 
   const shownCount = useMemo(() => (active ? viewRecords(table, active, model.sticky).length : 0), [table, active, model])
 
@@ -275,7 +316,12 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
 
   const addRecord = () => {
     const [id] = model.addRecords([{}])
-    setCard({ id, list: [...viewRecords(model.data, active, model.sticky).map((r) => r.id)] })
+    const list = [...viewRecords(model.data, active, model.sticky).map((r) => r.id)]
+    if (splitRecordMode && onSelectRecord) {
+      onSelectRecord(id, list)
+    } else {
+      setCard({ id, list })
+    }
   }
 
   return (
@@ -525,6 +571,7 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
               view={active}
               readOnly={readOnly}
               onOpenRecord={openRecord}
+              onFocusRecord={splitRecordMode ? onSelectRecord : undefined}
               height={height}
               search={search}
               searchCursor={cursor}
@@ -532,13 +579,31 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
             />
           </Suspense>
         ) : active.type === 'gallery' ? (
-          <GalleryView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+          <GalleryView
+            model={model}
+            table={table}
+            view={active}
+            readOnly={readOnly}
+            onOpenRecord={openRecord}
+            activeRecordId={splitRecordMode ? selectedRecordId : undefined}
+            search={search}
+            onSearchCount={setHits}
+          />
         ) : active.type === 'gantt' ? (
           <GanttView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
         ) : active.type === 'calendar' ? (
           <CalendarView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
         ) : (
-          <KanbanView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+          <KanbanView
+            model={model}
+            table={table}
+            view={active}
+            readOnly={readOnly}
+            onOpenRecord={openRecord}
+            activeRecordId={splitRecordMode ? selectedRecordId : undefined}
+            search={search}
+            onSearchCount={setHits}
+          />
         )}
       </div>
 

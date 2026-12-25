@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMatch, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type SearchHit, type TagCount } from '../api'
+import { emitAppEvent } from '../events'
 import { nodeTitle, useStore, useStoreUI } from '../store'
 import { getFullWidth, isDark, setThemeMode, toggleFullWidth } from '../theme'
 import {
   IconBot,
   IconClipper,
+  IconCloudUpload,
   IconDocPlus,
   IconFullWidth,
   IconHome,
@@ -15,8 +17,10 @@ import {
   IconSearch,
   IconSettings,
   IconShare,
+  IconShield,
   IconSidebar,
   IconSparkles,
+  IconSplit,
   IconStandardWidth,
   IconStar,
   IconSun,
@@ -241,6 +245,31 @@ export default function SearchDialog() {
           setSearchOpen(false)
         },
       },
+      {
+        id: 'split-toggle',
+        label: '开启 / 关闭右侧双栏分屏工作区',
+        icon: <IconSplit />,
+        keywords: 'split pane dual 分屏 双栏 左右 对照 并排',
+        shortcut: ['Ctrl', 'Shift', '\\'],
+        run: () => {
+          setSearchOpen(false)
+          emitAppEvent('qj-split-toggle')
+        },
+      },
+      {
+        id: 'security-settings',
+        label: '安全与认证（Passkey / 两步验证 / 设备会话 / 审计日志）',
+        icon: <IconShield />,
+        keywords: 'security passkey webauthn totp 2fa session audit 安全 认证 免密 两步验证 会话 审计 密码',
+        run: nav('/settings?tab=security'),
+      },
+      {
+        id: 'backup-settings',
+        label: '云端增量加密热备份与恢复（S3 / WebDAV / 快照）',
+        icon: <IconCloudUpload />,
+        keywords: 'backup s3 r2 minio webdav restore snapshot 备份 云端 恢复 快照 加密',
+        run: nav('/settings?tab=backup'),
+      },
       { id: 'settings', label: '打开系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储 关于', run: nav('/settings') },
       { id: 'clipper', label: '网页剪藏扩展与专用密钥', icon: <IconClipper />, keywords: 'clipper extension 剪藏 网页 扩展 密钥', run: nav('/settings?tab=clipper') },
       { id: 'mcp', label: 'MCP 服务与密钥', icon: <IconBot />, keywords: 'mcp oauth key token agent 模型上下文 授权 密钥', run: nav('/settings?tab=mcp') },
@@ -326,13 +355,15 @@ export default function SearchDialog() {
 
   const hitDestination = (h: SearchHit) => {
     const base = nodePath(h)
-    return h.record_id ? `${base}?record=${encodeURIComponent(h.record_id)}` : base
+    return !base.includes('?record=') && h.record_id ? `${base}?record=${encodeURIComponent(h.record_id)}` : base
   }
 
-  const go = (it: Item) => {
+  const go = (it: Item, openInSplit = false) => {
     if (it.kind === 'cmd') return it.cmd.run()
     setSearchOpen(false)
-    navigate(hitDestination(it.hit))
+    const dest = hitDestination(it.hit)
+    if (openInSplit) emitAppEvent('qj-split-open', dest)
+    else navigate(dest)
   }
 
   const formatLocation = (h: SearchHit) => (h.path ? `${h.repo_name} / ${h.path}` : h.repo_name)
@@ -364,7 +395,7 @@ export default function SearchDialog() {
 
     if (!h.snippet)
       return (
-        <button key={key} type="button" data-sel={on || undefined} className={cn(cls, 'h-11 md:h-10')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
+        <button key={key} type="button" data-sel={on || undefined} className={cn(cls, 'h-11 md:h-10')} onMouseEnter={() => setSel(i)} onClick={(e) => go(it, e.altKey)}>
           <NodeIcon icon={h.icon} type={h.type} size={15} className={cn('shrink-0', on ? 'text-ink' : 'text-ink-3')} />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex items-center gap-1.5">
@@ -386,7 +417,7 @@ export default function SearchDialog() {
       )
 
     return (
-      <button key={key} type="button" data-sel={on || undefined} className={cn(cls, 'items-start py-2.5')} onMouseEnter={() => setSel(i)} onClick={() => go(it)}>
+      <button key={key} type="button" data-sel={on || undefined} className={cn(cls, 'items-start py-2.5')} onMouseEnter={() => setSel(i)} onClick={(e) => go(it, e.altKey)}>
         <NodeIcon icon={h.icon} type={h.type} size={15} className={cn('mt-0.5 shrink-0', on ? 'text-ink' : 'text-ink-3')} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
@@ -454,7 +485,7 @@ export default function SearchDialog() {
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
                 setSel((s) => Math.max(s - 1, 0))
-              } else if (e.key === 'Enter' && items[safeSel] && !e.nativeEvent.isComposing) go(items[safeSel])
+              } else if (e.key === 'Enter' && items[safeSel] && !e.nativeEvent.isComposing) go(items[safeSel], e.altKey)
             }}
           />
           <Kbd keys={['Esc']} className="max-sm:hidden" />

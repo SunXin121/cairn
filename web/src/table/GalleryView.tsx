@@ -12,6 +12,7 @@ interface Props {
   view: View
   readOnly: boolean
   onOpenRecord: (id: string, list: string[]) => void
+  activeRecordId?: string
   search?: string
   onSearchCount?: (n: number) => void
 }
@@ -25,7 +26,7 @@ export function coverField(t: TableData, v: View): Field | undefined {
 
 const isImage = (a: AttachmentValue) => a.mime.startsWith('image/')
 
-export default function GalleryView({ model, table, view, readOnly, onOpenRecord, search = '', onSearchCount }: Props) {
+export default function GalleryView({ model, table, view, readOnly, onOpenRecord, activeRecordId, search = '', onSearchCount }: Props) {
   const needle = searchNeedle(search)
   const records = useMemo(() => {
     const list = viewRecords(table, view, model.sticky)
@@ -54,7 +55,11 @@ export default function GalleryView({ model, table, view, readOnly, onOpenRecord
         const files = cover ? ((cellValue(r, cover) as AttachmentValue[] | undefined) ?? []) : []
         const img = files.find(isImage)
         return (
-          <div key={r.id} className="bt-card bt-gallery-card" onClick={() => onOpenRecord(r.id, ids)}>
+          <div
+            key={r.id}
+            className={'bt-card bt-gallery-card' + (activeRecordId === r.id ? ' ring-2 ring-accent border-accent' : '')}
+            onClick={() => onOpenRecord(r.id, ids)}
+          >
             {cover && (
               <div className={'bt-gallery-cover ' + fit}>
                 {img ? (

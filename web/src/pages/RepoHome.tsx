@@ -15,6 +15,7 @@ import {
   IconSearch,
   IconShare,
   IconSparkles,
+  IconSplit,
   IconStar,
   IconTable,
   IconUpload,
@@ -30,11 +31,13 @@ import ShareMarkdownView from '../components/ShareMarkdownView'
 import { openTemplateDialog } from '../components/TemplateDialog'
 import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
+import { emitAppEvent } from '../events'
 import { setPageMeta } from '../seo'
 import { childrenMap, nodeTitle, useStore } from '../store'
 
-export default function RepoHome() {
-  const { repoId } = useParams() as { repoId: string }
+export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string } = {}) {
+  const params = useParams() as { repoId?: string }
+  const repoId = repoIdOverride ?? params.repoId ?? ''
   const { tree, treeRepoId, loadTree, loadRepos, repos, pinnedIds } = useStore()
   const [repo, setRepo] = useState<Repo | null>(null)
   const [homeDoc, setHomeDoc] = useState<Doc | null>(null)
@@ -191,7 +194,16 @@ export default function RepoHome() {
             <IconChevron width={14} height={14} />
           </button>
         )}
-        <Link to={nodePath(n)} className="flex min-w-0 flex-1 items-center gap-3 self-stretch pr-2">
+        <Link
+          to={nodePath(n)}
+          onClick={(e) => {
+            if (e.altKey) {
+              e.preventDefault()
+              emitAppEvent('qj-split-open', nodePath(n))
+            }
+          }}
+          className="flex min-w-0 flex-1 items-center gap-3 self-stretch pr-2"
+        >
           <RowIcon accent={n.type === 'table'}>
             <NodeIcon icon={n.icon} type={n.type} />
           </RowIcon>
@@ -228,7 +240,8 @@ export default function RepoHome() {
             openMenu(
               e.currentTarget,
               [
-                { label: '新建子文档', icon: <IconDocPlus />, onClick: () => createIn(n.id, 'doc') },
+                { label: '在右侧分屏打开', icon: <IconSplit />, onClick: () => emitAppEvent('qj-split-open', nodePath(n)) },
+                { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => createIn(n.id, 'doc') },
                 { label: '新建子多维表格', icon: <IconTable />, onClick: () => createIn(n.id, 'table') },
                 {
                   label: isHome ? '取消设为导读首页' : '设为知识库导读首页',

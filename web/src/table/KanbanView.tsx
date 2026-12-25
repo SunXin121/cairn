@@ -35,6 +35,7 @@ interface Props {
   view: View
   readOnly: boolean
   onOpenRecord: (id: string, list: string[]) => void
+  activeRecordId?: string
   /** table search: only cards with a matching visible field are shown */
   search?: string
   onSearchCount?: (n: number) => void
@@ -43,7 +44,7 @@ interface Props {
 const PAGE = 50
 const isImage = (a: AttachmentValue) => a.mime.startsWith('image/')
 
-export default function KanbanView({ model, table, view, readOnly, onOpenRecord, search = '', onSearchCount }: Props) {
+export default function KanbanView({ model, table, view, readOnly, onOpenRecord, activeRecordId, search = '', onSearchCount }: Props) {
   const cfg = view.config
   const groupField = kanbanField(table, view)
   const needle = searchNeedle(search)
@@ -263,7 +264,12 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
                 return (
                   <div
                     key={r.id}
-                    className={'bt-card' + (drag?.id === r.id && drag.from === col.key ? ' dragging' : '') + (drag?.over === col.key && drag.before === r.id ? ' drop-before' : '')}
+                    className={
+                      'bt-card' +
+                      (activeRecordId === r.id ? ' ring-2 ring-accent border-accent' : '') +
+                      (drag?.id === r.id && drag.from === col.key ? ' dragging' : '') +
+                      (drag?.over === col.key && drag.before === r.id ? ' drop-before' : '')
+                    }
                     draggable={!readOnly}
                     onDragStart={(e) => {
                       e.dataTransfer.effectAllowed = 'move'
