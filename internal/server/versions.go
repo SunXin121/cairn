@@ -142,11 +142,14 @@ func pruneVersions(tx *sql.Tx, nodeID string) error {
 // compactVersions converts history stored before deltas existed (every version a full
 // copy) into the delta layout. It runs once in the background, a few rows per transaction.
 func (s *Server) compactVersions() {
+	s.dbMu.RLock()
 	if v, _ := s.getSetting("versions_compacted"); v == "1" {
+		s.dbMu.RUnlock()
 		return
 	}
 	rows, err := s.db.Query(`SELECT DISTINCT node_id FROM doc_versions`)
 	if err != nil {
+		s.dbMu.RUnlock()
 		log.Printf("compact versions: %v", err)
 		return
 	}
@@ -155,6 +158,7 @@ func (s *Server) compactVersions() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
+			s.dbMu.RUnlock()
 			log.Printf("compact versions: %v", err)
 			return
 		}
@@ -162,9 +166,11 @@ func (s *Server) compactVersions() {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		s.dbMu.RUnlock()
 		log.Printf("compact versions: %v", err)
 		return
 	}
+	s.dbMu.RUnlock()
 	var saved int64
 	for _, n := range nodes {
 		select {
@@ -172,14 +178,19 @@ func (s *Server) compactVersions() {
 			return
 		default:
 		}
+		s.dbMu.RLock()
 		x, err := s.compactNodeVersions(n)
+		s.dbMu.RUnlock()
 		if err != nil {
 			log.Printf("compact versions of %s: %v", n, err)
 			return
 		}
 		saved += x
 	}
-	if err := s.setSetting("versions_compacted", "1"); err != nil {
+	s.dbMu.RLock()
+	err = s.setSetting("versions_compacted", "1")
+	s.dbMu.RUnlock()
+	if err != nil {
 		log.Printf("compact versions: %v", err)
 	}
 	if saved > 0 {

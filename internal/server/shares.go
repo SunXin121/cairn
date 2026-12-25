@@ -105,7 +105,7 @@ func (s *Server) shareHasChildren(sh *Share) bool {
 }
 
 func (s *Server) sharePasswordKey() []byte {
-	sum := sha256.Sum256(append([]byte("share-password-v1|"), s.secret...))
+	sum := sha256.Sum256(append([]byte("share-password-v1|"), s.secretBytes()...))
 	return sum[:]
 }
 
@@ -328,6 +328,11 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.audit("admin", "share.create", sh.Token, s.clientIP(r), map[string]any{
+		"target_type": sh.TargetType,
+		"target_id":   sh.TargetID,
+		"slug":        sh.Slug,
+	})
 	writeJSON(w, http.StatusCreated, sh)
 }
 
@@ -500,6 +505,7 @@ func (s *Server) regenerateShare(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.audit("admin", "share.regenerate", next, s.clientIP(r), map[string]any{"prev_token": cur.Token})
 	writeJSON(w, http.StatusOK, sh)
 }
 
@@ -509,6 +515,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.audit("admin", "share.delete", key, s.clientIP(r), nil)
 	ok(w)
 }
 
@@ -535,6 +542,9 @@ func (s *Server) activeShare(w http.ResponseWriter, r *http.Request, requireAuth
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "需要访问密码", "need_password": true})
 		return nil
 	}
+	if requireAuth {
+		s.ensureShareVisitorCookie(w, r, sh)
+	}
 	return sh
 }
 
@@ -542,27 +552,170 @@ func (s *Server) shareSig(sh *Share, exp string) string {
 	return s.sign("share|" + sh.Token + "|" + sh.passwordHash + "|" + exp)
 }
 
+func (s *Server) publicShareSig(sh *Share, exp string) string {
+	return s.sign("public|" + sh.Token + "|" + exp)
+}
+
 func shareCookieName(token string) string {
 	return shareCookie + "_" + token
 }
 
-func (s *Server) shareAuthorized(r *http.Request, sh *Share) bool {
-	if !sh.HasPassword || s.isAdmin(r) {
-		return true
-	}
+func (s *Server) hasValidShareVisitorCookie(r *http.Request, sh *Share) bool {
 	c, err := r.Cookie(shareCookieName(sh.Token))
-	if err != nil {
+	if err != nil && sh.HasPassword {
 		c, err = r.Cookie(shareCookie)
 	}
 	if err != nil {
 		return false
 	}
 	exp, sig, found := strings.Cut(c.Value, ".")
-	if !found || !hmac.Equal([]byte(sig), []byte(s.shareSig(sh, exp))) {
+	if !found {
 		return false
 	}
 	t, err := strconv.ParseInt(exp, 10, 64)
-	return err == nil && time.Now().Unix() < t
+	if err != nil || time.Now().Unix() >= t {
+		return false
+	}
+	if sh.HasPassword {
+		return hmac.Equal([]byte(sig), []byte(s.shareSig(sh, exp)))
+	}
+	return hmac.Equal([]byte(sig), []byte(s.publicShareSig(sh, exp))) ||
+		hmac.Equal([]byte(sig), []byte(s.shareSig(sh, exp)))
+}
+
+func (s *Server) ensureShareVisitorCookie(w http.ResponseWriter, r *http.Request, sh *Share) {
+	if sh == nil || sh.HasPassword || s.hasValidShareVisitorCookie(r, sh) {
+		return
+	}
+	exp := time.Now().Add(shareCookieMaxAge)
+	if sh.ExpiresAt != nil && time.UnixMilli(*sh.ExpiresAt).Before(exp) {
+		exp = time.UnixMilli(*sh.ExpiresAt)
+	}
+	payload := strconv.FormatInt(exp.Unix(), 10)
+	http.SetCookie(w, &http.Cookie{
+		Name:     shareCookieName(sh.Token),
+		Value:    payload + "." + s.publicShareSig(sh, payload),
+		Path:     "/",
+		Expires:  exp,
+		HttpOnly: true,
+		Secure:   s.isSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) shareAuthorized(r *http.Request, sh *Share) bool {
+	if !sh.HasPassword || s.isAdmin(r) {
+		return true
+	}
+	return s.hasValidShareVisitorCookie(r, sh)
+}
+
+func isLowerAlnum20(s string) bool {
+	if len(s) != 20 {
+		return false
+	}
+	for i := 0; i < 20; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')) {
+			return false
+		}
+	}
+	return true
+}
+
+// appendShareTokenToFiles appends ?share=<shareToken> to /files/<20-char-id>/<name> URLs
+// inside Markdown, HTML, JSON, or icon strings while handling balanced parentheses in filenames.
+func appendShareTokenToFiles(text, shareToken string) string {
+	if shareToken == "" || !strings.Contains(text, "/files/") {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text) + 64)
+	cur := 0
+	for cur < len(text) {
+		rel := strings.Index(text[cur:], "/files/")
+		if rel < 0 {
+			b.WriteString(text[cur:])
+			break
+		}
+		idx := cur + rel
+		b.WriteString(text[cur:idx])
+		// Must have /files/<20-alnum>/
+		if idx+28 > len(text) || text[idx+27] != '/' || !isLowerAlnum20(text[idx+7:idx+27]) {
+			b.WriteString("/files/")
+			cur = idx + 7
+			continue
+		}
+
+		pos := idx + 28
+		parenDepth := 0
+		for pos < len(text) {
+			c := text[pos]
+			if c <= ' ' || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c == '`' || c == '?' || c == '#' {
+				break
+			}
+			if c == '(' {
+				parenDepth++
+				pos++
+				continue
+			}
+			if c == ')' {
+				if parenDepth > 0 {
+					parenDepth--
+					pos++
+					continue
+				}
+				break
+			}
+			pos++
+		}
+		pathPart := text[idx:pos]
+		qStart := pos
+		for pos < len(text) && (pos == qStart && (text[pos] == '?' || text[pos] == '#') || pos > qStart) {
+			c := text[pos]
+			if c <= ' ' || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c == '`' {
+				break
+			}
+			if c == '(' {
+				parenDepth++
+				pos++
+				continue
+			}
+			if c == ')' {
+				if parenDepth > 0 {
+					parenDepth--
+					pos++
+					continue
+				}
+				break
+			}
+			pos++
+		}
+		suffix := text[qStart:pos]
+		query, frag := suffix, ""
+		if hIdx := strings.IndexByte(suffix, '#'); hIdx >= 0 {
+			query = suffix[:hIdx]
+			frag = suffix[hIdx:]
+		}
+		if strings.Contains(query, "?share=") || strings.Contains(query, "&share=") {
+			b.WriteString(pathPart)
+			b.WriteString(suffix)
+		} else if strings.HasPrefix(query, "?") && len(query) > 1 {
+			b.WriteString(pathPart)
+			b.WriteString("?share=")
+			b.WriteString(shareToken)
+			b.WriteByte('&')
+			b.WriteString(query[1:])
+			b.WriteString(frag)
+		} else {
+			b.WriteString(pathPart)
+			b.WriteString("?share=")
+			b.WriteString(shareToken)
+			b.WriteString(frag)
+		}
+		cur = pos
+	}
+	return b.String()
 }
 
 func (s *Server) shareAuth(w http.ResponseWriter, r *http.Request) {
@@ -645,7 +798,7 @@ func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 		repoMap := map[string]any{
 			"name":        repo.Name,
 			"description": repo.Description,
-			"icon":        repo.Icon,
+			"icon":        appendShareTokenToFiles(repo.Icon, sh.Token),
 			"home_doc_id": repo.HomeDocID,
 			"updated_at":  repo.UpdatedAt,
 		}
@@ -686,7 +839,7 @@ func (s *Server) shareTree(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]publicNode, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, n.Icon, n.Sort, n.UpdatedAt})
+		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, appendShareTokenToFiles(n.Icon, sh.Token), n.Sort, n.UpdatedAt})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -811,10 +964,10 @@ func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"id":         d.ID,
 		"title":      d.Title,
-		"icon":       d.Icon,
+		"icon":       appendShareTokenToFiles(d.Icon, sh.Token),
 		"tags":       d.Tags,
 		"properties": d.Properties,
-		"markdown":   d.Markdown,
+		"markdown":   appendShareTokenToFiles(d.Markdown, sh.Token),
 		"updated_at": d.ContentUpdatedAt,
 	}
 	if d.TableID != "" {
@@ -869,6 +1022,11 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for i := range t.Records {
+		if strings.Contains(string(t.Records[i].Data), "/files/") {
+			t.Records[i].Data = json.RawMessage(appendShareTokenToFiles(string(t.Records[i].Data), sh.Token))
+		}
+	}
 	out := map[string]any{"id": t.ID, "title": t.Title, "updated_at": t.UpdatedAt,
 		"fields": t.Fields, "views": t.Views, "records": t.Records}
 	// linked tables: only the fields and records the visible computed fields read
@@ -876,6 +1034,11 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 		trimLinked(t, linked)
 		lite := map[string]any{}
 		for id, lt := range linked {
+			for i := range lt.Records {
+				if strings.Contains(string(lt.Records[i].Data), "/files/") {
+					lt.Records[i].Data = json.RawMessage(appendShareTokenToFiles(string(lt.Records[i].Data), sh.Token))
+				}
+			}
 			lite[id] = map[string]any{"id": lt.ID, "title": lt.Title, "updated_at": lt.UpdatedAt,
 				"fields": lt.Fields, "views": []View{}, "records": lt.Records}
 		}

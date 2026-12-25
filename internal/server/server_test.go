@@ -342,12 +342,15 @@ func TestAttachmentCleanup(t *testing.T) {
 		t.Fatalf("cleanup: %d %v", code, res)
 	}
 	for _, id := range []string{used, scene, svg, inVersion} {
-		if code, _ := e.raw(newClient(), "GET", "/files/"+id+"/x", nil); code != 200 {
+		if code, _ := e.raw(newClient(), "GET", "/files/"+id+"/x", nil); code != 403 {
+			t.Fatalf("private file %s should return 403 anonymously, got %d", id, code)
+		}
+		if code, _ := e.raw(e.admin, "GET", "/files/"+id+"/x", nil); code != 200 {
 			t.Fatalf("referenced file %s gone: %d", id, code)
 		}
 	}
 	for _, id := range []string{orphan, dupOrphan} {
-		if code, _ := e.raw(newClient(), "GET", "/files/"+id+"/x", nil); code != 404 {
+		if code, _ := e.raw(e.admin, "GET", "/files/"+id+"/x", nil); code != 404 {
 			t.Fatalf("orphan %s still served: %d", id, code)
 		}
 	}

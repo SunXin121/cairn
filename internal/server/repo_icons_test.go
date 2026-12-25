@@ -37,10 +37,13 @@ func TestRepoIconAttachmentCleanup(t *testing.T) {
 			if removed, _, err := e.srv.cleanupAttachments(); err != nil || removed != 1 {
 				t.Fatalf("cleanup: removed=%d err=%v", removed, err)
 			}
-			if code, _ := e.raw(newClient(), "GET", iconURL, nil); code != http.StatusOK {
+			if code, _ := e.raw(newClient(), "GET", iconURL, nil); code != http.StatusForbidden {
+				t.Fatalf("private repo icon should return 403 anonymously, got %d", code)
+			}
+			if code, _ := e.raw(e.admin, "GET", iconURL, nil); code != http.StatusOK {
 				t.Fatalf("referenced repo icon removed: %d", code)
 			}
-			if code, _ := e.raw(newClient(), "GET", fileURL(orphanID, "orphan.png"), nil); code != http.StatusNotFound {
+			if code, _ := e.raw(e.admin, "GET", fileURL(orphanID, "orphan.png"), nil); code != http.StatusNotFound {
 				t.Fatalf("unused icon retained: %d", code)
 			}
 			if trashed {
@@ -54,7 +57,7 @@ func TestRepoIconAttachmentCleanup(t *testing.T) {
 			if removed, _, err := e.srv.cleanupAttachments(); err != nil || removed != 1 {
 				t.Fatalf("cleanup cleared icon: removed=%d err=%v", removed, err)
 			}
-			if code, _ := e.raw(newClient(), "GET", iconURL, nil); code != http.StatusNotFound {
+			if code, _ := e.raw(e.admin, "GET", iconURL, nil); code != http.StatusNotFound {
 				t.Fatalf("cleared icon retained: %d", code)
 			}
 			if code, saved := e.do(e.admin, "PATCH", "/api/repos/"+repoID, map[string]string{"icon": "lucide:book"}); code != http.StatusOK || saved["icon"] != "lucide:book" {

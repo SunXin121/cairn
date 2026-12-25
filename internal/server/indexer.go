@@ -68,6 +68,8 @@ func (s *Server) indexLoop() {
 
 // indexPending indexes the queued documents and tables whose quiet period ended before `at`.
 func (s *Server) indexPending(at int64) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	rows, err := s.roDB().Query(`SELECT node_id FROM fts_pending WHERE due_at <= ? ORDER BY due_at LIMIT 20`, at)
 	if err != nil {
 		log.Printf("search index: %v", err)

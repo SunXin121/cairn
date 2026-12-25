@@ -751,14 +751,15 @@ func (s *Server) uploadPublicFormFile(w http.ResponseWriter, r *http.Request) {
 			serverError(w, r, err)
 			return
 		}
+		ticket := s.formUploadTicket(fm.Token, att.ID)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"attachment": map[string]any{
 				"id":     att.ID,
 				"name":   att.Name,
 				"mime":   att.Mime,
 				"size":   att.Size,
-				"url":    att.URL,
-				"ticket": s.formUploadTicket(fm.Token, att.ID),
+				"url":    att.URL + "?ft=" + fm.Token + "." + ticket,
+				"ticket": ticket,
 			},
 		})
 		return

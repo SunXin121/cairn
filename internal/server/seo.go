@@ -186,6 +186,7 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 			return "](/s/" + key + "/" + id + linkSuffix + ")"
 		})
 	}
+	md = appendShareTokenToFiles(md, sh.Token)
 	return strings.TrimSpace(md)
 }
 
@@ -210,7 +211,7 @@ func (s *Server) renderSharedTableMarkdown(sh *Share, tableID string, queryView 
 		trimLinked(t, linked)
 		attachLinkedContext(t, linked)
 	}
-	return nonEmpty(t.Title, "未命名表格"), t.UpdatedAt, t.markdown(viewID), nil
+	return nonEmpty(t.Title, "未命名表格"), t.UpdatedAt, appendShareTokenToFiles(t.markdown(viewID), sh.Token), nil
 }
 
 func (s *Server) shareTreeNodes(sh *Share) ([]publicNode, error) {
@@ -634,7 +635,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 					}
 					ogImg := origin + "/icon-512.png"
 					if m := reFirstImage.FindStringSubmatch(d.Markdown); m != nil {
-						ogImg = origin + m[1]
+						ogImg = origin + appendShareTokenToFiles(m[1], sh.Token)
 					}
 					modISO := time.UnixMilli(d.ContentUpdatedAt).UTC().Format(time.RFC3339)
 					altMD := "/s/" + sh.Token + ".md"
@@ -784,6 +785,9 @@ func (s *Server) serveShareHTML(w http.ResponseWriter, r *http.Request, token, i
 	if err != nil {
 		http.NotFound(w, r)
 		return
+	}
+	if sh, serr := s.loadShare(token); serr == nil && sh.Enabled && sh.TargetAlive && !sh.expired() && !sh.HasPassword {
+		s.ensureShareVisitorCookie(w, r, sh)
 	}
 	meta := s.buildShareSEOMeta(r, token, itemID)
 	w.Header().Set("X-Robots-Tag", meta.Robots)

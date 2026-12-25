@@ -180,6 +180,7 @@ func (s *Server) createMCPKey(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.audit("admin", "mcp.key.create", g.ID, s.clientIP(r), map[string]any{"name": g.Name, "scopes": g.Scopes})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"grant": g,
 		"token": plain,
@@ -197,6 +198,7 @@ func (s *Server) revokeMCPGrant(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "授权不存在")
 		return
 	}
+	s.audit("admin", "mcp.grant.revoke", id, s.clientIP(r), nil)
 	ok(w)
 }
 
@@ -452,6 +454,7 @@ func (s *Server) approveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.audit("admin", "mcp.oauth.approve", in.ClientID, s.clientIP(r), map[string]any{"scopes": scopes})
 	qp.Set("code", code)
 	target.RawQuery = qp.Encode()
 	writeJSON(w, http.StatusOK, map[string]string{"redirect_to": target.String()})
