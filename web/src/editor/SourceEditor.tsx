@@ -85,7 +85,11 @@ function SourceDocLinkPicker({ onPick }: { onPick: (n: NodeRef) => void }) {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onPick(n)}
             >
-              {n.type === 'table' ? <IconTable width={15} height={15} /> : <IconDoc width={15} height={15} />}
+              {n.type === 'table' || n.type === 'record_doc' || n.table_id ? (
+                <IconTable width={15} height={15} />
+              ) : (
+                <IconDoc width={15} height={15} />
+              )}
               <span className="ellipsis">{linkLabel(n.title, n.type)}</span>
               <span className="doc-link-repo ellipsis">{n.repo_name}</span>
             </button>

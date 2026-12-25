@@ -113,8 +113,9 @@ function ShareSearchModal({
 
   const openHit = (h: PublicSearchHit) => {
     onClose()
+    const targetNodeId = h.table_id || h.id
     const path = h.record_id
-      ? `/s/${token}/${h.id}?record=${encodeURIComponent(h.record_id)}`
+      ? `/s/${token}/${targetNodeId}?record=${encodeURIComponent(h.record_id)}`
       : `/s/${token}/${h.id}`
     navigate(path)
   }

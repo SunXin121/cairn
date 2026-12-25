@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { openMenu, openPopover, promptText } from '../components/dialog'
-import { IconEdit, IconMore, IconPlus, IconTrash } from '../components/icons'
+import { IconDoc, IconEdit, IconMore, IconPlus, IconTrash } from '../components/icons'
 import { ValueView, Tag } from './editors'
 import {
   cellMatches,
@@ -293,6 +293,11 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
                     )}
                     <div className={'bt-card-title' + (primary && displayText(primary, cellValue(r, primary)) ? '' : ' muted')}>
                       {(primary && displayText(primary, cellValue(r, primary))) || '未命名记录'}
+                      {r.doc_id && (
+                        <span className="bt-doc-indicator" title="包含记录详细文档">
+                          <IconDoc width={11} height={11} />
+                        </span>
+                      )}
                     </div>
                     {cardFields.map((f) => (
                       <CardLine key={f.id} field={f} rec={r} />

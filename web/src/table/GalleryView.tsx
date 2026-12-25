@@ -72,7 +72,14 @@ export default function GalleryView({ model, table, view, readOnly, onOpenRecord
               </div>
             )}
             <div className="bt-gallery-body">
-              <div className={'bt-card-title' + (title ? '' : ' muted')}>{title || '未命名记录'}</div>
+              <div className={'bt-card-title' + (title ? '' : ' muted')}>
+                {title || '未命名记录'}
+                {r.doc_id && (
+                  <span className="bt-doc-indicator" title="包含记录详细文档">
+                    <IconDoc width={11} height={11} />
+                  </span>
+                )}
+              </div>
               {fields.map((f) => (
                 <CardLine key={f.id} field={f} rec={r} />
               ))}

@@ -1,7 +1,7 @@
 import { emitAppEvent } from '../events'
 import { useEffect, useState, type MouseEvent } from 'react'
-import { api, formatTime, type Backlink } from '../api'
-import { IconDoc, IconLink } from './icons'
+import { api, formatTime, nodePath, type Backlink } from '../api'
+import { IconDoc, IconLink, IconTable } from './icons'
 import { cn } from './ui'
 
 /** Documents linking to a node (双链); empty while loading or on errors. */
@@ -35,7 +35,8 @@ export function BacklinkList({ list, repoId, onOpen }: { list: Backlink[]; repoI
   return (
     <div className="flex flex-col gap-1.5">
       {list.map((b) => {
-        const path = `/r/${b.repo_id}/d/${b.id}`
+        const path = nodePath(b)
+        const isTableRecord = b.type === 'table' || b.type === 'record_doc' || Boolean(b.table_id)
         return (
           <a
             key={b.id}
@@ -44,7 +45,11 @@ export function BacklinkList({ list, repoId, onOpen }: { list: Backlink[]; repoI
             onClick={(e) => open(e, path)}
           >
             <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-ink">
-              <IconDoc width={14} height={14} className="shrink-0 text-ink-3 group-hover:text-accent" />
+              {isTableRecord ? (
+                <IconTable width={14} height={14} className="shrink-0 text-ink-3 group-hover:text-accent" />
+              ) : (
+                <IconDoc width={14} height={14} className="shrink-0 text-ink-3 group-hover:text-accent" />
+              )}
               <span className="min-w-0 flex-1 truncate group-hover:text-accent">{b.title.trim() || '无标题文档'}</span>
               {b.repo_id !== repoId && <span className="max-w-28 shrink-0 truncate rounded-full bg-inset px-2 py-0.5 text-[11px] font-normal text-ink-3">{b.repo_name}</span>}
               <span className="tabular shrink-0 text-[11px] font-normal text-ink-4">{formatTime(b.updated_at)}</span>

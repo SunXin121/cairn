@@ -537,6 +537,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
             checked: checkedSet.has(rec.id),
             anyChecked: checkedSet.size > 0,
             rowHovered: row === hoveredRow,
+            hasDoc: Boolean(rec.doc_id),
           },
           copyData: '',
           allowOverlay: false,
