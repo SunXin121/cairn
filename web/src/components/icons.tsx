@@ -213,7 +213,7 @@ export function repoTone(id: string) {
 
 const reIconValue = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/
 
-/** URL of a library icon ("tabler:book" → /icons/tabler/book.svg), or null for other values. */
+/** URL of a library icon ("lucide:book" → /icons/lucide/book.svg), or null for other values. */
 export function iconSrc(value: string) {
   const m = reIconValue.exec(value)
   return m ? `/icons/${m[1]}/${m[2]}.svg` : null

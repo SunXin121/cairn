@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, formatTime, getConfig, type TrashItem } from '../api'
 import { confirmDialog, toast } from '../components/dialog'
-import { IconBook, IconClose, IconDoc, IconFolder, IconRestore, IconSearch, IconTable, IconTrash } from '../components/icons'
+import { IconBook, IconClose, IconDoc, IconRestore, IconSearch, IconTable, IconTrash } from '../components/icons'
 import { Crumb, PageBody, PageTitle, RowIcon, RowList, rowClass } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { Badge, Button, EmptyState, Loading } from '../components/ui'
@@ -226,7 +226,7 @@ export default function Trash() {
                         className="size-3.5 shrink-0 cursor-pointer rounded-xs accent-(--accent)"
                       />
                       <RowIcon accent={it.kind === 'repo'}>
-                        {it.kind === 'repo' ? <IconBook /> : it.type === 'group' ? <IconFolder /> : it.type === 'table' ? <IconTable /> : <IconDoc />}
+                        {it.kind === 'repo' ? <IconBook /> : it.type === 'table' ? <IconTable /> : <IconDoc />}
                       </RowIcon>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">

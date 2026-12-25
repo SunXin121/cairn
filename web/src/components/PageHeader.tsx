@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { nodePath, type TreeNode } from '../api'
 import { nodeTitle, useStore, useStoreUI } from '../store'
 import { openMenu } from './dialog'
-import { IconChevron, IconDoc, IconFolder, IconMenu, IconMore, IconSidebarOpen, IconTable } from './icons'
+import { IconChevron, IconDoc, IconMenu, IconMore, IconSidebarOpen, IconTable } from './icons'
 import { Crumb } from './page'
 import { cn, IconButton } from './ui'
 
@@ -41,14 +41,10 @@ export function Crumbs({ children }: { children: ReactNode }) {
   )
 }
 
-function ancestorHref(repoId: string, n: TreeNode): string {
-  return n.type === 'group' ? `/r/${repoId}?group=${encodeURIComponent(n.id)}` : nodePath(n)
-}
-
 /**
  * Shared ancestor breadcrumb trail for both DocPage and TablePage.
  * Collapses deep outer ancestors (> 2 levels) into an interactive `…` dropdown menu
- * and makes folder (`group`) ancestors clickable links back to that folder in RepoHome.
+ * and links every ancestor page directly to its document or table route.
  */
 export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?: string | null }) {
   const { tree, treeRepoId, loadTree } = useStore()
@@ -80,16 +76,16 @@ export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?
         <>
           <button
             type="button"
-            title="查看上层目录路径"
-            aria-label="查看上层目录路径"
+            title="查看上层页面路径"
+            aria-label="查看上层页面路径"
             className="inline-flex h-6 items-center rounded-md px-1.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
             onClick={(e) =>
               openMenu(
                 e.currentTarget,
                 collapsed.map((anc) => ({
                   label: nodeTitle(anc),
-                  icon: anc.type === 'group' ? <IconFolder /> : anc.type === 'table' ? <IconTable /> : <IconDoc />,
-                  onClick: () => navigate(ancestorHref(repoId, anc)),
+                  icon: anc.type === 'table' ? <IconTable /> : <IconDoc />,
+                  onClick: () => navigate(nodePath(anc)),
                 })),
                 { align: 'left', width: 210 },
               )
@@ -101,11 +97,7 @@ export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?
         </>
       )}
       {visible.map((anc) => (
-        <Crumb
-          key={anc.id}
-          to={ancestorHref(repoId, anc)}
-          icon={anc.type === 'group' ? <IconFolder width={13} height={13} className="shrink-0 text-ink-4" /> : undefined}
-        >
+        <Crumb key={anc.id} to={nodePath(anc)}>
           {nodeTitle(anc)}
         </Crumb>
       ))}

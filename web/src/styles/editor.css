@@ -42,6 +42,9 @@
 .ink-editor.readonly .milkdown .ProseMirror {
   min-height: 0;
 }
+.ink-editor.compact .milkdown .ProseMirror {
+  min-height: 72px;
+}
 .ink-editor .milkdown .ProseMirror p {
   line-height: var(--prose-line);
   text-wrap: pretty;
@@ -491,7 +494,7 @@
   background: var(--c-panel);
   box-shadow: var(--shadow);
   font-size: 13px;
-  animation: pop 0.12s var(--ease);
+  animation: qj-pop 0.12s var(--ease);
 }
 .ink-lang-item {
   display: flex;
@@ -594,6 +597,11 @@
 .ink-editor .milkdown .milkdown-block-handle {
   border-radius: var(--radius-sm);
 }
+@media (hover: none) {
+  .ink-editor .milkdown .milkdown-block-handle {
+    display: none !important;
+  }
+}
 /* denser slash menu */
 .ink-editor .milkdown .milkdown-slash-menu .tab-group {
   padding: 8px 8px 0;
@@ -691,8 +699,13 @@
 .ink-drawing img {
   max-width: 100%;
   height: auto;
-  /* draw.io SVGs adapt to the embedder's scheme; they sit on light paper, so keep them light */
+  /* draw.io & Excalidraw SVGs adapt to the embedder's scheme; they sit on light paper */
   color-scheme: light;
+}
+:root[data-theme='dark'] .ink-drawing img {
+  background: var(--c-paper);
+  border-radius: var(--radius);
+  padding: 8px;
 }
 .ink-editor .ink-drawing-empty {
   width: 100%;
@@ -711,7 +724,7 @@
   box-shadow: none;
 }
 
-/* full-screen board modal (excalidraw / mind map / draw.io) */
+/* full-screen board modal (excalidraw / draw.io) */
 .ink-board-modal {
   position: fixed;
   inset: 0;
@@ -719,7 +732,7 @@
   display: flex;
   flex-direction: column;
   background: var(--c-bg);
-  animation: fade 0.15s ease-out;
+  animation: qj-fade 0.15s ease-out;
 }
 .ink-board-bar {
   display: flex;
@@ -846,67 +859,4 @@
 .qj-share-md .ProseMirror div[data-qj-sp] > .katex-display {
   overflow-x: auto;
   padding: 6px 0;
-}
-
-/* versions overlay */
-.versions-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  background: var(--c-bg);
-  animation: fade 0.15s ease-out;
-}
-.versions-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: calc(var(--header-h) + var(--safe-t));
-  padding: var(--safe-t) 14px 0 24px;
-  border-bottom: 1px solid var(--c-border);
-}
-.versions-body {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-.versions-list {
-  width: 248px;
-  flex: none;
-  overflow-y: auto;
-  border-right: 1px solid var(--c-border);
-  padding: 8px;
-  background: var(--c-side);
-}
-.version-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  width: 100%;
-  height: 38px;
-  margin-bottom: 1px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--c-text-2);
-  cursor: pointer;
-  flex: none;
-}
-.version-item small {
-  color: var(--c-text-3);
-}
-.version-item:hover {
-  background: var(--c-hover);
-  color: var(--c-text);
-}
-.version-item.active {
-  background: var(--c-active);
-  color: var(--c-primary);
-  font-weight: 500;
-}
-.versions-preview {
-  flex: 1;
-  overflow-y: auto;
 }

@@ -153,8 +153,7 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
       return sh
     })
 
-  const folder = target.node_type === 'group'
-  const kind = target.target_type === 'repo' ? '知识库' : folder ? '分组' : target.views || target.node_type === 'table' ? '表格' : '文档'
+  const kind = target.target_type === 'repo' ? '知识库' : target.views || target.node_type === 'table' ? '表格' : '文档'
   const viewPicker = (value: string, onChange: (v: string) => void) => (
     <select className={cn(selectClass, 'w-auto min-w-36')} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">全部视图</option>

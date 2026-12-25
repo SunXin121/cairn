@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { IconSearch } from './icons'
+import { Button, cn, Segmented } from './ui'
 
 /*
- * Icon picker in the spirit of SiYuan's emoji panel: every Unicode emoji (Chinese names
- * and keywords for search, by category) plus open-source icon sets from Iconify. The data
- * is generated at build time into /icons/ (web/scripts/build-icons.mjs) and loaded on
- * first use. Values: an emoji itself, or "prefix:name" for a library icon.
+ * Icon picker: Unicode emoji (Chinese names and keywords for search, by category) plus
+ * Lucide vector icons. Generated at build time into /icons/ (web/scripts/build-icons.mjs)
+ * and loaded on first use. Values: an emoji itself, or "lucide:name" for a library icon.
  */
 
 interface SetInfo {
@@ -29,6 +29,8 @@ interface EmojiGroup {
   items: [emoji: string, keywords: string][]
 }
 
+const ALLOWED_ICON_PREFIX = 'lucide'
+
 const cache = new Map<string, Promise<unknown>>()
 function load<T>(path: string): Promise<T> {
   let p = cache.get(path)
@@ -44,10 +46,15 @@ function load<T>(path: string): Promise<T> {
 }
 
 const RECENT_KEY = 'qingjian.recentIcons'
+function isValidRecent(x: unknown): x is string {
+  if (typeof x !== 'string' || !x) return false
+  if (!x.includes(':')) return true
+  return x.startsWith(`${ALLOWED_ICON_PREFIX}:`)
+}
 function readRecent(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
-    return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 24) : []
+    return Array.isArray(v) ? v.filter(isValidRecent).slice(0, 24) : []
   } catch {
     return []
   }
@@ -61,7 +68,6 @@ function pushRecent(value: string) {
 }
 
 const PAGE = 240
-const SET_KEY = 'qingjian.iconSet'
 
 function IconSvg({ set, name, size = 20 }: { set: SetData; name: string; size?: number }) {
   const v = set.icons[name]
@@ -70,19 +76,15 @@ function IconSvg({ set, name, size = 20 }: { set: SetData; name: string; size?: 
   return <svg viewBox={`${l} ${t} ${w} ${h}`} width={size} height={size} aria-hidden dangerouslySetInnerHTML={{ __html: body }} />
 }
 
+const pickBtnBase =
+  'grid h-9 min-w-0 cursor-pointer place-items-center rounded-lg border border-transparent bg-transparent p-0 text-ink-2 transition-colors hover:bg-active hover:text-ink disabled:cursor-wait disabled:opacity-50'
+
 export default function IconPicker({ value, disabled, onSelect }: { value: string; disabled?: boolean; onSelect: (value: string) => void }) {
-  const [tab, setTab] = useState<'emoji' | 'icon'>(() => (/^[a-z0-9-]+:/.test(value) ? 'icon' : 'emoji'))
+  const [tab, setTab] = useState<'emoji' | 'icon'>(() => (value.startsWith(`${ALLOWED_ICON_PREFIX}:`) ? 'icon' : 'emoji'))
   const [query, setQuery] = useState('')
   const [emoji, setEmoji] = useState<EmojiGroup[] | null>(null)
   const [sets, setSets] = useState<SetInfo[] | null>(null)
-  const [prefix, setPrefix] = useState(() => {
-    if (/^[a-z0-9-]+:/.test(value)) return value.split(':')[0]
-    try {
-      return localStorage.getItem(SET_KEY) || 'lucide'
-    } catch {
-      return 'lucide'
-    }
-  })
+  const prefix = ALLOWED_ICON_PREFIX
   const [setData, setSetData] = useState<SetData | null>(null)
   const [category, setCategory] = useState('')
   const [limit, setLimit] = useState(PAGE)
@@ -97,15 +99,9 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
 
   useEffect(() => {
     if (tab !== 'icon' || !sets) return
-    const p = sets.some((s) => s.prefix === prefix) ? prefix : sets[0]?.prefix
-    if (!p) return
-    if (p !== prefix) {
-      setPrefix(p)
-      return
-    }
     let live = true
     setSetData(null)
-    load<SetData>(`/icons/${p}.json`).then(
+    load<SetData>(`/icons/${prefix}.json`).then(
       (d) => live && setSetData(d),
       (e) => live && setError(e.message),
     )
@@ -118,7 +114,7 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
   useEffect(() => {
     setLimit(PAGE)
     scroller.current?.scrollTo({ top: 0 })
-  }, [tab, query, prefix, category])
+  }, [tab, query, category])
 
   const q = query.trim().toLowerCase()
   const emojiHits = useMemo(() => {
@@ -161,7 +157,7 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     <button
       key={e}
       type="button"
-      className={'icon-pick emoji' + (value === e ? ' selected' : '')}
+      className={cn(pickBtnBase, 'text-[21px] leading-none', value === e && 'border-accent bg-accent-soft text-ink')}
       title={label?.split(' ')[0]}
       aria-label={label?.split(' ')[0] ?? e}
       aria-pressed={value === e}
@@ -172,16 +168,32 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     </button>
   )
 
+  const gridClass = 'grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] gap-0.5'
+  const sectionHeadingClass = 'sticky -top-1 z-[1] m-0 bg-editor px-0.5 pt-1.5 pb-1 text-[12px] font-medium text-ink-3'
+
   const recentRow = !q && recent.length > 0 && (tab === 'emoji' || setData) && (
     <section>
-      <h4>最近使用</h4>
-      <div className="icon-grid">
+      <h4 className={sectionHeadingClass}>最近使用</h4>
+      <div className={gridClass}>
         {recent.map((v) => {
           const [p, n] = v.split(':')
           if (n === undefined) return emojiButton(v)
           return (
-            <button key={v} type="button" className={'icon-pick' + (value === v ? ' selected' : '')} title={n} aria-label={n} aria-pressed={value === v} disabled={disabled} onClick={() => pick(v)}>
-              {p === setData?.prefix ? <IconSvg set={setData} name={n} /> : <span className="repo-mark-icon" style={{ '--icon': `url("/icons/${p}/${n}.svg")` } as React.CSSProperties} />}
+            <button
+              key={v}
+              type="button"
+              className={cn(pickBtnBase, value === v && 'border-accent bg-accent-soft text-ink')}
+              title={n}
+              aria-label={n}
+              aria-pressed={value === v}
+              disabled={disabled}
+              onClick={() => pick(v)}
+            >
+              {p === setData?.prefix ? (
+                <IconSvg set={setData} name={n} />
+              ) : (
+                <span className="block size-5 bg-current [mask:var(--icon)_center/contain_no-repeat]" style={{ '--icon': `url("/icons/${p}/${n}.svg")` } as React.CSSProperties} />
+              )}
             </button>
           )
         })}
@@ -195,101 +207,115 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
   }
 
   const info = sets?.find((s) => s.prefix === prefix)
+  const categories = setData ? Object.keys(setData.categories) : []
+
   return (
-    <div className="icon-picker">
-      <div className="icon-picker-head">
-        <div className="seg" role="tablist" aria-label="图标类型">
-          <button type="button" role="tab" aria-selected={tab === 'emoji'} className={tab === 'emoji' ? 'active' : ''} onClick={() => setTab('emoji')}>
-            表情
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'icon'} className={tab === 'icon' ? 'active' : ''} onClick={() => setTab('icon')}>
-            图标
-          </button>
-        </div>
-        <label className="icon-search">
-          <IconSearch width={14} height={14} />
-          <input value={query} placeholder={tab === 'emoji' ? '搜索表情，如：书、星星' : '搜索英文名，如 book'} onChange={(e) => setQuery(e.target.value)} />
+    <div className="overflow-hidden rounded-lg border border-line bg-editor">
+      <div className="flex items-center gap-1.5 border-b border-line p-2">
+        <Segmented
+          size="sm"
+          label="图标类型"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'emoji', label: '表情' },
+            { value: 'icon', label: '图标' },
+          ]}
+        />
+        <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-ink-3 transition-[border-color,box-shadow] focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-softer)]">
+          <IconSearch width={14} height={14} className="shrink-0" />
+          <input
+            value={query}
+            placeholder={tab === 'emoji' ? '搜索表情，如：书、星星' : '搜索 Lucide 图标，如 book'}
+            className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
+            onChange={(e) => setQuery(e.target.value)}
+          />
         </label>
-        <button type="button" className="btn sm ghost" disabled={disabled} onClick={random} title="随机选一个">
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={random} title="随机选一个">
           随机
-        </button>
+        </Button>
       </div>
 
-      {tab === 'icon' && sets && (
-        <div className="icon-picker-sets">
-          {sets.map((s) => (
-            <button
-              key={s.prefix}
-              type="button"
-              className={'chip' + (s.prefix === prefix ? ' active' : '')}
-              aria-pressed={s.prefix === prefix}
-              onClick={() => {
-                setPrefix(s.prefix)
-                setCategory('')
-                try {
-                  localStorage.setItem(SET_KEY, s.prefix)
-                } catch {
-                  /* ignore */
-                }
-              }}
-            >
-              {s.name}
-            </button>
-          ))}
-          {setData && Object.keys(setData.categories).length > 0 && (
-            <select value={category} aria-label="分类" onChange={(e) => setCategory(e.target.value)}>
-              <option value="">全部分类</option>
-              {Object.keys(setData.categories).map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          )}
+      {tab === 'icon' && categories.length > 0 && (
+        <div className="flex items-center justify-end border-b border-line px-2 py-1.5">
+          <select
+            value={category}
+            aria-label="分类"
+            className="h-6.5 max-w-[45%] rounded-md border border-line bg-editor px-1.5 text-[12px] text-ink-2"
+            onChange={(e) => setCategory(e.target.value)}
+          >
+            <option value="">全部分类</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
         </div>
       )}
+
       {tab === 'emoji' && emoji && !q && (
-        <div className="icon-picker-sets emoji-nav" role="group" aria-label="表情分类">
+        <div className="flex items-center justify-between border-b border-line px-1.5 py-0.5" role="group" aria-label="表情分类">
           {emoji.map((g) => (
-            <button key={g.key} type="button" className="icon-pick emoji" title={g.name} aria-label={g.name} onClick={() => jump(g.key)}>
+            <button
+              key={g.key}
+              type="button"
+              className="grid h-7.5 min-w-0 flex-1 cursor-pointer place-items-center rounded-md text-[17px] leading-none hover:bg-active"
+              title={g.name}
+              aria-label={g.name}
+              onClick={() => jump(g.key)}
+            >
               {g.items[0]?.[0]}
             </button>
           ))}
         </div>
       )}
 
-      <div className="icon-picker-body" ref={scroller} onScroll={onScroll}>
+      <div className="relative h-[236px] overflow-y-auto overscroll-contain px-2 pt-1 pb-2" ref={scroller} onScroll={onScroll}>
         {error ? (
-          <div className="icon-picker-empty error">{error}</div>
+          <div className="py-10 text-center text-[13px] text-danger">{error}</div>
         ) : tab === 'emoji' ? (
           !emoji ? (
-            <div className="icon-picker-empty">加载中…</div>
+            <div className="py-10 text-center text-[13px] text-ink-3">加载中…</div>
           ) : emojiHits ? (
-            emojiHits.length ? <div className="icon-grid">{emojiHits.slice(0, limit).map(([e, k]) => emojiButton(e, k))}</div> : <div className="icon-picker-empty">没有匹配的表情</div>
+            emojiHits.length ? (
+              <div className={gridClass}>{emojiHits.slice(0, limit).map(([e, k]) => emojiButton(e, k))}</div>
+            ) : (
+              <div className="py-10 text-center text-[13px] text-ink-3">没有匹配的表情</div>
+            )
           ) : (
             <>
               {recentRow}
               {emoji.map((g) => (
                 <section key={g.key} data-group={g.key}>
-                  <h4>{g.name}</h4>
-                  <div className="icon-grid">{g.items.map(([e, k]) => emojiButton(e, k))}</div>
+                  <h4 className={sectionHeadingClass}>{g.name}</h4>
+                  <div className={gridClass}>{g.items.map(([e, k]) => emojiButton(e, k))}</div>
                 </section>
               ))}
             </>
           )
         ) : !setData ? (
-          <div className="icon-picker-empty">加载中…</div>
+          <div className="py-10 text-center text-[13px] text-ink-3">加载中…</div>
         ) : (
           <>
             {recentRow}
             {iconNames.length ? (
               <section>
-                {!q && recentRow && <h4>{category || info?.name}</h4>}
-                <div className="icon-grid">
+                {!q && recentRow && <h4 className={sectionHeadingClass}>{category || info?.name}</h4>}
+                <div className={gridClass}>
                   {iconNames.slice(0, limit).map((n) => {
                     const v = `${prefix}:${n}`
                     return (
-                      <button key={n} type="button" className={'icon-pick' + (value === v ? ' selected' : '')} title={n} aria-label={n} aria-pressed={value === v} disabled={disabled} onClick={() => pick(v)}>
+                      <button
+                        key={n}
+                        type="button"
+                        className={cn(pickBtnBase, value === v && 'border-accent bg-accent-soft text-ink')}
+                        title={n}
+                        aria-label={n}
+                        aria-pressed={value === v}
+                        disabled={disabled}
+                        onClick={() => pick(v)}
+                      >
                         <IconSvg set={setData} name={n} />
                       </button>
                     )
@@ -297,15 +323,15 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
                 </div>
               </section>
             ) : (
-              <div className="icon-picker-empty">没有匹配的图标</div>
+              <div className="py-10 text-center text-[13px] text-ink-3">没有匹配的图标</div>
             )}
           </>
         )}
       </div>
       {tab === 'icon' && info && (
-        <div className="icon-picker-foot">
+        <div className="border-t border-line px-2.5 py-1.5 text-[11px] text-ink-3">
           {iconNames.length} 个图标 ·{' '}
-          <a href={info.url} target="_blank" rel="noreferrer">
+          <a href={info.url} target="_blank" rel="noreferrer" className="hover:underline">
             {info.name}
           </a>{' '}
           · {info.license}

@@ -257,7 +257,7 @@ export default function Home() {
               <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line-strong bg-surface/50 px-5 py-8 text-center sm:col-span-2 lg:col-span-3">
                 <div className="text-[13.5px] font-medium text-ink-2">还没有创建任何知识库</div>
                 <div className="max-w-md text-[12.5px] leading-relaxed text-ink-3">
-                  支持多知识库隔离管理、原生 Markdown 所见即所得、六种内嵌绘图与飞书风格多维表格。
+                  支持多知识库隔离管理、原生 Markdown 所见即所得、内嵌流程图与手绘画板以及飞书风格多维表格。
                 </div>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
                   <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>

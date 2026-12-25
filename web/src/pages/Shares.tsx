@@ -7,7 +7,6 @@ import {
   IconCopy,
   IconDoc,
   IconEye,
-  IconFolder,
   IconGlobe,
   IconLink,
   IconLock,
@@ -88,11 +87,11 @@ export default function Shares() {
             {list.map((sh) => {
               const st = shareState(sh)
               const target =
-                sh.target_type === 'repo' ? `/r/${sh.target_id}` : sh.node_type === 'group' ? `/r/${sh.repo_id}` : nodePath({ id: sh.target_id, repo_id: sh.repo_id, type: sh.node_type })
+                sh.target_type === 'repo' ? `/r/${sh.target_id}` : nodePath({ id: sh.target_id, repo_id: sh.repo_id, type: sh.node_type })
               return (
                 <div key={sh.token} className={rowClass + ' py-3'}>
                   <RowIcon accent={sh.target_type === 'repo'}>
-                    {sh.target_type === 'repo' ? <IconBook /> : sh.node_type === 'table' ? <IconTable /> : sh.node_type === 'group' ? <IconFolder /> : <IconDoc />}
+                    {sh.target_type === 'repo' ? <IconBook /> : sh.node_type === 'table' ? <IconTable /> : <IconDoc />}
                   </RowIcon>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">

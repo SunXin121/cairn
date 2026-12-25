@@ -679,7 +679,7 @@ select.bt-input {
   display: flex;
   flex-direction: column;
   background: rgba(15, 17, 21, 0.88);
-  animation: fade 0.14s ease-out;
+  animation: qj-fade 0.14s ease-out;
 }
 .bt-lightbox-bar {
   display: flex;

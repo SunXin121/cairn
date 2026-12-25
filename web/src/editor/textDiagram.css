@@ -47,38 +47,30 @@
 .ink-textdiagram .td-spacer {
   flex: 1;
 }
-.ink-textdiagram .td-switch {
+.ink-textdiagram .td-badge {
   display: inline-flex;
-  padding: 2px;
-  gap: 2px;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
-  background: var(--c-hover);
+  background: var(--c-hover-strong);
+  color: var(--c-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  user-select: none;
 }
-.ink-textdiagram .td-switch-item,
 .ink-textdiagram .td-btn {
   height: 26px;
   padding: 0 10px;
-  border: 0;
-  border-radius: calc(var(--radius-sm) - 2px);
-  background: transparent;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-panel);
   color: var(--c-text-2);
   font: inherit;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-}
-.ink-textdiagram .td-switch-item:hover {
-  color: var(--c-text);
-}
-.ink-textdiagram .td-switch-item.active {
-  background: var(--c-panel);
-  color: var(--c-text);
-  box-shadow: var(--shadow-sm);
-}
-.ink-textdiagram .td-btn {
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: var(--c-panel);
 }
 .ink-textdiagram .td-btn:hover {
   background: var(--c-hover-strong);

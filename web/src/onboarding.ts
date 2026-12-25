@@ -16,7 +16,7 @@ function dayOffset(days: number): string {
  */
 export async function createSampleKnowledgeBase(): Promise<{ repoId: string; welcomeDocId: string }> {
   const repo = await api.createRepo('Cairn 快速上手指南', '示例知识库：包含 Markdown 绘图、双链笔记与多维表格排期看板，可随时自由修改或删除。', 'lucide:compass')
-  const folder = await api.createNode(repo.id, null, 'group', '示例文档与表格')
+  const folder = await api.createNode(repo.id, null, 'doc', '示例文档与表格')
 
   // 1. Create a sample multi-dimensional table (Bitable)
   const tableNode = await api.createNode(repo.id, folder.id, 'table', '项目迭代与排期表')
@@ -177,7 +177,7 @@ export async function createSampleKnowledgeBase(): Promise<{ repoId: string; wel
 
 ## 1. 三秒上手核心手势
 
-- [x] 在空行输入 \`/\` 唤起块菜单：一键插入标题、流程图、Excalidraw 手绘画板、draw.io、思维导图或嵌入多维表格
+- [x] 在空行输入 \`/\` 唤起块菜单：一键插入标题、Mermaid 图表、Excalidraw 手绘画板、draw.io 流程图或嵌入多维表格
 - [x] 在正文中输入 \`[[\`（或中文 \`【【\`）随时双向关联任意文档或表格，例如关联本库的 [项目迭代与排期表](/r/${repo.id}/t/${tableNode.id})
 - [ ] 按下 \`Ctrl + K\` 打开全局搜索与命令面板（输入 \`>\` 可直接筛选快捷命令）
 

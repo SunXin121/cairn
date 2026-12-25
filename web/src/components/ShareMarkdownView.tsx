@@ -1,7 +1,7 @@
 // Lightweight read-only Markdown renderer for public share pages (/s/:token).
 // Avoids loading the ~1.6 MB interactive Milkdown + Crepe + ProseMirror + CodeMirror + Vue
-// editor bundle for anonymous visitors. Heavy renderers (KaTeX, Mermaid, Graphviz, Bitable
-// embed) are loaded dynamically ONLY when the shared document actually uses them.
+// editor bundle for anonymous visitors. Heavy renderers (KaTeX, Mermaid, Bitable embed)
+// are loaded dynamically ONLY when the shared document actually uses them.
 
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -42,7 +42,6 @@ const CALLOUT_ICON: Record<CalloutStyle, string> = {
 const DRAWINGS: Record<string, { label: string; empty: string; svgName: string }> = {
   excalidraw: { label: '画板', empty: '空白画板', svgName: 'drawing.svg' },
   drawio: { label: '流程图', empty: '空白流程图', svgName: 'diagram.svg' },
-  mindmap: { label: '思维导图', empty: '空白思维导图', svgName: 'mindmap.svg' },
 }
 
 const CALLOUT_MARKER = /^\s*\[!([A-Za-z]+)\]([+-]?)[ \t]*/
@@ -135,9 +134,8 @@ function compileShareMarkdown(markdown: string): { html: string; specials: Map<s
       if (lang === 'latex' || lang === 'math' || lang === 'katex') {
         hasMath = true
         ph = put({ kind: 'math-block', code })
-      } else if (lang === 'mermaid' || lang === 'dot' || lang === 'graphviz' || lang === 'plantuml' || lang === 'puml') {
-        const normLang = lang === 'graphviz' ? 'dot' : lang === 'puml' ? 'plantuml' : lang
-        ph = put({ kind: 'diagram', lang: normLang, code })
+      } else if (lang === 'mermaid') {
+        ph = put({ kind: 'diagram', lang: 'mermaid', code })
       } else if (lang === 'table') {
         ph = put({ kind: 'table', code })
       } else if (lang in DRAWINGS) {
@@ -362,7 +360,7 @@ export default function ShareMarkdownView({ markdown, shareToken }: { markdown: 
       upgradeCallouts(el)
       upgradeTablesAndLists(el)
 
-      const diagramNodes: { node: HTMLElement; lang: 'mermaid' | 'dot' | 'plantuml'; code: string }[] = []
+      const diagramNodes: { node: HTMLElement; lang: 'mermaid'; code: string }[] = []
       const tableNodes: { node: HTMLElement; code: string }[] = []
       const mathNodes: { node: HTMLElement; code: string; display: boolean }[] = []
 
@@ -379,7 +377,7 @@ export default function ShareMarkdownView({ markdown, shareToken }: { markdown: 
             break
           case 'diagram':
             ph.innerHTML = '<div class="ink-preview-hint">渲染中…</div>'
-            diagramNodes.push({ node: ph, lang: item.lang as 'mermaid' | 'dot' | 'plantuml', code: item.code })
+            diagramNodes.push({ node: ph, lang: 'mermaid', code: item.code })
             break
           case 'table':
             ph.innerHTML = '<div class="ink-preview-hint">表格加载中…</div>'

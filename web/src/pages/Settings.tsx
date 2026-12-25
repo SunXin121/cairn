@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
-import { api, formatSize, formatTime, getConfig, resetConfig, type ClientConfig, type ImgbedConfig, type MCPGrant, type MCPScope, type StorageStats } from '../api'
+import { api, formatSize, formatTime, getConfig, type ClientConfig, type MCPGrant, type MCPScope, type StorageStats } from '../api'
 import { confirmDialog, copyText, toast } from '../components/dialog'
 import {
   IconArchive,
   IconBot,
   IconCheck,
   IconClipper,
-  IconCloud,
   IconCopy,
   IconDatabase,
   IconDisk,
@@ -20,13 +19,12 @@ import {
 } from '../components/icons'
 import { Crumb, PageBody } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
-import { Badge, Button, cn, Field, inputClass, Loading } from '../components/ui'
+import { Badge, Button, cn, inputClass, Loading } from '../components/ui'
 
 const SECTIONS = [
   { id: 'clipper', label: '网页剪藏', icon: <IconClipper /> },
   { id: 'mcp', label: 'MCP', icon: <IconBot /> },
   { id: 'storage', label: '存储空间', icon: <IconDisk /> },
-  { id: 'imgbed', label: '图床', icon: <IconCloud /> },
   { id: 'about', label: '关于', icon: <IconInfo /> },
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
@@ -94,7 +92,6 @@ export default function Settings() {
           {tab === 'clipper' && <ClipperPanel />}
           {tab === 'mcp' && <MCPPanel />}
           {tab === 'storage' && <StoragePanel />}
-          {tab === 'imgbed' && <ImgbedCard />}
           {tab === 'about' && <AboutPanel />}
         </div>
       </PageBody>
@@ -463,7 +460,7 @@ function AboutPanel() {
     ['版本', config?.version ?? '—'],
     ['附件上限', config ? `${config.max_upload_mb} MB` : '—'],
     ['回收站保留', config ? `${config.trash_days} 天` : '—'],
-    ['PlantUML', config ? (config.plantuml ? '已启用' : '未启用') : '—'],
+    ['公开站点索引', config ? (config.public_site_index ? '已开启' : '未开启') : '—'],
     ['draw.io', config?.drawio_url ?? '—'],
   ]
   return (
@@ -487,138 +484,5 @@ function Stat({ icon, label, value, sub }: { icon: React.ReactNode; label: strin
       <div className="tabular mt-2 text-[19px] leading-none font-semibold text-ink">{value}</div>
       {sub && <div className="mt-1.5 text-[11px] text-ink-4">{sub}</div>}
     </div>
-  )
-}
-
-const CHANNELS: { value: ImgbedConfig['channel']; label: string }[] = [
-  { value: '', label: '图床默认' },
-  { value: 'telegram', label: 'Telegram' },
-  { value: 'cfr2', label: 'Cloudflare R2' },
-  { value: 's3', label: 'S3' },
-  { value: 'discord', label: 'Discord' },
-  { value: 'huggingface', label: 'Hugging Face' },
-  { value: 'webdav', label: 'WebDAV' },
-]
-
-const NAME_TYPES: { value: ImgbedConfig['name_type']; label: string }[] = [
-  { value: '', label: '图床默认' },
-  { value: 'default', label: '前缀_原文件名' },
-  { value: 'index', label: '仅前缀' },
-  { value: 'origin', label: '仅原文件名' },
-  { value: 'short', label: '短链接' },
-]
-
-const EMPTY_IMGBED: ImgbedConfig = { url: '', auth_code: '', token: '', channel: '', channel_name: '', folder: '', name_type: '' }
-
-function ImgbedCard() {
-  const [saved, setSaved] = useState<ImgbedConfig | null>(null)
-  const [form, setForm] = useState<ImgbedConfig>(EMPTY_IMGBED)
-  const [uploaded, setUploaded] = useState(0)
-  const [busy, setBusy] = useState(false)
-
-  const load = useCallback(
-    () =>
-      api
-        .imgbed()
-        .then((r) => {
-          setSaved(r.config)
-          setForm(r.config)
-          setUploaded(r.uploaded)
-        })
-        .catch((e) => toast(e.message)),
-    [],
-  )
-  useEffect(() => {
-    load()
-  }, [load])
-
-  const set = <K extends keyof ImgbedConfig>(k: K, v: ImgbedConfig[K]) => setForm((f) => ({ ...f, [k]: v }))
-  const dirty = !!saved && (Object.keys(form) as (keyof ImgbedConfig)[]).some((k) => form[k] !== saved[k])
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    try {
-      const c = await api.saveImgbed(form)
-      setSaved(c)
-      setForm(c)
-      resetConfig()
-      toast(c.url ? '图床设置已保存' : '已关闭图床')
-    } catch (err: any) {
-      toast(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const forget = async () => {
-    const ok = await confirmDialog(`将清除 ${uploaded} 条上传记录，下次导出时会重新上传所有图片。`, { okText: '清除' })
-    if (!ok) return
-    try {
-      await api.forgetImgbed()
-      toast('已清除上传记录')
-      load()
-    } catch (err: any) {
-      toast(err.message)
-    }
-  }
-
-  const selectClass = cn(
-    inputClass,
-    'h-10 appearance-none bg-[url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%2712%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%23888%27 stroke-width=%272%27%3E%3Cpath d=%27m6 9 6 6 6-6%27/%3E%3C/svg%3E")] bg-[length:12px] bg-[right_10px_center] bg-no-repeat pr-8 md:h-9',
-  )
-  const text = cn(inputClass, 'h-10 md:h-9')
-  return (
-    <Panel title="图床">
-      {!saved ? (
-        <Loading className="py-10" />
-      ) : (
-        <form onSubmit={save}>
-          <div className="grid gap-x-4 gap-y-3.5 py-4 sm:grid-cols-2">
-            <Field label="图床地址" className="sm:col-span-2">
-              <input className={text} value={form.url} placeholder="https://img.example.com" onChange={(e) => set('url', e.target.value)} />
-            </Field>
-            <Field label="上传认证码">
-              <input className={text} type="password" autoComplete="off" value={form.auth_code} placeholder="可选" onChange={(e) => set('auth_code', e.target.value)} />
-            </Field>
-            <Field label="API Token">
-              <input className={text} type="password" autoComplete="off" value={form.token} placeholder="可选" onChange={(e) => set('token', e.target.value)} />
-            </Field>
-            <Field label="上传渠道">
-              <select className={selectClass} value={form.channel} onChange={(e) => set('channel', e.target.value as ImgbedConfig['channel'])}>
-                {CHANNELS.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="渠道名称">
-              <input className={text} value={form.channel_name} placeholder="可选" onChange={(e) => set('channel_name', e.target.value)} />
-            </Field>
-            <Field label="上传目录">
-              <input className={text} value={form.folder} placeholder="可选" onChange={(e) => set('folder', e.target.value)} />
-            </Field>
-            <Field label="文件命名">
-              <select className={selectClass} value={form.name_type} onChange={(e) => set('name_type', e.target.value as ImgbedConfig['name_type'])}>
-                {NAME_TYPES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
-          <Row label={`上传记录（${uploaded}）`} className="border-t">
-            <Button disabled={uploaded === 0} onClick={forget}>
-              清除记录
-            </Button>
-            <Button type="submit" variant="primary" loading={busy} disabled={!dirty}>
-              {busy ? '保存中…' : '保存'}
-            </Button>
-          </Row>
-        </form>
-      )}
-    </Panel>
   )
 }

@@ -1,6 +1,6 @@
-// Text diagram blocks (文本绘图): ```mermaid / ```dot code blocks get their own node view
-// with a two-way switch between the renderers, code on the left and a live preview on the
-// right while editing, and only the rendered diagram otherwise.
+// Text diagram blocks (文本绘图): ```mermaid code blocks get their own node view
+// with code on the left and a live preview on the right while editing, and only the
+// rendered diagram otherwise.
 //
 // It extends Milkdown's CodeMirrorBlock so the CodeMirror <-> ProseMirror syncing, keymaps
 // and lazy (on-screen only) CodeMirror setup are reused; only the UI around it is replaced.
@@ -17,19 +17,11 @@ import type { EditorView, NodeViewConstructor } from '@milkdown/kit/prose/view'
 import { $viewAsync } from '@milkdown/kit/utils'
 import DOMPurify from 'dompurify'
 import './textDiagram.css'
-import { getConfig } from '../api'
 import { toast } from '../components/dialog'
 import { withLangInput } from './langInput'
 import { deleteBlockAt, isPreviewBlock } from './previewBlocks'
-import { DIAGRAM_TEMPLATES, renderTextDiagram, textDiagramLang, warmTextDiagram, type TextDiagramLang } from './previews'
+import { renderTextDiagram, textDiagramLang, warmTextDiagram, type TextDiagramLang } from './previews'
 import { diagramSize, rememberDiagramSize } from './sizeMemo'
-
-const LANGS: { lang: TextDiagramLang; label: string }[] = [
-  { lang: 'mermaid', label: 'Mermaid' },
-  { lang: 'dot', label: 'Graphviz' },
-  { lang: 'plantuml', label: 'PlantUML' },
-]
-const labelOf = (lang: TextDiagramLang) => LANGS.find((l) => l.lang === lang)!.label
 
 // Same sanitising as Milkdown's own preview panel (SVG with foreignObject labels).
 const purify = DOMPurify()
@@ -44,7 +36,7 @@ const sanitize = (html: string) =>
 /** CodeMirrorBlock declares its internals private; we extend it untyped. */
 const Base = CodeMirrorBlock as unknown as new (...args: any[]) => any
 
-/** No CodeMirror language support for mermaid / dot: plain text editing. */
+/** No CodeMirror language support for mermaid: plain text editing. */
 const noLanguages = { getAll: () => [], load: () => Promise.resolve(undefined) }
 
 const RENDER_DELAY = 250
@@ -64,7 +56,6 @@ class TextDiagramView extends Base {
 
   private editing = false
   private ui: {
-    switches: HTMLButtonElement[]
     code: HTMLElement
     preview: HTMLElement
     error: HTMLElement
@@ -100,27 +91,7 @@ class TextDiagramView extends Base {
 
   private mountUI() {
     const bar = el('div', 'td-toolbar')
-    const group = el('div', 'td-switch')
-    group.setAttribute('role', 'radiogroup')
-    group.setAttribute('aria-label', '绘图语言')
-    const switches = LANGS.map(({ lang, label }) => {
-      const b = el('button', 'td-switch-item', label)
-      b.type = 'button'
-      b.dataset.lang = lang
-      b.setAttribute('role', 'radio')
-      b.onclick = () => this.switchLang(lang)
-      group.appendChild(b)
-      return b
-    })
-    // PlantUML needs a PlantUML server: offer it only when one is configured
-    if (this.view.editable)
-      getConfig().then(
-        (c) => {
-          const b = switches.find((x) => x.dataset.lang === 'plantuml')
-          if (b && !c.plantuml && this.lang !== 'plantuml') b.hidden = true
-        },
-        () => {},
-      )
+    const badge = el('span', 'td-badge', 'Mermaid 图表')
     const copy = el('button', 'td-btn', '复制代码')
     copy.type = 'button'
     copy.onclick = () =>
@@ -134,9 +105,9 @@ class TextDiagramView extends Base {
     toggle.onclick = () => this.setEditing(!this.editing, true)
     const del = el('button', 'td-btn danger', '删除')
     del.type = 'button'
-    del.title = '删除这个文本绘图'
+    del.title = '删除这个 Mermaid 图表'
     del.onclick = () => this.deleteBlock()
-    bar.append(group, el('span', 'td-spacer'), del, copy, toggle)
+    bar.append(badge, el('span', 'td-spacer'), copy, del, toggle)
     // keep focus in CodeMirror while using the toolbar (Safari does not focus buttons at all)
     bar.addEventListener('mousedown', (e) => e.preventDefault())
 
@@ -157,7 +128,7 @@ class TextDiagramView extends Base {
     body.append(code, pane)
     this.dom.append(bar, body)
 
-    this.ui = { switches, code, preview, error, toggle }
+    this.ui = { code, preview, error, toggle }
     this.renderedKey = ''
     this.applyMode()
     this.refresh(true)
@@ -222,29 +193,9 @@ class TextDiagramView extends Base {
     this.view.focus()
   }
 
-  private switchLang(lang: TextDiagramLang) {
-    if (lang === this.lang || !this.view.editable) return
-    const pos = this.getPos()
-    if (pos == null) return
-    const { state } = this.view
-    const tr = state.tr.setNodeAttribute(pos, 'language', lang)
-    // an untouched starter example is swapped for the other language's one
-    const text = this.node.textContent.trim()
-    if (text === DIAGRAM_TEMPLATES[this.lang].trim()) {
-      tr.replaceWith(pos + 1, pos + 1 + this.node.content.size, state.schema.text(DIAGRAM_TEMPLATES[lang]))
-    }
-    this.view.dispatch(tr)
-  }
-
-  /** Re-render the preview when language or code changed (debounced while typing). */
+  /** Re-render the preview when code changed (debounced while typing). */
   private refresh(immediate = false) {
-    const ui = this.ui
-    if (!ui) return
-    for (const b of ui.switches) {
-      const on = b.dataset.lang === this.lang
-      b.classList.toggle('active', on)
-      b.setAttribute('aria-checked', String(on))
-    }
+    if (!this.ui) return
     const key = this.lang + '\n' + this.node.textContent
     if (key === this.renderedKey) return
     this.renderedKey = key
@@ -275,7 +226,7 @@ class TextDiagramView extends Base {
       },
       (e: Error & { title?: string }) => {
         if (seq !== this.renderSeq) return
-        this.showPreview(e.title ?? `${labelOf(lang)} 语法错误`, e.message)
+        this.showPreview(e.title ?? 'Mermaid 语法错误', e.message)
       },
     )
   }
@@ -290,7 +241,7 @@ class TextDiagramView extends Base {
         el(
           'div',
           'ink-preview-hint',
-          this.editing ? `在左侧输入 ${labelOf(this.lang)} 代码` : `空白文本绘图 · 点击编辑`,
+          this.editing ? '在左侧输入 Mermaid 代码' : '空白 Mermaid 图表 · 点击编辑',
         ),
       )
     } else if (this.lastHtml) {
@@ -511,7 +462,7 @@ function trackLazyView(nv: LazyView, loaded?: LoadedLanguage) {
 }
 
 /**
- * Takes over code_block node views: text diagram languages get TextDiagramView, everything
+ * Takes over code_block node views: Mermaid blocks get TextDiagramView, everything
  * else goes to Crepe's stock view. Use after Crepe's CodeMirror feature has been added.
  */
 const FENCE_LANG = /^ {0,3}(?:`{3,}|~{3,})[ \t]*([^\s`{]+)/gm
@@ -566,7 +517,7 @@ export const textDiagramView = $viewAsync(codeBlockSchema.node, async (ctx) => {
     }
     // the language is typed into / picked from an input instead of Crepe's button + popup
     const syncLang = withLangInput(nv as any, view)
-    // a code block switched to mermaid / dot is rebuilt as a text diagram
+    // a code block switched to mermaid is rebuilt as a text diagram
     const update = nv.update?.bind(nv)
     nv.update = (n: PMNode, ...rest: any[]) => {
       if (textDiagramLang(n.attrs.language)) return false

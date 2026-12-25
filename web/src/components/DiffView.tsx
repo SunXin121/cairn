@@ -1,5 +1,6 @@
 import { diffChars, diffLines, type Change } from 'diff'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { cn } from './ui'
 
 type Row =
   | { kind: 'same' | 'add' | 'del'; text: string; oldNo?: number; newNo?: number; inline?: ReactNode }
@@ -80,11 +81,21 @@ function inlinePair(a: string, b: string): [ReactNode, ReactNode] | null {
   if (!parts) return null
   const same = parts.filter((p) => !p.added && !p.removed).reduce((n, p) => n + p.value.length, 0)
   if (same < Math.min(a.length, b.length) * 0.3) return null // too different to be useful
+  const markCls = (side: 'del' | 'add') =>
+    side === 'add'
+      ? 'rounded-[3px] bg-(--c-add-mark) px-0.5 text-inherit'
+      : 'rounded-[3px] bg-(--c-del-mark) px-0.5 text-inherit line-through decoration-current/40'
   const render = (side: 'del' | 'add') =>
     parts.map((p, i) => {
       if (p.added && side === 'del') return null
       if (p.removed && side === 'add') return null
-      return p.added || p.removed ? <mark key={i}>{p.value}</mark> : <span key={i}>{p.value}</span>
+      return p.added || p.removed ? (
+        <mark key={i} className={markCls(side)}>
+          {p.value}
+        </mark>
+      ) : (
+        <span key={i}>{p.value}</span>
+      )
     })
   return [render('del'), render('add')]
 }
@@ -157,6 +168,9 @@ function buildRows(oldText: string, newText: string): { rows: Row[]; added: numb
   return { rows, added, removed }
 }
 
+const foldBtnClass =
+  'block w-full cursor-pointer border-y border-line bg-inset px-3 py-1 text-left font-sans text-[12px] text-ink-3 transition-colors hover:text-accent'
+
 export default function DiffView({ oldText, newText, oldLabel, newLabel }: { oldText: string; newText: string; oldLabel: string; newLabel: string }) {
   const { rows, added, removed } = useMemo(() => buildRows(oldText, newText), [oldText, newText])
   const [open, setOpen] = useState<Set<number>>(new Set())
@@ -185,17 +199,31 @@ export default function DiffView({ oldText, newText, oldLabel, newLabel }: { old
     if (r.kind === 'fold') {
       if (open.has(r.id)) return r.rows.map((x, i) => renderRow(x, `${key}-${i}`))
       return (
-        <button key={key} className="diff-fold" onClick={() => setOpen(new Set([...open, r.id]))}>
+        <button key={key} type="button" className={foldBtnClass} onClick={() => setOpen(new Set([...open, r.id]))}>
           ⋯ {r.count} 行未变化，点击展开
         </button>
       )
     }
     return (
-      <div key={key} className={'diff-line ' + r.kind}>
-        <span className="diff-no">{r.oldNo ?? ''}</span>
-        <span className="diff-no">{r.newNo ?? ''}</span>
-        <span className="diff-sign">{r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' '}</span>
-        <span className="diff-text">{r.inline ?? (r.text || ' ')}</span>
+      <div
+        key={key}
+        className={cn(
+          'flex min-w-0',
+          r.kind === 'add' && 'bg-(--c-add-bg)',
+          r.kind === 'del' && 'bg-(--c-del-bg)',
+        )}
+      >
+        <span className="tabular w-8 shrink-0 pr-1 text-right text-[12px] text-ink-3 select-none md:w-11 md:pr-2">{r.oldNo ?? ''}</span>
+        <span className="tabular w-8 shrink-0 pr-1 text-right text-[12px] text-ink-3 select-none md:w-11 md:pr-2">{r.newNo ?? ''}</span>
+        <span
+          className={cn(
+            'w-4 shrink-0 select-none',
+            r.kind === 'add' ? 'text-success' : r.kind === 'del' ? 'text-danger' : 'text-ink-3',
+          )}
+        >
+          {r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' '}
+        </span>
+        <span className="min-w-0 flex-1 pr-3 whitespace-pre-wrap break-words">{r.inline ?? (r.text || ' ')}</span>
       </div>
     )
   }
@@ -203,27 +231,29 @@ export default function DiffView({ oldText, newText, oldLabel, newLabel }: { old
   const shown = visibleCount < rows.length ? rows.slice(0, visibleCount) : rows
 
   return (
-    <div className="diff-view">
-      <div className="diff-head">
-        <span>
-          <span className="diff-legend del">−</span> {oldLabel}
+    <div className="mx-auto max-w-[1000px] px-2 pt-2 pb-16 md:px-6 md:pt-4 md:pb-20">
+      <div className="sticky top-0 z-[1] flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-editor py-2.5 text-[13px] text-ink-2">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-grid size-[18px] place-items-center rounded-[4px] bg-(--c-del-bg) font-semibold text-danger">−</span>
+          {oldLabel}
         </span>
-        <span>
-          <span className="diff-legend add">+</span> {newLabel}
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-grid size-[18px] place-items-center rounded-[4px] bg-(--c-add-bg) font-semibold text-success">+</span>
+          {newLabel}
         </span>
-        <span className="spacer" />
-        <span className="diff-stat">
-          <span className="add">+{added}</span> <span className="del">−{removed}</span>
+        <span className="flex-1" />
+        <span className="tabular font-mono">
+          <span className="text-success">+{added}</span> <span className="text-danger">−{removed}</span>
         </span>
       </div>
       {added === 0 && removed === 0 ? (
         <div className="px-4 py-12 text-center text-[13px] text-ink-3">内容完全相同</div>
       ) : (
-        <div className="diff-body">
+        <div className="overflow-hidden rounded-lg border border-line font-mono text-[13px] leading-[1.6]">
           {shown.map((r, i) => renderRow(r, i))}
           {visibleCount < rows.length && (
             <div ref={sentinelRef}>
-              <button type="button" className="diff-fold" onClick={() => setVisibleCount((c) => Math.min(rows.length, c + RENDER_STEP_ROWS))}>
+              <button type="button" className={foldBtnClass} onClick={() => setVisibleCount((c) => Math.min(rows.length, c + RENDER_STEP_ROWS))}>
                 ⋯ 还有 {rows.length - visibleCount} 行差异，滚动或点击继续加载
               </button>
             </div>

@@ -1,27 +1,13 @@
-/* Cascade: Tailwind utilities beat the legacy stylesheets, which sit in their own layer
-   until the components that use them are rewritten. Editor / table / drawing styles stay
-   unlayered: they override third-party CSS (Crepe, Glide, Excalidraw) that is unlayered too.
-   Tailwind's preflight is left out on purpose — it would reset the editor's content. */
-@layer theme, base, legacy, components, utilities;
+/* Cascade: Tailwind utilities beat component rules and base defaults. Editor / table / drawing
+   styles stay unlayered: they override third-party CSS (Crepe, Glide, Excalidraw) that is
+   unlayered too. Tailwind's preflight is left out on purpose — it would reset editor content. */
+@layer theme, base, components, utilities;
 
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
 
 @import './styles/tokens.css';
 @import './styles/app.css';
-
-/* legacy, split by area; the order below is the cascade order inside the layer */
-@import './styles/base.css' layer(legacy);
-@import './styles/buttons.css' layer(legacy);
-@import './styles/page.css' layer(legacy);
-@import './styles/overlays.css' layer(legacy);
-@import './styles/responsive.css' layer(legacy);
-@import './styles/form-controls.css' layer(legacy);
-@import './styles/settings.css' layer(legacy);
-@import './styles/diff.css' layer(legacy);
-@import './styles/icons-and-indicators.css' layer(legacy);
-@import './styles/states.css' layer(legacy);
-@import './styles/dark.css' layer(legacy);
 
 /* unlayered: overrides of third-party editor / drawing styles */
 @import './styles/editor.css';

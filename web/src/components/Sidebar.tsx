@@ -3,7 +3,7 @@ import { Link, NavLink, useMatch, useNavigate } from 'react-router'
 import { api, nodePath, type NodeType, type TreeNode } from '../api'
 import { childrenMap, DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreUI } from '../store'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
-import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, promptText, toast, type MenuItem } from './dialog'
+import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast, type MenuItem } from './dialog'
 import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from './ImportDialog'
 import { editRepoDialog, repoMenu } from './RepoDialog'
 import { openShareDialog } from './ShareDialog'
@@ -22,8 +22,6 @@ import {
   IconEdit,
   IconFolder,
   IconFolderInput,
-  IconFolderOpen,
-  IconFolderPlus,
   IconHome,
   IconIndent,
   IconKeyboard,
@@ -461,21 +459,13 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   }
 
   const create = async (parent: string | null, type: NodeType) => {
-    let title = ''
-    if (type === 'group') {
-      const t = await promptText('新建分组', '', '分组名称')
-      if (!t) return
-      title = t
-    }
-    if (type === 'table') title = '未命名表格'
+    const title = type === 'table' ? '未命名表格' : ''
     const n = await api.createNode(repoId, parent, type, title)
     if (parent) setExpandedPersist(new Set([...expanded, parent]))
     await loadTree(repoId)
     loadRepos().catch(() => {})
-    if (type !== 'group') {
-      navigate(nodePath(n))
-      setSidebarOpen(false)
-    }
+    navigate(nodePath(n))
+    setSidebarOpen(false)
   }
 
   const duplicate = async (n: TreeNode) => {
@@ -484,10 +474,8 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       await loadTree(repoId)
       loadRepos().catch(() => {})
       toast(`已创建副本「${nodeTitle(copy)}」`)
-      if (copy.type !== 'group') {
-        navigate(nodePath(copy))
-        setSidebarOpen(false)
-      }
+      navigate(nodePath(copy))
+      setSidebarOpen(false)
     } catch (e: any) {
       toast(e.message)
     }
@@ -500,14 +488,15 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       await api.moveNode(n.id, null, undefined, targetRepoId)
       await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
       const targetName = repos.find((r) => r.id === targetRepoId)?.name ?? '目标知识库'
+      const dest = nodePath({ id: n.id, repo_id: targetRepoId, type: n.type })
       toast(`已移动到「${targetName}」`, {
         action: {
           label: '前往查看',
-          onClick: () => navigate(n.type === 'group' ? `/r/${targetRepoId}` : nodePath({ id: n.id, repo_id: targetRepoId, type: n.type })),
+          onClick: () => navigate(dest),
         },
       })
       if (activeId && (activeId === n.id || isDescendant(byId, activeId, n.id))) {
-        navigate(n.type === 'group' ? `/r/${targetRepoId}` : nodePath({ id: n.id, repo_id: targetRepoId, type: n.type }))
+        navigate(dest)
       }
     } catch (e: any) {
       toast(e.message)
@@ -534,7 +523,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             await api.restoreTrash('node', n.id)
             await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
             toast('已恢复')
-            if (wasActive && n.type !== 'group') navigate(nodePath(n))
+            if (wasActive) navigate(nodePath(n))
           } catch (e: any) {
             toast(e.message)
           }
@@ -618,13 +607,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       [
         { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
         { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
-        { label: '新建子分组', icon: <IconFolderPlus />, onClick: () => create(n.id, 'group') },
         ...importItems(n.id),
         {
           label: pinned ? '取消收藏置顶' : '收藏置顶',
           icon: <IconStar fill={pinned ? 'currentColor' : 'none'} />,
           divider: true,
-          hidden: n.type === 'group',
           onClick: async () => {
             const on = await togglePin(n.id)
             toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
@@ -633,13 +620,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {
           label: '重命名 (F2)',
           icon: <IconEdit />,
-          divider: n.type === 'group',
           onClick: () => startInlineRename(n),
         },
         {
           label: '创建副本',
           icon: <IconCopyPlus />,
-          hidden: n.type === 'group',
           onClick: () => duplicate(n),
         },
         {
@@ -649,10 +634,9 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           onClick: () => moveToRepo(n),
         },
         {
-          label: '分享分组',
+          label: n.type === 'table' ? '分享表格' : '分享文档',
           icon: <IconShare />,
-          hidden: n.type !== 'group',
-          onClick: () => openShareDialog({ target_type: 'node', target_id: n.id, node_type: 'group', title: nodeTitle(n) }),
+          onClick: () => openShareDialog({ target_type: 'node', target_id: n.id, node_type: n.type, title: nodeTitle(n) }),
         },
         { label: '上移', icon: <IconUp />, divider: true, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'before')) },
         { label: '下移', icon: <IconDown />, hidden: i >= siblings.length - 1, onClick: () => move(n, ...placement(siblings[i + 1], 'after')) },
@@ -748,15 +732,12 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const isRenaming = renamingId === n.id
     const isPinned = pinnedIds.has(n.id)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
-    const Icon = n.type === 'group' ? (open ? IconFolderOpen : IconFolder) : n.type === 'table' ? IconTable : IconDoc
+    const Icon = n.type === 'table' ? IconTable : IconDoc
     const label = nodeTitle(n)
     const activate = () => {
       if (isRenaming) return
-      if (n.type === 'group') toggle(n.id)
-      else {
-        navigate(nodePath(n))
-        setSidebarOpen(false)
-      }
+      navigate(nodePath(n))
+      setSidebarOpen(false)
     }
     return (
       <div
@@ -838,7 +819,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             autoFocus
             aria-label="重命名节点"
             value={renameText}
-            placeholder={n.type === 'group' ? '分组名称' : n.type === 'table' ? '未命名表格' : '无标题文档'}
+            placeholder={n.type === 'table' ? '未命名表格' : '无标题文档'}
             className="ml-1 h-6 min-w-0 flex-1 rounded-xs border border-accent bg-surface px-1.5 text-[12.5px] font-normal text-ink outline-none"
             onClick={(e) => e.stopPropagation()}
             onFocus={(e) => e.currentTarget.select()}
@@ -866,24 +847,12 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {!isRenaming && (
           <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
             <IconButton
-              label={n.type === 'group' ? '在此分组下新建…' : '新建子文档'}
+              label="新建子文档"
               size="sm"
               className="hover:bg-active"
               onClick={(e) => {
                 e.stopPropagation()
-                if (n.type === 'group') {
-                  openMenu(
-                    e.currentTarget,
-                    [
-                      { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
-                      { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
-                      { label: '新建子分组', icon: <IconFolderPlus />, onClick: () => create(n.id, 'group') },
-                    ],
-                    { align: 'left', width: 168 },
-                  )
-                } else {
-                  create(n.id, 'doc')
-                }
+                create(n.id, 'doc')
               }}
             >
               <IconPlus width={14} height={14} />
@@ -925,7 +894,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             openMenu(e.currentTarget, [
               { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
               { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
-              { label: '新建分组', icon: <IconFolderPlus />, onClick: () => create(null, 'group') },
             ])
           }
         >
@@ -1033,7 +1001,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             [
               { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
               { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
-              { label: '新建分组', icon: <IconFolderPlus />, onClick: () => create(null, 'group') },
               ...importItems(null),
             ],
             { align: 'left', width: 184 },
