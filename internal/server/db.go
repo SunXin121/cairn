@@ -237,8 +237,24 @@ CREATE TABLE applied_batches (
 ) WITHOUT ROWID;
 CREATE INDEX applied_batches_created ON applied_batches(created_at);
 
-CREATE VIRTUAL TABLE docs_fts USING fts5(node_id UNINDEXED, title, body, tokenize = 'trigram');
-CREATE VIRTUAL TABLE records_fts USING fts5(record_id UNINDEXED, table_node_id UNINDEXED, body, tokenize = 'trigram');
+CREATE VIRTUAL TABLE docs_fts USING fts5(
+  node_id UNINDEXED,
+  repo_id UNINDEXED,
+  title_seg,
+  body_seg,
+  body_raw UNINDEXED,
+  tokenize = 'unicode61'
+);
+CREATE VIRTUAL TABLE records_fts USING fts5(
+  record_id UNINDEXED,
+  table_id UNINDEXED,
+  repo_id UNINDEXED,
+  title_seg,
+  body_seg,
+  title_raw UNINDEXED,
+  line_raw UNINDEXED,
+  tokenize = 'unicode61'
+);
 CREATE TABLE fts_pending (
   node_id TEXT PRIMARY KEY,
   due_at  INTEGER NOT NULL
@@ -281,6 +297,21 @@ END;
 CREATE TRIGGER trg_att_repo_del AFTER DELETE ON repos BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'repo' AND source_id = OLD.id;
   DELETE FROM attachment_dirty WHERE source_kind = 'repo' AND source_id = OLD.id;
+END;
+
+CREATE TRIGGER trg_att_node_ins AFTER INSERT ON nodes
+WHEN instr(NEW.icon, '/files/') > 0 BEGIN
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('node', NEW.id);
+END;
+CREATE TRIGGER trg_att_node_upd AFTER UPDATE OF icon ON nodes BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'node' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'node' AND source_id = OLD.id;
+  INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
+    SELECT 'node', NEW.id WHERE instr(NEW.icon, '/files/') > 0;
+END;
+CREATE TRIGGER trg_att_node_del AFTER DELETE ON nodes BEGIN
+  DELETE FROM attachment_refs WHERE source_kind = 'node' AND source_id = OLD.id;
+  DELETE FROM attachment_dirty WHERE source_kind = 'node' AND source_id = OLD.id;
 END;
 
 CREATE TRIGGER trg_att_doc_ins AFTER INSERT ON doc_contents

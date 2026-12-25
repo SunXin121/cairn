@@ -177,12 +177,13 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 		return "![" + drawingAlt[m[1]] + "](" + a.URL + ")"
 	})
 	if sh.TargetType == "repo" || s.shareHasChildren(sh) {
+		key := sh.publicKey()
 		md = reNodeLink.ReplaceAllStringFunc(md, func(link string) string {
 			id := reNodeLink.FindStringSubmatch(link)[1]
 			if !s.shareCovers(sh, id) {
 				return link
 			}
-			return "](/s/" + sh.Token + "/" + id + linkSuffix + ")"
+			return "](/s/" + key + "/" + id + linkSuffix + ")"
 		})
 	}
 	return strings.TrimSpace(md)
@@ -222,7 +223,7 @@ func (s *Server) shareTreeNodes(sh *Share) ([]publicNode, error) {
 	}
 	out := make([]publicNode, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, n.Sort, n.UpdatedAt})
+		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, n.Icon, n.Sort, n.UpdatedAt})
 	}
 	return out, nil
 }
@@ -241,6 +242,7 @@ func shareNodeDisplayTitle(typ, title string) string {
 
 func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (string, int, string) {
 	origin := s.requestOrigin(r)
+	shareKey := sh.publicKey()
 	hasKids := s.shareHasChildren(sh)
 	isCollection := sh.TargetType == "repo" || hasKids
 	if itemID == "" && sh.TargetType == "node" {
@@ -261,7 +263,7 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 				return "", http.StatusNotFound, "文档不存在"
 			}
 			title := shareNodeDisplayTitle("doc", d.Title)
-			canonical := origin + "/s/" + sh.Token
+			canonical := origin + "/s/" + shareKey
 			if sh.TargetType == "repo" || (sh.TargetType == "node" && d.ID != sh.TargetID) {
 				canonical += "/" + d.ID
 			}
@@ -273,8 +275,8 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 			b.WriteString("updated_at: " + yamlQuote(time.UnixMilli(d.ContentUpdatedAt).UTC().Format(time.RFC3339)) + "\n")
 			b.WriteString("url: " + yamlQuote(canonical) + "\n")
 			if hasKids && d.ID == sh.TargetID {
-				b.WriteString("llms_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms.txt") + "\n")
-				b.WriteString("llms_full_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms-full.txt") + "\n")
+				b.WriteString("llms_txt: " + yamlQuote(origin+"/s/"+shareKey+"/llms.txt") + "\n")
+				b.WriteString("llms_full_txt: " + yamlQuote(origin+"/s/"+shareKey+"/llms-full.txt") + "\n")
 			}
 			b.WriteString("---\n\n")
 			b.WriteString("# " + title + "\n\n")
@@ -287,7 +289,7 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 						b.WriteString("\n")
 					}
 					b.WriteString("## 子页面\n\n")
-					writeShareTreeMarkdown(&b, nodes, origin+"/s/"+sh.Token)
+					writeShareTreeMarkdown(&b, nodes, origin+"/s/"+shareKey)
 				}
 			}
 			return b.String(), http.StatusOK, ""
@@ -298,7 +300,7 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 			} else if err != nil {
 				return "", http.StatusNotFound, "表格不存在"
 			}
-			canonical := origin + "/s/" + sh.Token
+			canonical := origin + "/s/" + shareKey
 			if isCollection && itemID != sh.TargetID {
 				canonical += "/" + itemID
 			} else if sh.TargetType == "repo" {
@@ -340,16 +342,16 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 	b.WriteString("title: " + yamlQuote(name) + "\n")
 	b.WriteString("type: " + yamlQuote(sh.TargetType) + "\n")
 	b.WriteString("updated_at: " + yamlQuote(time.UnixMilli(updatedAt).UTC().Format(time.RFC3339)) + "\n")
-	b.WriteString("url: " + yamlQuote(origin+"/s/"+sh.Token) + "\n")
-	b.WriteString("llms_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms.txt") + "\n")
-	b.WriteString("llms_full_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms-full.txt") + "\n")
+	b.WriteString("url: " + yamlQuote(origin+"/s/"+shareKey) + "\n")
+	b.WriteString("llms_txt: " + yamlQuote(origin+"/s/"+shareKey+"/llms.txt") + "\n")
+	b.WriteString("llms_full_txt: " + yamlQuote(origin+"/s/"+shareKey+"/llms-full.txt") + "\n")
 	b.WriteString("---\n\n")
 	b.WriteString("# " + name + "\n\n")
 	if strings.TrimSpace(desc) != "" {
 		b.WriteString("> " + strings.ReplaceAll(strings.TrimSpace(desc), "\n", "\n> ") + "\n\n")
 	}
 	b.WriteString("## 目录\n\n")
-	writeShareTreeMarkdown(&b, nodes, origin+"/s/"+sh.Token)
+	writeShareTreeMarkdown(&b, nodes, origin+"/s/"+shareKey)
 	return b.String(), http.StatusOK, ""
 }
 
@@ -389,7 +391,7 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := s.requestOrigin(r)
-	shareBase := origin + "/s/" + sh.Token
+	shareBase := origin + "/s/" + sh.publicKey()
 	var b strings.Builder
 	isCollection := sh.TargetType == "repo" || s.shareHasChildren(sh)
 	if isCollection {
@@ -444,7 +446,7 @@ func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := s.requestOrigin(r)
-	shareBase := origin + "/s/" + sh.Token
+	shareBase := origin + "/s/" + sh.publicKey()
 	nodes, err := s.shareTreeNodes(sh)
 	if err != nil {
 		serverError(w, r, err)
@@ -896,8 +898,9 @@ func (s *Server) serveSitemapXML(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, sh := range shares {
+			shareKey := sh.publicKey()
 			urls = append(urls, sitemapURL{
-				Loc:     origin + "/s/" + sh.Token,
+				Loc:     origin + "/s/" + shareKey,
 				LastMod: time.UnixMilli(sh.UpdatedAt).UTC().Format(time.RFC3339),
 			})
 			if sh.TargetType == "repo" || s.shareHasChildren(sh) {
@@ -908,7 +911,7 @@ func (s *Server) serveSitemapXML(w http.ResponseWriter, r *http.Request) {
 				for _, n := range nodes {
 					if n.Type == "doc" || n.Type == "table" {
 						urls = append(urls, sitemapURL{
-							Loc:     origin + "/s/" + sh.Token + "/" + n.ID,
+							Loc:     origin + "/s/" + shareKey + "/" + n.ID,
 							LastMod: time.UnixMilli(n.UpdatedAt).UTC().Format(time.RFC3339),
 						})
 					}
@@ -953,7 +956,7 @@ func (s *Server) serveRootLLMsTxt(w http.ResponseWriter, r *http.Request) {
 			} else {
 				title = shareNodeDisplayTitle(sh.NodeType, title)
 			}
-			b.WriteString(fmt.Sprintf("- [%s](%s/s/%s.md)\n", title, origin, sh.Token))
+			b.WriteString(fmt.Sprintf("- [%s](%s/s/%s.md)\n", title, origin, sh.publicKey()))
 		}
 	}
 	w.Header().Set("X-Robots-Tag", "index, follow")

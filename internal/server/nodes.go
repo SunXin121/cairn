@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,79 @@ func nodeDisplayTitle(title, typ string) string {
 	default:
 		return "无标题文档"
 	}
+}
+
+func normalizeNodeTags(raw []string) ([]string, error) {
+	if len(raw) > 100 {
+		return nil, errStatus(http.StatusBadRequest, "标签数量最多 100 个")
+	}
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, t := range raw {
+		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if len(t) > 200 {
+			return nil, errStatus(http.StatusBadRequest, "单个标签长度不能超过 200 字符")
+		}
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func loadNodeTags(q querier, nodeID string) ([]string, error) {
+	tags := []string{}
+	rows, err := q.Query(`SELECT tag FROM node_tags WHERE node_id = ? ORDER BY tag`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		tags = append(tags, t)
+	}
+	return tags, rows.Err()
+}
+
+func loadNodeTagsBatch(q querier, ids []string) map[string][]string {
+	out := map[string][]string{}
+	if len(ids) == 0 {
+		return out
+	}
+	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := q.Query(`SELECT node_id, tag FROM node_tags WHERE node_id IN (`+ph+`) ORDER BY tag`, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nid, tag string
+		if rows.Scan(&nid, &tag) == nil {
+			out[nid] = append(out[nid], tag)
+		}
+	}
+	return out
+}
+
+func replaceNodeTagsTx(tx *sql.Tx, nodeID string, tags []string) error {
+	if _, err := tx.Exec(`DELETE FROM node_tags WHERE node_id = ?`, nodeID); err != nil {
+		return err
+	}
+	for _, tag := range tags {
+		if _, err := tx.Exec(`INSERT INTO node_tags(node_id, tag) VALUES(?, ?)`, nodeID, tag); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // nodeParentPaths resolves "外层目录 / 父目录" strings for a bounded slice of node IDs.
@@ -63,8 +137,8 @@ var nodeTypes = map[string]bool{"doc": true, "table": true}
 
 func (s *Server) loadNode(q querier, id string) (*Node, error) {
 	var n Node
-	err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, sort, created_at, updated_at FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Sort, &n.CreatedAt, &n.UpdatedAt)
+	err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &n.CreatedAt, &n.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +147,14 @@ func (s *Server) loadNode(q querier, id string) (*Node, error) {
 
 func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		RepoID   string  `json:"repo_id"`
-		ParentID *string `json:"parent_id"`
-		Type     string  `json:"type"`
-		Title    string  `json:"title"`
-		Markdown string  `json:"markdown"`
+		RepoID     string         `json:"repo_id"`
+		ParentID   *string        `json:"parent_id"`
+		Type       string         `json:"type"`
+		Title      string         `json:"title"`
+		Icon       string         `json:"icon"`
+		Tags       []string       `json:"tags"`
+		Properties map[string]any `json:"properties"`
+		Markdown   string         `json:"markdown"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
@@ -94,12 +171,40 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "知识库不存在")
 		return
 	}
+	tags, err := normalizeNodeTags(in.Tags)
+	if err != nil {
+		writeError(w, err, r)
+		return
+	}
+	propsJSON := "{}"
+	if len(in.Properties) > 0 {
+		b, merr := json.Marshal(in.Properties)
+		if merr != nil {
+			httpError(w, http.StatusBadRequest, "属性格式错误")
+			return
+		}
+		propsJSON = string(b)
+	}
+	icon := strings.TrimSpace(in.Icon)
+	if len(icon) > 512 {
+		httpError(w, http.StatusBadRequest, "图标长度超出限制")
+		return
+	}
 	if in.ParentID != nil && *in.ParentID == "" {
 		in.ParentID = nil
 	}
-	n := Node{ID: newID(), RepoID: in.RepoID, ParentID: in.ParentID, Type: in.Type, Title: strings.TrimSpace(in.Title), CreatedAt: now()}
+	n := Node{
+		ID:        newID(),
+		RepoID:    in.RepoID,
+		ParentID:  in.ParentID,
+		Type:      in.Type,
+		Title:     strings.TrimSpace(in.Title),
+		Icon:      icon,
+		Tags:      tags,
+		CreatedAt: now(),
+	}
 	n.UpdatedAt = n.CreatedAt
-	err := s.withTx(func(tx *sql.Tx) error {
+	err = s.withTx(func(tx *sql.Tx) error {
 		if in.ParentID != nil {
 			p, err := s.loadNode(tx, *in.ParentID)
 			if err != nil || p.RepoID != in.RepoID || !nodeTypes[p.Type] {
@@ -109,9 +214,14 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(`SELECT COALESCE(MAX(sort), 0) + 1 FROM nodes WHERE repo_id = ? AND parent_id IS ?`, n.RepoID, n.ParentID).Scan(&n.Sort); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
-			n.ID, n.RepoID, n.ParentID, n.Type, n.Title, n.Sort, n.CreatedAt, n.UpdatedAt); err != nil {
+		if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			n.ID, n.RepoID, n.ParentID, n.Type, n.Title, n.Icon, propsJSON, n.Sort, n.CreatedAt, n.UpdatedAt); err != nil {
 			return err
+		}
+		if len(tags) > 0 {
+			if err := replaceNodeTagsTx(tx, n.ID, tags); err != nil {
+				return err
+			}
 		}
 		switch n.Type {
 		case "doc":
@@ -126,7 +236,8 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			// tables are found by title in search
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,'')`, n.ID, n.Title); err != nil {
+			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
+				n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
 				return err
 			}
 		}
@@ -149,27 +260,44 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
 		Title *string `json:"title"`
+		Icon  *string `json:"icon"`
 	}
-	if err := readJSON(r, &in); err != nil || in.Title == nil {
+	if err := readJSON(r, &in); err != nil || (in.Title == nil && in.Icon == nil) {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	title := strings.TrimSpace(*in.Title)
+	if in.Icon != nil && len(strings.TrimSpace(*in.Icon)) > 512 {
+		httpError(w, http.StatusBadRequest, "图标长度超出限制")
+		return
+	}
 	var n *Node
 	err := s.withTx(func(tx *sql.Tx) error {
 		var err error
 		if n, err = s.loadNode(tx, id); err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if err := renameLinks(tx, id, n.Type, n.Title, title); err != nil {
+		if in.Title != nil {
+			title := strings.TrimSpace(*in.Title)
+			if err := renameLinks(tx, id, n.Type, n.Title, title); err != nil {
+				return err
+			}
+			n.Title = title
+		}
+		if in.Icon != nil {
+			n.Icon = strings.TrimSpace(*in.Icon)
+		}
+		n.UpdatedAt = now()
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+			n.Title, n.Icon, n.UpdatedAt, id); err != nil {
 			return err
 		}
-		n.Title, n.UpdatedAt = title, now()
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, n.Title, n.UpdatedAt, id); err != nil {
-			return err
+		if in.Title != nil {
+			if _, err := tx.Exec(`UPDATE docs_fts SET title_seg = ? WHERE node_id = ?`, tokenizeForFTS(n.Title), id); err != nil {
+				return err
+			}
 		}
-		_, err = tx.Exec(`UPDATE docs_fts SET title = ? WHERE node_id = ?`, n.Title, id)
-		return err
+		n.Tags, _ = loadNodeTags(tx, id)
+		return nil
 	})
 	if err != nil {
 		writeError(w, err, r)
@@ -251,6 +379,12 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 						return err
 					}
 				}
+				if _, err := tx.Exec(`UPDATE docs_fts SET repo_id = ? WHERE node_id = ?`, targetRepo, subID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE records_fts SET repo_id = ? WHERE table_id = ?`, targetRepo, subID); err != nil {
+					return err
+				}
 				if err := rewriteLinkRepo(tx, subID, oldRepo, targetRepo); err != nil {
 					return err
 				}
@@ -318,6 +452,14 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !nodeTypes[orig.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
+		var rawProps string
+		if err := tx.QueryRow(`SELECT properties FROM nodes WHERE id = ?`, orig.ID).Scan(&rawProps); err != nil {
+			rawProps = "{}"
+		}
+		origTags, err := loadNodeTags(tx, orig.ID)
+		if err != nil {
+			return err
+		}
 		t := now()
 		var nextSort sql.NullFloat64
 		if err := tx.QueryRow(`SELECT MIN(sort) FROM nodes WHERE repo_id = ? AND parent_id IS ? AND sort > ? AND deleted_at IS NULL`,
@@ -335,13 +477,20 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 			ParentID:  orig.ParentID,
 			Type:      orig.Type,
 			Title:     baseTitle + " (副本)",
+			Icon:      orig.Icon,
+			Tags:      origTags,
 			Sort:      newSort,
 			CreatedAt: t,
 			UpdatedAt: t,
 		}
-		if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
-			copyNode.ID, copyNode.RepoID, copyNode.ParentID, copyNode.Type, copyNode.Title, copyNode.Sort, copyNode.CreatedAt, copyNode.UpdatedAt); err != nil {
+		if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			copyNode.ID, copyNode.RepoID, copyNode.ParentID, copyNode.Type, copyNode.Title, copyNode.Icon, rawProps, copyNode.Sort, copyNode.CreatedAt, copyNode.UpdatedAt); err != nil {
 			return err
+		}
+		if len(origTags) > 0 {
+			if err := replaceNodeTagsTx(tx, copyNode.ID, origTags); err != nil {
+				return err
+			}
 		}
 		switch orig.Type {
 		case "doc":
@@ -402,7 +551,8 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,'')`, copyNode.ID, copyNode.Title); err != nil {
+			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
+				copyNode.ID, copyNode.RepoID, tokenizeForFTS(copyNode.Title)); err != nil {
 				return err
 			}
 			if err := queueTableIndex(tx, copyNode.ID, t); err != nil {
@@ -419,7 +569,7 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listPins(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at, n.clipped
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
 FROM pins p
 JOIN nodes n ON n.id = p.node_id
 JOIN repos r ON r.id = n.repo_id
@@ -434,7 +584,7 @@ ORDER BY p.sort ASC, p.created_at DESC`)
 	for rows.Next() {
 		var d RecentDoc
 		var clipped int
-		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Type, &d.UpdatedAt, &clipped); err != nil {
+		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped); err != nil {
 			rows.Close()
 			serverError(w, r, err)
 			return
@@ -449,8 +599,10 @@ ORDER BY p.sort ASC, p.created_at DESC`)
 		return
 	}
 	paths := nodeParentPaths(s.roDB(), aliveIDs)
+	tagsByID := loadNodeTagsBatch(s.roDB(), aliveIDs)
 	for i := range out {
 		out[i].Path = paths[out[i].ID]
+		out[i].Tags = tagsByID[out[i].ID]
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -486,6 +638,46 @@ func (s *Server) removePin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok(w)
+}
+
+type TagCount struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+	q := `SELECT nt.tag, COUNT(*) AS cnt
+FROM node_tags nt
+JOIN nodes n ON n.id = nt.node_id
+JOIN repos rp ON rp.id = n.repo_id
+WHERE n.deleted_at IS NULL AND rp.deleted_at IS NULL`
+	var args []any
+	if repoID != "" {
+		q += ` AND n.repo_id = ?`
+		args = append(args, repoID)
+	}
+	q += ` GROUP BY nt.tag ORDER BY cnt DESC, nt.tag ASC`
+	rows, err := s.roDB().Query(q, args...)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
+	defer rows.Close()
+	out := []TagCount{}
+	for rows.Next() {
+		var tc TagCount
+		if err := rows.Scan(&tc.Tag, &tc.Count); err != nil {
+			serverError(w, r, err)
+			return
+		}
+		out = append(out, tc)
+	}
+	if err := rows.Err(); err != nil {
+		serverError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": out})
 }
 
 // descendantIDs returns id plus all descendants (including already-deleted ones when onlyAlive=false).
@@ -528,6 +720,9 @@ func softDeleteNodeTx(tx *sql.Tx, id string) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ?`, x); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id = ?`, x); err != nil {

@@ -276,9 +276,10 @@ func mcpToolCatalog() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query":   map[string]any{"type": "string", "description": "搜索关键词"},
+					"query":   map[string]any{"type": "string", "description": "搜索关键词（支持 1 字及多字中文分词与英文前缀匹配；传空配合 tag 可按标签列举）"},
 					"repo_id": map[string]any{"type": "string", "description": "可选：限定在某个知识库 ID 内搜索"},
 					"type":    map[string]any{"type": "string", "enum": []string{"doc", "table"}, "description": "可选：限定节点类型"},
+					"tag":     map[string]any{"type": "string", "description": "可选：按标签名过滤"},
 					"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "返回条数上限（默认 20）"},
 				},
 				"required": []string{"query"},
@@ -542,12 +543,17 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 			Query  string `json:"query"`
 			RepoID string `json:"repo_id"`
 			Type   string `json:"type"`
+			Tag    string `json:"tag"`
 			Limit  int    `json:"limit"`
 		}
-		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.Query) == "" {
-			return mcpToolError("请提供非空的 query 参数"), 0, ""
+		if json.Unmarshal(rawArgs, &in) != nil {
+			return mcpToolError("参数格式错误"), 0, ""
 		}
 		q := strings.TrimSpace(in.Query)
+		tag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.Tag), "#"))
+		if q == "" && tag == "" {
+			return mcpToolError("请提供非空的 query 或 tag 参数"), 0, ""
+		}
 		if runes := []rune(q); len(runes) > 200 {
 			q = string(runes[:200])
 		}
@@ -555,42 +561,46 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		if limit <= 0 || limit > 50 {
 			limit = 20
 		}
-		hits, err := s.searchDocs(q, strings.TrimSpace(in.RepoID), strings.TrimSpace(in.Type))
+		hits, err := s.searchAll(q, strings.TrimSpace(in.RepoID), strings.TrimSpace(in.Type), tag)
 		if err != nil {
 			return mcpToolError("搜索失败"), 0, ""
 		}
 		type item struct {
-			ID        string `json:"id"`
-			Title     string `json:"title"`
-			Type      string `json:"type"`
-			RepoID    string `json:"repo_id"`
-			RepoName  string `json:"repo_name"`
-			URL       string `json:"url"`
-			Snippet   string `json:"snippet"`
-			UpdatedAt int64  `json:"updated_at"`
+			ID          string   `json:"id"`
+			Title       string   `json:"title"`
+			Type        string   `json:"type"`
+			Tags        []string `json:"tags,omitempty"`
+			RepoID      string   `json:"repo_id"`
+			RepoName    string   `json:"repo_name"`
+			URL         string   `json:"url"`
+			Snippet     string   `json:"snippet"`
+			RecordID    string   `json:"record_id,omitempty"`
+			RecordTitle string   `json:"record_title,omitempty"`
+			UpdatedAt   int64    `json:"updated_at"`
 		}
 		results := make([]item, 0, limit)
 		cleanHL := strings.NewReplacer("\x01", "", "\x02", "")
 		for _, h := range hits {
-			if in.RepoID != "" && h.RepoID != in.RepoID {
-				continue
-			}
-			if in.Type != "" && h.Type != in.Type {
-				continue
-			}
 			seg := "d"
 			if h.Type == "table" {
 				seg = "t"
 			}
+			itemURL := fmt.Sprintf("%s/r/%s/%s/%s", origin, h.RepoID, seg, h.ID)
+			if h.RecordID != "" {
+				itemURL += "?record=" + h.RecordID
+			}
 			results = append(results, item{
-				ID:        h.ID,
-				Title:     shareNodeDisplayTitle(h.Type, h.Title),
-				Type:      h.Type,
-				RepoID:    h.RepoID,
-				RepoName:  h.RepoName,
-				URL:       fmt.Sprintf("%s/r/%s/%s/%s", origin, h.RepoID, seg, h.ID),
-				Snippet:   cleanHL.Replace(h.Snippet),
-				UpdatedAt: h.UpdatedAt,
+				ID:          h.ID,
+				Title:       shareNodeDisplayTitle(h.Type, h.Title),
+				Type:        h.Type,
+				Tags:        h.Tags,
+				RepoID:      h.RepoID,
+				RepoName:    h.RepoName,
+				URL:         itemURL,
+				Snippet:     cleanHL.Replace(h.Snippet),
+				RecordID:    h.RecordID,
+				RecordTitle: h.RecordTitle,
+				UpdatedAt:   h.UpdatedAt,
 			})
 			if len(results) >= limit {
 				break
@@ -662,7 +672,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		}), 0, ""
 
 	case "list_repos":
-		rows, err := s.roDB().Query(`SELECT r.id, r.name, r.description, r.icon, r.sort, r.created_at, r.updated_at,
+		rows, err := s.roDB().Query(`SELECT r.id, r.name, r.description, r.icon, ` + repoHomeDocExpr + `, r.sort, r.created_at, r.updated_at,
   (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
 FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		if err != nil {
@@ -672,7 +682,7 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		repos := []Repo{}
 		for rows.Next() {
 			var x Repo
-			if err := rows.Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount); err != nil {
+			if err := rows.Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.HomeDocID, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount); err != nil {
 				return mcpToolError("读取知识库列表失败"), 0, ""
 			}
 			repos = append(repos, x)
@@ -870,7 +880,8 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 				if err := initTable(tx, n.ID, n.CreatedAt); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,'')`, n.ID, n.Title); err != nil {
+				if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
+					n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
 					return err
 				}
 			}
@@ -983,7 +994,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 				if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, n.Title, n.UpdatedAt, n.ID); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`UPDATE docs_fts SET title = ? WHERE node_id = ?`, n.Title, n.ID); err != nil {
+				if _, err := tx.Exec(`UPDATE docs_fts SET title_seg = ? WHERE node_id = ?`, tokenizeForFTS(n.Title), n.ID); err != nil {
 					return err
 				}
 			}

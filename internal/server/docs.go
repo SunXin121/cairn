@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -16,24 +17,56 @@ const (
 
 type Doc struct {
 	Node
-	Markdown         string `json:"markdown"`
-	ContentUpdatedAt int64  `json:"content_updated_at"`
+	Icon             string         `json:"icon"`
+	Tags             []string       `json:"tags"`
+	Properties       map[string]any `json:"properties"`
+	Markdown         string         `json:"markdown"`
+	ContentUpdatedAt int64          `json:"content_updated_at"`
 }
 
-func (s *Server) loadDoc(id string) (*Doc, error) {
-	n, err := s.loadNode(s.roDB(), id)
+func parseNodeProperties(raw string) map[string]any {
+	out := map[string]any{}
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+func (s *Server) loadDocQ(q querier, id string) (*Doc, error) {
+	var n Node
+	var rawProps string
+	err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at
+FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &rawProps, &n.Sort, &n.CreatedAt, &n.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	if n.Type != "doc" {
 		return nil, sql.ErrNoRows
 	}
-	d := &Doc{Node: *n}
-	err = s.roDB().QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.ContentUpdatedAt)
+	tags, err := loadNodeTags(q, id)
+	if err != nil {
+		return nil, err
+	}
+	n.Tags = tags
+	d := &Doc{
+		Node:       n,
+		Icon:       n.Icon,
+		Tags:       tags,
+		Properties: parseNodeProperties(rawProps),
+	}
+	err = q.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.ContentUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
 	return d, err
+}
+
+func (s *Server) loadDoc(id string) (*Doc, error) {
+	return s.loadDocQ(s.roDB(), id)
 }
 
 func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
@@ -48,33 +81,85 @@ func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// saveDoc stores markdown (and optionally title). If base_updated_at is given and does not
-// match the stored value, it returns 409 unless force is set — protects against editing
-// the same document from two tabs.
+// saveDoc stores markdown/delta, title, and/or document metadata (icon, tags, properties).
+// If base_updated_at is given and does not match the stored content timestamp, it returns
+// 409 unless force is set — protects against editing the same document from two tabs.
 func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
-		Markdown       *string `json:"markdown"`
-		Delta          *string `json:"delta"`
-		DeltaBaseLen   *int    `json:"delta_base_len"`
-		DeltaTargetLen *int    `json:"delta_target_len"`
-		Title          *string `json:"title"`
-		BaseUpdatedAt  *int64  `json:"base_updated_at"`
-		Force          bool    `json:"force"`
-		Snapshot       bool    `json:"snapshot"`
+		Markdown       *string         `json:"markdown"`
+		Delta          *string         `json:"delta"`
+		DeltaBaseLen   *int            `json:"delta_base_len"`
+		DeltaTargetLen *int            `json:"delta_target_len"`
+		Title          *string         `json:"title"`
+		Icon           *string         `json:"icon"`
+		Tags           *[]string       `json:"tags"`
+		Properties     json.RawMessage `json:"properties"`
+		BaseUpdatedAt  *int64          `json:"base_updated_at"`
+		Force          bool            `json:"force"`
+		Snapshot       bool            `json:"snapshot"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	if in.Icon != nil && len(strings.TrimSpace(*in.Icon)) > 512 {
+		httpError(w, http.StatusBadRequest, "图标长度超出限制")
+		return
+	}
+	var normTags []string
+	if in.Tags != nil {
+		var terr error
+		normTags, terr = normalizeNodeTags(*in.Tags)
+		if terr != nil {
+			writeError(w, terr, r)
+			return
+		}
+	}
+	var nextPropsMap map[string]any
+	var nextPropsJSON string
+	hasPropsUpdate := false
+	if len(in.Properties) > 0 {
+		hasPropsUpdate = true
+		trimmed := strings.TrimSpace(string(in.Properties))
+		if trimmed == "null" {
+			nextPropsMap = map[string]any{}
+			nextPropsJSON = "{}"
+		} else {
+			if !strings.HasPrefix(trimmed, "{") || json.Unmarshal(in.Properties, &nextPropsMap) != nil || nextPropsMap == nil {
+				httpError(w, http.StatusBadRequest, "文档属性格式错误")
+				return
+			}
+			b, merr := json.Marshal(nextPropsMap)
+			if merr != nil || len(b) > 64<<10 {
+				httpError(w, http.StatusBadRequest, "文档属性超出大小限制")
+				return
+			}
+			nextPropsJSON = string(b)
+		}
+	}
+
 	errConflict := errors.New("conflict")
-	var n *Node
-	var t, conflictAt int64
+	var (
+		n            *Node
+		retUpdatedAt int64
+		conflictAt   int64
+		finalIcon    string
+		finalTags    []string
+		finalProps   map[string]any
+	)
+	contentOrTitleSave := in.Markdown != nil || in.Delta != nil || in.Title != nil || in.Snapshot
+
 	err := s.withTx(func(tx *sql.Tx) error {
-		var err error
-		if n, err = s.loadNode(tx, id); err != nil || n.Type != "doc" {
+		var rawProps string
+		var nodeObj Node
+		if err := tx.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at
+FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
+			Scan(&nodeObj.ID, &nodeObj.RepoID, &nodeObj.ParentID, &nodeObj.Type, &nodeObj.Title, &nodeObj.Icon, &rawProps, &nodeObj.Sort, &nodeObj.CreatedAt, &nodeObj.UpdatedAt); err != nil || nodeObj.Type != "doc" {
 			return errStatus(http.StatusNotFound, "文档不存在")
 		}
+		n = &nodeObj
+
 		var md string
 		var contentUpdated int64
 		if err := tx.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&md, &contentUpdated); err != nil {
@@ -84,10 +169,52 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 			conflictAt = contentUpdated
 			return errConflict
 		}
-		t = now()
+
+		finalIcon = n.Icon
+		if in.Icon != nil {
+			finalIcon = strings.TrimSpace(*in.Icon)
+		}
+		propsJSON := rawProps
+		if hasPropsUpdate {
+			propsJSON = nextPropsJSON
+			finalProps = nextPropsMap
+		} else {
+			finalProps = parseNodeProperties(rawProps)
+		}
+
+		if in.Tags != nil {
+			if err := replaceNodeTagsTx(tx, id, normTags); err != nil {
+				return err
+			}
+			finalTags = normTags
+		} else {
+			var terr error
+			finalTags, terr = loadNodeTags(tx, id)
+			if terr != nil {
+				return terr
+			}
+		}
+
+		nowTS := now()
+		if !contentOrTitleSave {
+			// Metadata-only update (icon, tags, properties): keep doc_contents.updated_at intact
+			// so an active editor autosave timer does not falsely conflict with itself.
+			if _, err := tx.Exec(`UPDATE nodes SET icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+				finalIcon, propsJSON, nowTS, id); err != nil {
+				return err
+			}
+			if err := touchRepo(tx, n.RepoID, nowTS); err != nil {
+				return err
+			}
+			retUpdatedAt = contentUpdated
+			return nil
+		}
+
+		t := nowTS
 		if t <= contentUpdated {
 			t = contentUpdated + 1 // keep updated_at strictly increasing for conflict detection
 		}
+		retUpdatedAt = t
 		oldTitle := n.Title
 		if in.Title != nil {
 			n.Title = strings.TrimSpace(*in.Title)
@@ -108,7 +235,8 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		n.UpdatedAt = t
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, n.Title, t, id); err != nil {
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+			n.Title, finalIcon, propsJSON, t, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, md, t, id); err != nil {
@@ -141,7 +269,13 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"updated_at": t, "title": n.Title})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated_at": retUpdatedAt,
+		"title":      n.Title,
+		"icon":       finalIcon,
+		"tags":       finalTags,
+		"properties": finalProps,
+	})
 }
 
 type Version struct {
@@ -244,18 +378,20 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 type RecentDoc struct {
-	ID        string `json:"id"`
-	RepoID    string `json:"repo_id"`
-	RepoName  string `json:"repo_name"`
-	Path      string `json:"path,omitempty"`
-	Title     string `json:"title"`
-	Type      string `json:"type"`
-	Clipped   bool   `json:"clipped,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	ID        string   `json:"id"`
+	RepoID    string   `json:"repo_id"`
+	RepoName  string   `json:"repo_name"`
+	Path      string   `json:"path,omitempty"`
+	Title     string   `json:"title"`
+	Icon      string   `json:"icon,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Type      string   `json:"type"`
+	Clipped   bool     `json:"clipped,omitempty"`
+	UpdatedAt int64    `json:"updated_at"`
 }
 
 func (s *Server) recentDocs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at, n.clipped
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
 FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 30`)
 	if err != nil {
@@ -267,7 +403,7 @@ WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NU
 	for rows.Next() {
 		var d RecentDoc
 		var clipped int
-		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Type, &d.UpdatedAt, &clipped); err != nil {
+		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped); err != nil {
 			rows.Close()
 			serverError(w, r, err)
 			return
@@ -282,8 +418,10 @@ WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NU
 		return
 	}
 	paths := nodeParentPaths(s.roDB(), ids)
+	tagsByID := loadNodeTagsBatch(s.roDB(), ids)
 	for i := range out {
 		out[i].Path = paths[out[i].ID]
+		out[i].Tags = tagsByID[out[i].ID]
 	}
 	writeJSON(w, http.StatusOK, out)
 }

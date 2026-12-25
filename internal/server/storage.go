@@ -65,6 +65,8 @@ func (s *Server) syncAttachmentRefs() error {
 			switch it.kind {
 			case "repo":
 				qerr = tx.QueryRow(`SELECT icon FROM repos WHERE id = ?`, it.id).Scan(&text)
+			case "node":
+				qerr = tx.QueryRow(`SELECT icon FROM nodes WHERE id = ?`, it.id).Scan(&text)
 			case "doc":
 				qerr = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, it.id).Scan(&text)
 			case "ver":

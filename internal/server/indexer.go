@@ -3,22 +3,21 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Full-text indexing of long documents is deferred. Rebuilding the trigram index of a
-// document costs about 2 s per million characters while holding the write lock, far too
-// much for an autosave every few seconds. Short documents are indexed inside the save;
-// long ones are queued in fts_pending (so a restart does not lose the work) and indexed
-// once they have not been saved for ftsQuietPeriod.
+// Full-text indexing of long documents is deferred. Short documents are indexed inside
+// the save transaction; long ones are queued in fts_pending (surviving restarts) and
+// indexed once they have been quiet for ftsQuietPeriod.
 
 const (
-	ftsInlineBytes = 64 << 10
-	ftsQuietPeriod = 10 * time.Second
-	// tables are indexed this long after their last edit
+	ftsInlineBytes  = 64 << 10
+	ftsQuietPeriod  = 10 * time.Second
 	tableIndexDelay = 3 * time.Second
 )
 
@@ -40,10 +39,16 @@ func indexDoc(tx *sql.Tx, id, title, md string, t int64) error {
 }
 
 func reindexDoc(tx *sql.Tx, id, title, md string) error {
+	var repoID string
+	if err := tx.QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,?)`, id, title, searchableText(md))
+	bodyRaw := searchableText(md)
+	_, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,?,?)`,
+		id, repoID, tokenizeForFTS(title), tokenizeForFTS(bodyRaw), bodyRaw)
 	return err
 }
 
@@ -61,9 +66,9 @@ func (s *Server) indexLoop() {
 	}
 }
 
-// indexPending indexes the queued documents whose quiet period ended before `at`.
+// indexPending indexes the queued documents and tables whose quiet period ended before `at`.
 func (s *Server) indexPending(at int64) {
-	rows, err := s.db.Query(`SELECT node_id FROM fts_pending WHERE due_at <= ? ORDER BY due_at LIMIT 20`, at)
+	rows, err := s.roDB().Query(`SELECT node_id FROM fts_pending WHERE due_at <= ? ORDER BY due_at LIMIT 20`, at)
 	if err != nil {
 		log.Printf("search index: %v", err)
 		return
@@ -104,29 +109,32 @@ func (s *Server) indexOne(id string, at int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
-	var typ, title string
-	err = tx.QueryRow(`SELECT type, title FROM nodes WHERE id = ?`, id).Scan(&typ, &title)
-	if err == sql.ErrNoRows {
-		return tx.Commit() // purged meanwhile
+	var typ, title, repoID string
+	var deletedAt sql.NullInt64
+	err = tx.QueryRow(`SELECT type, title, repo_id, deleted_at FROM nodes WHERE id = ?`, id).Scan(&typ, &title, &repoID, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid {
+		_, _ = tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id)
+		_, _ = tx.Exec(`DELETE FROM records_fts WHERE table_id = ?`, id)
+		return tx.Commit()
 	} else if err != nil {
 		return err
 	}
 	if typ == "table" {
-		body, err := tableSearchText(tx, id)
-		if err != nil {
-			return err
-		}
 		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,?)`, id, title, body); err != nil {
+		if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
+			id, repoID, tokenizeForFTS(title)); err != nil {
+			return err
+		}
+		if err := indexTableRecords(tx, id); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 	var md string
 	err = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, id).Scan(&md)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return tx.Commit()
 	} else if err != nil {
 		return err
@@ -137,137 +145,190 @@ func (s *Server) indexOne(id string, at int64) error {
 	return tx.Commit()
 }
 
-// queueTableIndex schedules a table's records for full-text indexing. Tables are edited
-// in bursts of small ops, so the index is always rebuilt later, off the request.
+// queueTableIndex schedules a table's records for incremental row-level full-text indexing.
 func queueTableIndex(tx *sql.Tx, id string, t int64) error {
 	_, err := tx.Exec(`INSERT INTO fts_pending(node_id, due_at) VALUES(?, ?) ON CONFLICT(node_id) DO UPDATE SET due_at = excluded.due_at`,
 		id, t+tableIndexDelay.Milliseconds())
 	return err
 }
 
-// tableSearchText is what search sees of a table: one line per record with the values of
-// its text-like fields and the names of the chosen options. Using bt_record_search, only
-// rows modified since the last index pass (`dirty = 1`) have their JSON decoded.
-func tableSearchText(tx *sql.Tx, id string) (string, error) {
-	rows, err := tx.Query(`SELECT id, type, options FROM bt_fields WHERE table_node_id = ? ORDER BY sort, rowid`, id)
+type indexableField struct {
+	id        string
+	typ       string
+	isPrimary bool
+	choices   map[string]string // select / multiselect: choice id → name
+}
+
+func loadIndexableFields(q querier, tableID string) ([]indexableField, error) {
+	rows, err := q.Query(`SELECT id, type, options FROM bt_fields WHERE table_node_id = ? ORDER BY sort, rowid`, tableID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	type field struct {
-		id      string
-		choices map[string]string // select / multiselect: choice id → name
-	}
-	var fields []field
+	defer rows.Close()
+	var fields []indexableField
+	idx := 0
 	for rows.Next() {
 		var fid, typ, opts string
 		if err := rows.Scan(&fid, &typ, &opts); err != nil {
-			rows.Close()
-			return "", err
+			return nil, err
 		}
+		isPrimary := idx == 0
+		idx++
 		switch typ {
-		case "text", "longtext", "url", "phone", "email", "number":
-			fields = append(fields, field{id: fid})
+		case "text", "longtext", "url", "phone", "email", "date", "number", "rating", "progress", "attachment":
+			fields = append(fields, indexableField{id: fid, typ: typ, isPrimary: isPrimary})
 		case "select", "multiselect":
 			var o struct {
 				Choices []struct{ ID, Name string } `json:"choices"`
 			}
-			json.Unmarshal([]byte(opts), &o)
-			f := field{id: fid, choices: map[string]string{}}
+			_ = json.Unmarshal([]byte(opts), &o)
+			f := indexableField{id: fid, typ: typ, isPrimary: isPrimary, choices: map[string]string{}}
 			for _, c := range o.Choices {
 				f.choices[c.ID] = c.Name
 			}
 			fields = append(fields, f)
+		default:
+			if isPrimary {
+				fields = append(fields, indexableField{id: fid, typ: typ, isPrimary: true})
+			}
 		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
+	return fields, rows.Err()
+}
 
-	formatRecordLine := func(raw string) string {
-		var data map[string]any
-		if json.Unmarshal([]byte(raw), &data) != nil {
-			return ""
+func formatRecordSearchValues(fields []indexableField, seq int64, raw string) (titleRaw, lineRaw string) {
+	var data map[string]any
+	if json.Unmarshal([]byte(raw), &data) != nil {
+		return fmt.Sprintf("#%d", seq), ""
+	}
+	var line strings.Builder
+	wrote := false
+	put := func(s string, isPrimary bool) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
 		}
-		var line strings.Builder
-		wrote := false
-		put := func(s string) {
-			if s = strings.TrimSpace(s); s == "" {
-				return
-			}
-			if wrote {
-				line.WriteString(" · ")
-			}
-			line.WriteString(s)
-			wrote = true
+		if isPrimary && titleRaw == "" {
+			titleRaw = s
 		}
-		for _, f := range fields {
-			switch v := data[f.id].(type) {
-			case string:
-				if f.choices != nil {
-					put(f.choices[v])
-				} else {
-					put(v)
-				}
-			case float64:
-				put(strconv.FormatFloat(v, 'f', -1, 64))
-			case []any:
-				for _, x := range v {
-					if cid, ok := x.(string); ok && f.choices != nil {
-						put(f.choices[cid])
+		if wrote {
+			line.WriteString(" · ")
+		}
+		line.WriteString(s)
+		wrote = true
+	}
+	for _, f := range fields {
+		if f.typ == "autonumber" && f.isPrimary {
+			put(strconv.FormatInt(seq, 10), true)
+			continue
+		}
+		switch v := data[f.id].(type) {
+		case string:
+			if f.choices != nil {
+				put(f.choices[v], f.isPrimary)
+			} else {
+				put(v, f.isPrimary)
+			}
+		case float64:
+			if f.typ == "progress" {
+				put(strconv.FormatFloat(v*100, 'f', -1, 64)+"%", f.isPrimary)
+			} else {
+				put(strconv.FormatFloat(v, 'f', -1, 64), f.isPrimary)
+			}
+		case []any:
+			var parts []string
+			for _, x := range v {
+				switch item := x.(type) {
+				case string:
+					if f.choices != nil {
+						if name := strings.TrimSpace(f.choices[item]); name != "" {
+							parts = append(parts, name)
+						}
+					}
+				case map[string]any:
+					if f.typ == "attachment" {
+						if name, _ := item["name"].(string); strings.TrimSpace(name) != "" {
+							parts = append(parts, strings.TrimSpace(name))
+						}
 					}
 				}
 			}
+			if len(parts) > 0 {
+				put(strings.Join(parts, ", "), f.isPrimary)
+			}
 		}
-		return line.String()
+	}
+	if titleRaw == "" {
+		titleRaw = fmt.Sprintf("#%d", seq)
+	}
+	return titleRaw, line.String()
+}
+
+// indexTableRecords incrementally updates records_fts only for rows marked dirty in bt_record_search.
+func indexTableRecords(tx *sql.Tx, tableID string) error {
+	var repoID string
+	if err := tx.QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, tableID).Scan(&repoID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id NOT IN (SELECT id FROM bt_records WHERE table_node_id = ?)`, tableID, tableID); err != nil {
+		return err
+	}
+	fields, err := loadIndexableFields(tx, tableID)
+	if err != nil {
+		return err
 	}
 
-	dirtyRows, err := tx.Query(`SELECT s.record_id, r.data
+	dirtyRows, err := tx.Query(`SELECT s.record_id, s.seq, r.data
 FROM bt_record_search s
 JOIN bt_records r ON r.table_node_id = s.table_node_id AND r.id = s.record_id
-WHERE s.table_node_id = ? AND s.dirty = 1`, id)
+WHERE s.table_node_id = ? AND s.dirty = 1`, tableID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	type dirtyUpdate struct{ recID, line string }
+	type dirtyUpdate struct {
+		recID    string
+		titleRaw string
+		lineRaw  string
+	}
 	var updates []dirtyUpdate
 	for dirtyRows.Next() {
 		var recID, raw string
-		if err := dirtyRows.Scan(&recID, &raw); err != nil {
+		var seq int64
+		if err := dirtyRows.Scan(&recID, &seq, &raw); err != nil {
 			dirtyRows.Close()
-			return "", err
+			return err
 		}
-		updates = append(updates, dirtyUpdate{recID: recID, line: formatRecordLine(raw)})
+		titleRaw, lineRaw := formatRecordSearchValues(fields, seq, raw)
+		updates = append(updates, dirtyUpdate{recID: recID, titleRaw: titleRaw, lineRaw: lineRaw})
 	}
 	dirtyRows.Close()
 	if err := dirtyRows.Err(); err != nil {
-		return "", err
-	}
-	for _, u := range updates {
-		if _, err := tx.Exec(`UPDATE bt_record_search SET line = ?, dirty = 0 WHERE table_node_id = ? AND record_id = ?`, u.line, id, u.recID); err != nil {
-			return "", err
-		}
+		return err
 	}
 
-	rows, err = tx.Query(`SELECT line FROM bt_record_search WHERE table_node_id = ? AND line != '' ORDER BY sort, seq`, id)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			return "", err
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE bt_record_search SET line = ?, dirty = 0 WHERE table_node_id = ? AND record_id = ?`,
+			u.lineRaw, tableID, u.recID); err != nil {
+			return err
 		}
-		b.WriteString(line)
-		b.WriteByte('\n')
+		if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id = ?`, tableID, u.recID); err != nil {
+			return err
+		}
+		if u.lineRaw != "" {
+			if _, err := tx.Exec(`INSERT INTO records_fts(record_id, table_id, repo_id, title_seg, body_seg, title_raw, line_raw)
+VALUES(?,?,?,?,?,?,?)`,
+				u.recID, tableID, repoID, tokenizeForFTS(u.titleRaw), tokenizeForFTS(u.lineRaw), u.titleRaw, u.lineRaw); err != nil {
+				return err
+			}
+		}
 	}
-	return b.String(), rows.Err()
+	return nil
 }
 
-// backfillTableIndex queues every existing table once, for databases created before
-// table records were searchable.
+// backfillTableIndex queues every existing table once on startup if not yet indexed.
 func (s *Server) backfillTableIndex() error {
 	if _, done := s.getSetting("tables_indexed"); done {
 		return nil

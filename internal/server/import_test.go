@@ -112,9 +112,14 @@ func TestImportFolder(t *testing.T) {
 	}
 	gid, iid := guide["id"].(string), intro["id"].(string)
 
-	md := e.docMarkdown(iid)
-	if strings.Contains(md, "# 简介") || !strings.HasPrefix(md, "```yaml\ntags: [a, b]\n```") {
-		t.Fatalf("front matter / title heading: %q", md)
+	_, introDoc := e.do(e.admin, "GET", "/api/docs/"+iid, nil)
+	md := introDoc["markdown"].(string)
+	if strings.Contains(md, "# 简介") || strings.Contains(md, "```yaml") {
+		t.Fatalf("front matter / title heading should not leak into prose: %q", md)
+	}
+	gotTags, _ := introDoc["tags"].([]any)
+	if len(gotTags) != 2 || gotTags[0] != "a" || gotTags[1] != "b" {
+		t.Fatalf("expected front matter tags [a b], got %v", introDoc["tags"])
 	}
 	if !strings.Contains(md, "[guide](/r/"+repo+"/d/"+gid+"#part)") {
 		t.Fatalf("doc link: %q", md)

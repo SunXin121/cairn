@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/pins", a(s.listPins))
 	mux.Handle("PUT /api/pins/{id}", a(s.addPin))
 	mux.Handle("DELETE /api/pins/{id}", a(s.removePin))
+	mux.Handle("GET /api/tags", a(s.listTags))
 
 	mux.Handle("GET /api/docs/{id}", a(s.getDoc))
 	mux.Handle("PUT /api/docs/{id}", a(s.saveDoc))
@@ -186,6 +187,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/s/{token}/tree", s.shareTree)
 	mux.HandleFunc("GET /api/s/{token}/docs/{id}", s.shareDoc)
 	mux.HandleFunc("GET /api/s/{token}/tables/{id}", s.shareTable)
+	mux.HandleFunc("GET /api/s/{token}/search", s.shareSearch)
 	mux.HandleFunc("GET /api/s/{token}/llms.txt", s.shareLLMsTxt)
 	mux.HandleFunc("GET /api/s/{token}/llms-full.txt", s.shareLLMsFullTxt)
 

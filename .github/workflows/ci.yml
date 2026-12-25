@@ -23,7 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
-        run: test -z "$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)
+        run: test -z "$(gofmt -l cmd internal web)" || (gofmt -l cmd internal web; exit 1)
       - run: go vet ./cmd/... ./internal/... ./web
       - run: go test ./cmd/... ./internal/... ./web
 
@@ -40,6 +40,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -54,19 +55,18 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run test
-      - run: bun run build
-      - run: bun run build:firefox
-      - run: bun run lint:firefox
+          go-version-file: ../go.mod
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:firefox
+      - run: npm run lint:firefox
       - run: npm ci --prefix ../web --no-audit --no-fund
       - run: npm run build --prefix ../web
-      - run: bunx playwright install --with-deps chromium
-      - run: bun run test:browser
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser

@@ -12,6 +12,7 @@ type Repo struct {
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
 	Icon        string  `json:"icon"`
+	HomeDocID   string  `json:"home_doc_id"`
 	Sort        float64 `json:"sort"`
 	DocCount    int     `json:"doc_count"`
 	CreatedAt   int64   `json:"created_at"`
@@ -19,19 +20,23 @@ type Repo struct {
 }
 
 type Node struct {
-	ID        string  `json:"id"`
-	RepoID    string  `json:"repo_id"`
-	ParentID  *string `json:"parent_id"`
-	Type      string  `json:"type"`
-	Title     string  `json:"title"`
-	Sort      float64 `json:"sort"`
-	CreatedAt int64   `json:"created_at"`
-	UpdatedAt int64   `json:"updated_at"`
+	ID        string   `json:"id"`
+	RepoID    string   `json:"repo_id"`
+	ParentID  *string  `json:"parent_id"`
+	Type      string   `json:"type"`
+	Title     string   `json:"title"`
+	Icon      string   `json:"icon,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Sort      float64  `json:"sort"`
+	CreatedAt int64    `json:"created_at"`
+	UpdatedAt int64    `json:"updated_at"`
 }
+
+const repoHomeDocExpr = `COALESCE((SELECT h.id FROM nodes h WHERE h.id = r.home_doc_id AND h.repo_id = r.id AND h.type = 'doc' AND h.deleted_at IS NULL), '')`
 
 func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.roDB().Query(`
-SELECT r.id, r.name, r.description, r.icon, r.sort, r.created_at, r.updated_at,
+SELECT r.id, r.name, r.description, r.icon, ` + repoHomeDocExpr + `, r.sort, r.created_at, r.updated_at,
   (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
 FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 	if err != nil {
@@ -42,7 +47,7 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 	out := []Repo{}
 	for rows.Next() {
 		var x Repo
-		if err := rows.Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.HomeDocID, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount); err != nil {
 			serverError(w, r, err)
 			return
 		}
@@ -57,8 +62,10 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 
 func (s *Server) loadRepo(id string) (*Repo, error) {
 	var x Repo
-	err := s.roDB().QueryRow(`SELECT id, name, description, icon, sort, created_at, updated_at FROM repos WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.Sort, &x.CreatedAt, &x.UpdatedAt)
+	err := s.roDB().QueryRow(`SELECT r.id, r.name, r.description, r.icon, `+repoHomeDocExpr+`, r.sort, r.created_at, r.updated_at,
+  (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
+FROM repos r WHERE r.id = ? AND r.deleted_at IS NULL`, id).
+		Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.HomeDocID, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +88,7 @@ type repoInput struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
 	Icon        *string `json:"icon"`
+	HomeDocID   *string `json:"home_doc_id"`
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +136,29 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 	if in.Icon != nil {
 		x.Icon = *in.Icon
 	}
+	var homeDocPtr *string
+	if x.HomeDocID != "" {
+		cur := x.HomeDocID
+		homeDocPtr = &cur
+	}
+	if in.HomeDocID != nil {
+		hid := strings.TrimSpace(*in.HomeDocID)
+		if hid == "" {
+			homeDocPtr = nil
+			x.HomeDocID = ""
+		} else {
+			var docID string
+			if err := s.roDB().QueryRow(`SELECT id FROM nodes WHERE id = ? AND repo_id = ? AND type = 'doc' AND deleted_at IS NULL`, hid, id).Scan(&docID); err != nil {
+				httpError(w, http.StatusBadRequest, "导读首页文档不存在或不属于该知识库")
+				return
+			}
+			homeDocPtr = &hid
+			x.HomeDocID = hid
+		}
+	}
 	x.UpdatedAt = now()
-	if _, err := s.db.Exec(`UPDATE repos SET name=?, description=?, icon=?, updated_at=? WHERE id=?`, x.Name, x.Description, x.Icon, x.UpdatedAt, id); err != nil {
+	if _, err := s.db.Exec(`UPDATE repos SET name=?, description=?, icon=?, home_doc_id=?, updated_at=? WHERE id=?`,
+		x.Name, x.Description, x.Icon, homeDocPtr, x.UpdatedAt, id); err != nil {
 		serverError(w, r, err)
 		return
 	}
@@ -159,19 +188,48 @@ func (s *Server) repoTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) treeNodes(repoID string) ([]Node, error) {
-	rows, err := s.roDB().Query(`SELECT id, repo_id, parent_id, type, title, sort, created_at, updated_at FROM nodes
+	rows, err := s.roDB().Query(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at FROM nodes
 WHERE repo_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL ORDER BY sort, created_at`, repoID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []Node{}
+	idxByID := map[string]int{}
 	for rows.Next() {
 		var n Node
-		if err := rows.Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Sort, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		idxByID[n.ID] = len(out)
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		tagRows, err := s.roDB().Query(`SELECT nt.node_id, nt.tag
+FROM node_tags nt
+JOIN nodes n ON n.id = nt.node_id
+WHERE n.repo_id = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL
+ORDER BY nt.tag`, repoID)
+		if err != nil {
+			return nil, err
+		}
+		defer tagRows.Close()
+		for tagRows.Next() {
+			var nid, tag string
+			if err := tagRows.Scan(&nid, &tag); err != nil {
+				return nil, err
+			}
+			if idx, ok := idxByID[nid]; ok {
+				out[idx].Tags = append(out[idx].Tags, tag)
+			}
+		}
+		if err := tagRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

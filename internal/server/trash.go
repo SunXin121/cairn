@@ -105,8 +105,8 @@ func restoreNode(tx *sql.Tx, id string) error {
 	}
 	t := now()
 	for _, x := range revived {
-		var typ, title string
-		if err := tx.QueryRow(`SELECT type, title FROM nodes WHERE id = ?`, x).Scan(&typ, &title); err != nil {
+		var typ, title, repoID string
+		if err := tx.QueryRow(`SELECT type, title, repo_id FROM nodes WHERE id = ?`, x).Scan(&typ, &title, &repoID); err != nil {
 			return err
 		}
 		switch typ {
@@ -120,10 +120,14 @@ func restoreNode(tx *sql.Tx, id string) error {
 			if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,'')`, x, title); err != nil {
+			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
+				x, repoID, tokenizeForFTS(title)); err != nil {
 				return err
 			}
-			if err := queueTableIndex(tx, x, t); err != nil {
+			if _, err := tx.Exec(`UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = ?`, x); err != nil {
+				return err
+			}
+			if err := indexTableRecords(tx, x); err != nil {
 				return err
 			}
 		}
@@ -157,6 +161,9 @@ func purgeItem(tx *sql.Tx, kind, id string) error {
 		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id IN (SELECT id FROM nodes WHERE repo_id = ?)`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM records_fts WHERE repo_id = ?`, id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM shares WHERE (target_type = 'repo' AND target_id = ?)
   OR (target_type = 'node' AND target_id IN (SELECT id FROM nodes WHERE repo_id = ?))`, id, id); err != nil {
 			return err
@@ -171,6 +178,7 @@ func purgeItem(tx *sql.Tx, kind, id string) error {
 		for _, x := range ids {
 			for _, q := range []string{
 				`DELETE FROM docs_fts WHERE node_id = ?`,
+				`DELETE FROM records_fts WHERE table_id = ?`,
 				`DELETE FROM fts_pending WHERE node_id = ?`,
 				`DELETE FROM shares WHERE target_type = 'node' AND target_id = ?`,
 				`DELETE FROM nodes WHERE id = ?`,

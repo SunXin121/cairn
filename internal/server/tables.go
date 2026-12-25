@@ -532,6 +532,7 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		}
 		if res, err = tx.Exec(`DELETE FROM bt_records WHERE id = ? AND table_node_id = ?`, op.ID, tableID); err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
+				_, _ = tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id = ?`, tableID, op.ID)
 				err = h.logDelete(op.ID)
 				if err == nil && linksBefore != nil {
 					next := map[string]json.RawMessage{}

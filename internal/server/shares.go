@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -12,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,10 +25,35 @@ const (
 	shareCookieMaxAge = 7 * 24 * time.Hour
 )
 
+var (
+	reShareSlug        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
+	reservedShareSlugs = map[string]bool{
+		"api": true, "login": true, "settings": true, "shares": true,
+		"trash": true, "files": true, "icons": true, "mcp": true,
+		"oauth": true, "healthz": true, "drawio": true, "excalidraw-assets": true,
+		"r": true, "s": true,
+	}
+)
+
+func validateShareSlug(raw string) (*string, error) {
+	slug := strings.TrimSpace(raw)
+	if slug == "" {
+		return nil, nil
+	}
+	if reservedShareSlugs[slug] {
+		return nil, errStatus(http.StatusBadRequest, "该短链别名为系统保留名称，请换一个")
+	}
+	if !reShareSlug.MatchString(slug) {
+		return nil, errStatus(http.StatusBadRequest, "短链别名需为 3-64 位小写字母、数字或连字符，且不能以连字符开头或结尾")
+	}
+	return &slug, nil
+}
+
 // Share is a read-only public link to a single document or table, a parent doc (with its
 // subtree below it), or a whole repo.
 type Share struct {
 	Token         string  `json:"token"`
+	Slug          string  `json:"slug"`
 	TargetType    string  `json:"target_type"` // node | repo
 	TargetID      string  `json:"target_id"`
 	ViewID        *string `json:"view_id"`
@@ -54,6 +82,13 @@ type shareOptions struct {
 	AllowIndexing bool   `json:"allow_indexing,omitempty"`
 	PasswordEnc   string `json:"password_enc,omitempty"`
 	ShareSubtree  *bool  `json:"share_subtree,omitempty"`
+}
+
+func (sh *Share) publicKey() string {
+	if sh.Slug != "" {
+		return sh.Slug
+	}
+	return sh.Token
 }
 
 func (sh *Share) subtreeEnabled() bool {
@@ -127,7 +162,7 @@ func (sh *Share) publicIndexable() bool {
 	return sh.Enabled && sh.TargetAlive && !sh.expired() && !sh.HasPassword && sh.AllowIndexing
 }
 
-const shareSelect = `SELECT s.token, s.target_type, s.target_id, s.view_id, COALESCE(n.type, ''), s.password_hash, s.options, s.expires_at, s.enabled, s.view_count, s.created_at, s.updated_at,
+const shareSelect = `SELECT s.token, COALESCE(s.slug, ''), s.target_type, s.target_id, s.view_id, COALESCE(n.type, ''), s.password_hash, s.options, s.expires_at, s.enabled, s.view_count, s.created_at, s.updated_at,
   COALESCE(n.title, r.name, ''), COALESCE(n.repo_id, r.id, ''), COALESCE(nr.name, r.name, ''),
   CASE WHEN s.target_type = 'node'
     THEN n.id IS NOT NULL AND n.deleted_at IS NULL AND nr.deleted_at IS NULL
@@ -141,7 +176,7 @@ func (s *Server) scanShare(row rowScanner) (*Share, error) {
 	var sh Share
 	var enabled, alive int
 	var rawOpts string
-	err := row.Scan(&sh.Token, &sh.TargetType, &sh.TargetID, &sh.ViewID, &sh.NodeType, &sh.passwordHash, &rawOpts, &sh.ExpiresAt, &enabled, &sh.ViewCount,
+	err := row.Scan(&sh.Token, &sh.Slug, &sh.TargetType, &sh.TargetID, &sh.ViewID, &sh.NodeType, &sh.passwordHash, &rawOpts, &sh.ExpiresAt, &enabled, &sh.ViewCount,
 		&sh.CreatedAt, &sh.UpdatedAt, &sh.Title, &sh.RepoID, &sh.RepoName, &alive)
 	if err != nil {
 		return nil, err
@@ -158,8 +193,19 @@ func (s *Server) scanShare(row rowScanner) (*Share, error) {
 	return &sh, nil
 }
 
-func (s *Server) loadShare(token string) (*Share, error) {
-	return s.scanShare(s.roDB().QueryRow(shareSelect+` WHERE s.token = ?`, token))
+func (s *Server) loadShare(tokenOrSlug string) (*Share, error) {
+	return s.scanShare(s.roDB().QueryRow(shareSelect+` WHERE s.token = ? OR s.slug = ?`, tokenOrSlug, tokenOrSlug))
+}
+
+func (s *Server) checkSlugAvailable(slug string, excludeToken string) error {
+	var cnt int
+	if err := s.roDB().QueryRow(`SELECT COUNT(*) FROM shares WHERE (slug = ? OR token = ?) AND token != ?`, slug, slug, excludeToken).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt > 0 {
+		return errStatus(http.StatusConflict, "该短链别名已被其他分享占用")
+	}
+	return nil
 }
 
 // ---------- admin API ----------
@@ -197,6 +243,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		TargetType    string  `json:"target_type"`
 		TargetID      string  `json:"target_id"`
+		Slug          string  `json:"slug"`
 		Password      string  `json:"password"`
 		AllowIndexing bool    `json:"allow_indexing"`
 		ShareSubtree  *bool   `json:"share_subtree"`
@@ -206,6 +253,17 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
+	}
+	slugPtr, err := validateShareSlug(in.Slug)
+	if err != nil {
+		writeError(w, err, r)
+		return
+	}
+	if slugPtr != nil {
+		if err := s.checkSlugAvailable(*slugPtr, ""); err != nil {
+			writeError(w, err, r)
+			return
+		}
 	}
 	switch in.TargetType {
 	case "node":
@@ -256,8 +314,12 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	if in.TargetType != "node" {
 		in.ViewID = nil
 	}
-	if _, err := s.db.Exec(`INSERT INTO shares(token, target_type, target_id, view_id, password_hash, options, expires_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		token, in.TargetType, in.TargetID, in.ViewID, hash, string(optsRaw), in.ExpiresAt, t, t); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO shares(token, slug, target_type, target_id, view_id, password_hash, options, expires_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		token, slugPtr, in.TargetType, in.TargetID, in.ViewID, hash, string(optsRaw), in.ExpiresAt, t, t); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			httpError(w, http.StatusConflict, "该短链别名已被其他分享占用")
+			return
+		}
 		serverError(w, r, err)
 		return
 	}
@@ -269,20 +331,21 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, sh)
 }
 
-// updateShare accepts any subset of {password, expires_at, enabled, view_id, allow_indexing, share_subtree}.
-// password "" removes the password; expires_at null makes the link permanent.
+// updateShare accepts any subset of {slug, password, expires_at, enabled, view_id, allow_indexing, share_subtree}.
+// password "" removes the password; slug "" removes the custom slug; expires_at null makes the link permanent.
 func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
+	tokenOrSlug := r.PathValue("token")
 	var in map[string]json.RawMessage
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	cur, err := s.loadShare(token)
+	cur, err := s.loadShare(tokenOrSlug)
 	if err != nil {
 		httpError(w, http.StatusNotFound, "分享不存在")
 		return
 	}
+	token := cur.Token
 	sets := []string{}
 	args := []any{}
 	hasPw := cur.HasPassword
@@ -290,6 +353,29 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	allowIdx := cur.AllowIndexing
 	shareSub := cur.shareSubtree
 	optsChanged := false
+	if raw, ok := in["slug"]; ok {
+		var slugVal *string
+		if string(raw) != "null" {
+			var sVal string
+			if json.Unmarshal(raw, &sVal) != nil {
+				httpError(w, http.StatusBadRequest, "短链别名格式错误")
+				return
+			}
+			var serr error
+			slugVal, serr = validateShareSlug(sVal)
+			if serr != nil {
+				writeError(w, serr, r)
+				return
+			}
+		}
+		if slugVal != nil {
+			if err := s.checkSlugAvailable(*slugVal, token); err != nil {
+				writeError(w, err, r)
+				return
+			}
+		}
+		sets, args = append(sets, "slug = ?"), append(args, slugVal)
+	}
 	if raw, ok := in["password"]; ok {
 		var pw string
 		if json.Unmarshal(raw, &pw) != nil {
@@ -376,6 +462,10 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	if len(sets) > 0 {
 		sets, args = append(sets, "updated_at = ?"), append(args, now())
 		if _, err := s.db.Exec(`UPDATE shares SET `+strings.Join(sets, ", ")+` WHERE token = ?`, append(args, token)...); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				httpError(w, http.StatusConflict, "该短链别名已被其他分享占用")
+				return
+			}
 			serverError(w, r, err)
 			return
 		}
@@ -390,9 +480,13 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 
 // regenerateShare swaps the token, which invalidates the old link (and visitor cookies).
 func (s *Server) regenerateShare(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
+	cur, err := s.loadShare(r.PathValue("token"))
+	if err != nil {
+		httpError(w, http.StatusNotFound, "分享不存在")
+		return
+	}
 	next := randString(22)
-	res, err := s.db.Exec(`UPDATE shares SET token = ?, updated_at = ? WHERE token = ?`, next, now(), token)
+	res, err := s.db.Exec(`UPDATE shares SET token = ?, updated_at = ? WHERE token = ?`, next, now(), cur.Token)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -410,7 +504,8 @@ func (s *Server) regenerateShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.db.Exec(`DELETE FROM shares WHERE token = ?`, r.PathValue("token")); err != nil {
+	key := r.PathValue("token")
+	if _, err := s.db.Exec(`DELETE FROM shares WHERE token = ? OR slug = ?`, key, key); err != nil {
 		serverError(w, r, err)
 		return
 	}
@@ -419,7 +514,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 
 // ---------- public (visitor) API ----------
 
-// activeShare resolves a token for visitors. It writes the error response itself and
+// activeShare resolves a token or slug for visitors. It writes the error response itself and
 // returns nil when the link is unusable or a password is still required.
 func (s *Server) activeShare(w http.ResponseWriter, r *http.Request, requireAuth bool) *Share {
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
@@ -520,6 +615,7 @@ type publicNode struct {
 	ParentID  *string `json:"parent_id"`
 	Type      string  `json:"type"`
 	Title     string  `json:"title"`
+	Icon      string  `json:"icon,omitempty"`
 	Sort      float64 `json:"sort"`
 	UpdatedAt int64   `json:"updated_at"`
 }
@@ -534,6 +630,7 @@ func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"token":          sh.Token,
+		"slug":           sh.Slug,
 		"type":           sh.TargetType,
 		"title":          sh.Title,
 		"expires_at":     sh.ExpiresAt,
@@ -545,7 +642,17 @@ func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusNotFound, "知识库不存在")
 			return
 		}
-		out["repo"] = map[string]any{"name": repo.Name, "description": repo.Description, "updated_at": repo.UpdatedAt}
+		repoMap := map[string]any{
+			"name":        repo.Name,
+			"description": repo.Description,
+			"icon":        repo.Icon,
+			"home_doc_id": repo.HomeDocID,
+			"updated_at":  repo.UpdatedAt,
+		}
+		out["repo"] = repoMap
+		if repo.HomeDocID != "" {
+			out["home_doc_id"] = repo.HomeDocID
+		}
 	} else {
 		out["doc_id"] = sh.TargetID
 		out["node_type"] = sh.NodeType
@@ -579,7 +686,7 @@ func (s *Server) shareTree(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]publicNode, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, n.Sort, n.UpdatedAt})
+		out = append(out, publicNode{n.ID, n.ParentID, n.Type, n.Title, n.Icon, n.Sort, n.UpdatedAt})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -654,7 +761,15 @@ func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "title": d.Title, "markdown": d.Markdown, "updated_at": d.ContentUpdatedAt})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         d.ID,
+		"title":      d.Title,
+		"icon":       d.Icon,
+		"tags":       d.Tags,
+		"properties": d.Properties,
+		"markdown":   d.Markdown,
+		"updated_at": d.ContentUpdatedAt,
+	})
 }
 
 // shareTable serves a table visible through the share: the shared table itself, any
@@ -709,6 +824,310 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 				"fields": lt.Fields, "views": []View{}, "records": lt.Records}
 		}
 		out["linked"] = lite
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type PublicSearchHit struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Type        string `json:"type"`
+	Path        string `json:"path,omitempty"`
+	Snippet     string `json:"snippet"`
+	UpdatedAt   int64  `json:"updated_at"`
+	RecordID    string `json:"record_id,omitempty"`
+	RecordTitle string `json:"record_title,omitempty"`
+}
+
+// shareSearch searches documents and Bitable records strictly within the share's visible scope,
+// enforcing view filters and hidden-column projections on restricted/embedded tables.
+func (s *Server) shareSearch(w http.ResponseWriter, r *http.Request) {
+	sh := s.activeShare(w, r, true)
+	if sh == nil {
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	out := []PublicSearchHit{}
+	if q == "" {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if runes := []rune(q); len(runes) > 200 {
+		q = string(runes[:200])
+	}
+	ftsExpr, hlTerms := buildFTSQuery(q)
+	if ftsExpr == "" {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+
+	cond, scopeArgs := shareScope(sh)
+	nodeRows, err := s.roDB().Query(`SELECT n.id, n.parent_id, n.type, n.title, n.updated_at FROM nodes n WHERE n.deleted_at IS NULL AND `+cond, scopeArgs...)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
+	allowed := map[string]Node{}
+	for nodeRows.Next() {
+		var n Node
+		if err := nodeRows.Scan(&n.ID, &n.ParentID, &n.Type, &n.Title, &n.UpdatedAt); err != nil {
+			nodeRows.Close()
+			serverError(w, r, err)
+			return
+		}
+		allowed[n.ID] = n
+	}
+	nodeRows.Close()
+	if err := nodeRows.Err(); err != nil {
+		serverError(w, r, err)
+		return
+	}
+	if len(allowed) == 0 {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+
+	// Compute relative parent paths strictly bounded inside the share's visible node set
+	relPath := func(id string) string {
+		var parts []string
+		cur, ok := allowed[id]
+		for depth := 0; ok && cur.ParentID != nil && depth < 16; depth++ {
+			pid := *cur.ParentID
+			if sh.TargetType == "node" && pid == sh.TargetID {
+				break
+			}
+			p, exists := allowed[pid]
+			if !exists {
+				break
+			}
+			parts = append(parts, nodeDisplayTitle(p.Title, p.Type))
+			cur = p
+		}
+		slices.Reverse(parts)
+		return strings.Join(parts, " / ")
+	}
+
+	type scoredPublicHit struct {
+		hit   PublicSearchHit
+		score float64
+	}
+	var candidates []scoredPublicHit
+	tableRowMatched := map[string]bool{}
+	restrictedTables := map[string]string{} // tableID -> viewID
+
+	// Identify unrestricted covered tables vs view-locked tables, plus any tables embedded in covered docs
+	var unrestrictedTableIDs []string
+	for id, n := range allowed {
+		if n.Type == "table" {
+			if sh.TargetType == "node" && sh.TargetID == id && sh.ViewID != nil {
+				restrictedTables[id] = *sh.ViewID
+			} else {
+				unrestrictedTableIDs = append(unrestrictedTableIDs, id)
+			}
+		}
+	}
+
+	// Check covered documents for embedded tables outside unrestrictedTableIDs
+	embedRows, err := s.roDB().Query(`SELECT d.markdown FROM doc_contents d JOIN nodes n ON n.id = d.node_id
+WHERE n.deleted_at IS NULL AND d.markdown LIKE '%`+"```"+`table%' AND `+cond, scopeArgs...)
+	if err == nil {
+		for embedRows.Next() {
+			var md string
+			if embedRows.Scan(&md) == nil {
+				for _, ref := range embeddedTables(md) {
+					if _, isUnrestricted := allowed[ref.Table]; !isUnrestricted {
+						if _, seen := restrictedTables[ref.Table]; !seen {
+							restrictedTables[ref.Table] = ref.View
+						}
+					}
+				}
+			}
+		}
+		embedRows.Close()
+	}
+
+	// 1. Search unrestricted covered tables via records_fts
+	if len(unrestrictedTableIDs) > 0 {
+		ph := strings.TrimRight(strings.Repeat("?,", len(unrestrictedTableIDs)), ",")
+		recArgs := make([]any, 0, 1+len(unrestrictedTableIDs))
+		recArgs = append(recArgs, ftsExpr)
+		for _, tid := range unrestrictedTableIDs {
+			recArgs = append(recArgs, tid)
+		}
+		rRows, err := s.roDB().Query(`SELECT rf.table_id, rf.record_id, rf.title_raw, rf.line_raw,
+  COALESCE(br.updated_at, 0), bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0)
+FROM records_fts rf
+LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_id
+WHERE records_fts MATCH ? AND rf.table_id IN (`+ph+`)
+ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArgs...)
+		if err != nil {
+			serverError(w, r, err)
+			return
+		}
+		perTable := map[string]int{}
+		for rRows.Next() {
+			var tid, rid, rTitle, lineRaw string
+			var updatedAt int64
+			var score float64
+			if err := rRows.Scan(&tid, &rid, &rTitle, &lineRaw, &updatedAt, &score); err != nil {
+				rRows.Close()
+				serverError(w, r, err)
+				return
+			}
+			tn, ok := allowed[tid]
+			if !ok || perTable[tid] >= maxRowsPerTableHit {
+				continue
+			}
+			perTable[tid]++
+			tableRowMatched[tid] = true
+			if updatedAt == 0 {
+				updatedAt = tn.UpdatedAt
+			}
+			candidates = append(candidates, scoredPublicHit{
+				hit: PublicSearchHit{
+					ID:          tid,
+					Title:       tn.Title,
+					Type:        "table",
+					Path:        relPath(tid),
+					Snippet:     makeSnippetMulti(lineRaw, hlTerms),
+					UpdatedAt:   updatedAt,
+					RecordID:    rid,
+					RecordTitle: rTitle,
+				},
+				score: score,
+			})
+		}
+		rRows.Close()
+	}
+
+	// 2. Search view-restricted / embedded tables strictly after restrictShareView projection
+	for tid := range restrictedTables {
+		t, err := s.loadTableData(s.roDB(), tid)
+		if err != nil {
+			continue
+		}
+		viewID, restricted, err := s.sharedTableView(sh, t, "")
+		if err != nil {
+			continue
+		}
+		if restricted && restrictShareView(t, viewID) != nil {
+			continue
+		}
+		fields := make([]indexableField, 0, len(t.Fields))
+		for idx, f := range t.Fields {
+			if f := f; true {
+				var o struct {
+					Choices []struct{ ID, Name string } `json:"choices"`
+				}
+				_ = json.Unmarshal(f.Options, &o)
+				var choices map[string]string
+				if f.Type == "select" || f.Type == "multiselect" {
+					choices = map[string]string{}
+					for _, c := range o.Choices {
+						choices[c.ID] = c.Name
+					}
+				}
+				fields = append(fields, indexableField{id: f.ID, typ: f.Type, isPrimary: idx == 0, choices: choices})
+			}
+		}
+		matchedRows := 0
+		for _, rec := range t.Records {
+			titleRaw, lineRaw := formatRecordSearchValues(fields, rec.Seq, string(rec.Data))
+			if lineRaw == "" {
+				continue
+			}
+			allMatch := true
+			for _, term := range hlTerms {
+				if indexFold(lineRaw, term) < 0 && indexFold(titleRaw, term) < 0 {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				continue
+			}
+			matchedRows++
+			tableRowMatched[tid] = true
+			candidates = append(candidates, scoredPublicHit{
+				hit: PublicSearchHit{
+					ID:          tid,
+					Title:       t.Title,
+					Type:        "table",
+					Path:        relPath(tid),
+					Snippet:     makeSnippetMulti(lineRaw, hlTerms),
+					UpdatedAt:   rec.UpdatedAt,
+					RecordID:    rec.ID,
+					RecordTitle: titleRaw,
+				},
+				score: -5.0,
+			})
+			if matchedRows >= maxRowsPerTableHit {
+				break
+			}
+		}
+	}
+
+	// 3. Search covered documents & table titles via docs_fts
+	dArgs := append([]any{ftsExpr}, scopeArgs...)
+	dRows, err := s.roDB().Query(`SELECT n.id, n.title, n.type, f.body_raw, n.updated_at,
+  bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0)
+FROM docs_fts f
+JOIN nodes n ON n.id = f.node_id
+WHERE docs_fts MATCH ? AND n.deleted_at IS NULL AND `+cond+
+		` ORDER BY bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0) LIMIT 50`, dArgs...)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
+	for dRows.Next() {
+		var h PublicSearchHit
+		var bodyRaw string
+		var score float64
+		if err := dRows.Scan(&h.ID, &h.Title, &h.Type, &bodyRaw, &h.UpdatedAt, &score); err != nil {
+			dRows.Close()
+			serverError(w, r, err)
+			return
+		}
+		if _, ok := allowed[h.ID]; !ok {
+			continue
+		}
+		if h.Type == "table" {
+			if tableRowMatched[h.ID] {
+				continue
+			}
+			if _, locked := restrictedTables[h.ID]; locked {
+				t, terr := s.loadTableData(s.roDB(), h.ID)
+				if terr != nil {
+					continue
+				}
+				vid, rest, verr := s.sharedTableView(sh, t, "")
+				if verr != nil || (rest && restrictShareView(t, vid) != nil) {
+					continue
+				}
+			}
+		}
+		h.Path = relPath(h.ID)
+		h.Snippet = makeSnippetMulti(bodyRaw, hlTerms)
+		candidates = append(candidates, scoredPublicHit{hit: h, score: score})
+	}
+	dRows.Close()
+	if err := dRows.Err(); err != nil {
+		serverError(w, r, err)
+		return
+	}
+
+	slices.SortStableFunc(candidates, func(a, b scoredPublicHit) int {
+		if c := cmp.Compare(a.score, b.score); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.hit.UpdatedAt, a.hit.UpdatedAt)
+	})
+	if len(candidates) > maxSearchHits {
+		candidates = candidates[:maxSearchHits]
+	}
+	out = make([]PublicSearchHit, len(candidates))
+	for i, c := range candidates {
+		out[i] = c.hit
 	}
 	writeJSON(w, http.StatusOK, out)
 }
