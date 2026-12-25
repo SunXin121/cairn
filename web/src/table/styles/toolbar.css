@@ -237,6 +237,15 @@
   background: var(--c-bg);
   overflow: auto;
 }
+.bt-body.form,
+.bt-body.chart {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bt-body.form {
+  border-top: 0;
+}
 .bt-grid {
   height: 100%;
   position: relative;

@@ -3,7 +3,8 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, ApiError, formatTime, nodePath } from '../api'
 import { BacklinkList, useBacklinks } from '../components/Backlinks'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
-import { IconCopyPlus, IconDownload, IconLink, IconMore, IconShare, IconStar, IconTrash, IconUpload, RepoMark } from '../components/icons'
+import { IconCopyPlus, IconDoc, IconDownload, IconLink, IconMore, IconShare, IconSparkles, IconStar, IconTrash, IconUpload, RepoMark } from '../components/icons'
+import { openDefaultRecordTemplateDialog, openSaveAsTemplateDialog } from '../components/TemplateDialog'
 import { Crumb } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
@@ -190,6 +191,31 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
           toast(`已创建副本「${nodeTitle(copy)}」`)
           navigate(nodePath(copy))
         },
+      },
+      {
+        label: '另存为多维表格模板…',
+        icon: <IconSparkles />,
+        divider: true,
+        onClick: async () => {
+          await model.flush()
+          openSaveAsTemplateDialog({
+            fromNodeId: table.id,
+            kind: 'table',
+            defaultTitle: table.title.trim() || '未命名表格模板',
+            repoId,
+          })
+        },
+      },
+      {
+        label: table.default_template_id ? '设置新建记录默认正文模板（已启用）…' : '设置新建记录默认正文模板…',
+        icon: <IconDoc />,
+        onClick: () =>
+          openDefaultRecordTemplateDialog({
+            tableId: table.id,
+            currentTemplateId: table.default_template_id,
+            repoId,
+            onSaved: (tplId) => model.setDefaultTemplateId(tplId),
+          }),
       },
       {
         label: '导出当前视图 (Excel)',

@@ -16,8 +16,10 @@ import { activeConds, cellMatches, cellValue, displayText, primaryField, searchN
 import {
   IconBoard,
   IconCalendar,
+  IconChart,
   IconFields,
   IconFilter,
+  IconForm,
   IconGallery,
   IconGantt,
   IconGrid,
@@ -31,6 +33,8 @@ import KanbanView, { CardLine, LoadMore } from './KanbanView'
 import GalleryView from './GalleryView'
 import CalendarView from './CalendarView'
 import GanttView from './GanttView'
+import FormView from './FormView'
+import ChartView from './ChartView'
 import { useTable, type TableModel } from './model'
 import RecordCard from './RecordCard'
 import { CalendarPanel, FieldsPanel, FilterPanel, GalleryPanel, GanttPanel, GroupPanel, KanbanPanel, SortPanel } from './ViewPanels'
@@ -58,6 +62,10 @@ export const viewIcon = (t: ViewType) => (
       <IconCalendar width={15} height={15} />
     ) : t === 'gantt' ? (
       <IconGantt width={15} height={15} />
+    ) : t === 'form' ? (
+      <IconForm width={15} height={15} />
+    ) : t === 'chart' ? (
+      <IconChart width={15} height={15} />
     ) : (
       <IconGrid width={15} height={15} />
     )}
@@ -222,6 +230,8 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
         { label: '画册视图', icon: viewIcon('gallery'), onClick: () => selectView(model.addView(uniqueName(table.views, '画册视图'), 'gallery')) },
         { label: '日历视图', icon: viewIcon('calendar'), onClick: () => selectView(model.addView(uniqueName(table.views, '日历视图'), 'calendar')) },
         { label: '甘特视图', icon: viewIcon('gantt'), onClick: () => selectView(model.addView(uniqueName(table.views, '甘特视图'), 'gantt')) },
+        { label: '表单视图', icon: viewIcon('form'), divider: true, onClick: () => selectView(model.addView(uniqueName(table.views, '表单视图'), 'form')) },
+        { label: '统计图表', icon: viewIcon('chart'), onClick: () => selectView(model.addView(uniqueName(table.views, '统计图表'), 'chart')) },
       ],
       { align: 'left', width: 176 },
     )
@@ -359,37 +369,42 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
         )}
       </div>
 
-      <div className="bt-toolbar">
-        {!readOnly && (
-          <>
-            <button className="bt-btn-add" onClick={addRecord}>
-              <IconPlus width={14} height={14} /> <span>添加记录</span>
+      {active.type !== 'form' && (
+        <div className="bt-toolbar">
+          {!readOnly && active.type !== 'chart' && (
+            <>
+              <button className="bt-btn-add" onClick={addRecord}>
+                <IconPlus width={14} height={14} /> <span>添加记录</span>
+              </button>
+              <span className="bt-toolbar-sep" />
+            </>
+          )}
+          {active.type !== 'chart' && (
+            <button className={'bt-tool' + (nHidden ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FieldsPanel model={model} viewId={active.id} readOnly={readOnly} />, 352)}>
+              <IconFields width={14} height={14} />
+              <span className="bt-tool-label">字段配置</span>
+              {nHidden > 0 && <span className="bt-tool-badge">{table.fields.length - nHidden}/{table.fields.length}</span>}
             </button>
-            <span className="bt-toolbar-sep" />
-          </>
-        )}
-        <button className={'bt-tool' + (nHidden ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FieldsPanel model={model} viewId={active.id} readOnly={readOnly} />, 352)}>
-          <IconFields width={14} height={14} />
-          <span className="bt-tool-label">字段配置</span>
-          {nHidden > 0 && <span className="bt-tool-badge">{table.fields.length - nHidden}/{table.fields.length}</span>}
-        </button>
-        <button className={'bt-tool' + (nFilter ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FilterPanel model={model} viewId={active.id} />, 580)}>
-          <IconFilter width={14} height={14} />
-          <span className="bt-tool-label">筛选</span>
-          {nFilter > 0 && <span className="bt-tool-badge">{nFilter}</span>}
-        </button>
-        {(active.type === 'grid' || active.type === 'gantt') && (
-          <button className={'bt-tool' + (nGroup ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <GroupPanel model={model} viewId={active.id} />)}>
-            <IconGroup width={14} height={14} />
-            <span className="bt-tool-label">分组</span>
-            {nGroup > 0 && <span className="bt-tool-badge">{nGroup}</span>}
+          )}
+          <button className={'bt-tool' + (nFilter ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FilterPanel model={model} viewId={active.id} />, 580)}>
+            <IconFilter width={14} height={14} />
+            <span className="bt-tool-label">筛选</span>
+            {nFilter > 0 && <span className="bt-tool-badge">{nFilter}</span>}
           </button>
-        )}
-        <button className={'bt-tool' + (nSort ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <SortPanel model={model} viewId={active.id} />)}>
-          <IconSort width={14} height={14} />
-          <span className="bt-tool-label">排序</span>
-          {nSort > 0 && <span className="bt-tool-badge">{nSort}</span>}
-        </button>
+          {(active.type === 'grid' || active.type === 'gantt') && (
+            <button className={'bt-tool' + (nGroup ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <GroupPanel model={model} viewId={active.id} />)}>
+              <IconGroup width={14} height={14} />
+              <span className="bt-tool-label">分组</span>
+              {nGroup > 0 && <span className="bt-tool-badge">{nGroup}</span>}
+            </button>
+          )}
+          {active.type !== 'chart' && (
+            <button className={'bt-tool' + (nSort ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <SortPanel model={model} viewId={active.id} />)}>
+              <IconSort width={14} height={14} />
+              <span className="bt-tool-label">排序</span>
+              {nSort > 0 && <span className="bt-tool-badge">{nSort}</span>}
+            </button>
+          )}
         {active.type === 'grid' && !readOnly && (
           <button className={'bt-tool hide-mobile' + (rhInfo.value !== 'short' ? ' on' : '')} onClick={(e) => rowHeightMenu(e.currentTarget)}>
             <IconRowHeight width={14} height={14} />
@@ -484,9 +499,14 @@ export default function TableView({ model, readOnly, shareToken, viewId, onViewC
           </>
         )}
       </div>
+      )}
 
       <div className={'bt-body ' + active.type + (active.type === 'grid' && mobileCards ? ' mobile-cards' : '')} ref={bodyRef}>
-        {active.type === 'grid' && mobileCards ? (
+        {active.type === 'form' ? (
+          <FormView model={model} table={table} view={active} readOnly={readOnly} />
+        ) : active.type === 'chart' ? (
+          <ChartView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+        ) : active.type === 'grid' && mobileCards ? (
           <MobileRecordCards
             table={table}
             view={active}

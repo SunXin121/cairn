@@ -14,6 +14,7 @@ import {
   IconPlus,
   IconSearch,
   IconShare,
+  IconSparkles,
   IconStar,
   IconTable,
   IconUpload,
@@ -26,6 +27,7 @@ import PageHeader, { Crumbs } from '../components/PageHeader'
 import { repoMenu } from '../components/RepoDialog'
 import { openShareDialog } from '../components/ShareDialog'
 import ShareMarkdownView from '../components/ShareMarkdownView'
+import { openTemplateDialog } from '../components/TemplateDialog'
 import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
 import { setPageMeta } from '../seo'
@@ -315,6 +317,13 @@ export default function RepoHome() {
               </Button>
               <Button size="sm" icon={<IconTable width={14} height={14} />} onClick={newTable}>
                 新建表格
+              </Button>
+              <Button
+                size="sm"
+                icon={<IconSparkles width={14} height={14} className="text-accent" />}
+                onClick={() => openTemplateDialog({ repoId, parentId: null, repos })}
+              >
+                从模板新建…
               </Button>
               <Button size="sm" variant="ghost" icon={<IconUpload width={14} height={14} />} onClick={() => importFrom(false)}>
                 导入

@@ -18,6 +18,7 @@ import { startRealtimeStream, stopRealtimeStream } from './sync/realtime'
 const DocPage = lazy(() => import('./pages/DocPage'))
 const TablePage = lazy(() => import('./pages/TablePage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
+const FormPage = lazy(() => import('./pages/FormPage'))
 const Shares = lazy(() => import('./pages/Shares'))
 const Settings = lazy(() => import('./pages/Settings'))
 const OAuthConsent = lazy(() => import('./pages/OAuthConsent'))
@@ -175,6 +176,16 @@ export default function App() {
             <ErrorBoundary>
               <Suspense fallback={<Loading />}>
                 <SharePage />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        />
+        <Route
+          path="f/:token"
+          element={
+            <ErrorBoundary>
+              <Suspense fallback={<Loading className="min-h-dvh" />}>
+                <FormPage />
               </Suspense>
             </ErrorBoundary>
           }

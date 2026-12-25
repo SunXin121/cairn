@@ -2,10 +2,12 @@ import {
   AlignLeft,
   ArrowLeftRight,
   ArrowUpDown,
+  BarChart3,
   Calendar,
   CalendarDays,
   ChartGantt,
   CircleChevronDown,
+  ClipboardList,
   Clock,
   EyeOff,
   GalleryVerticalEnd,
@@ -46,6 +48,8 @@ export const IconGrid = wrap(Table2)
 export const IconGallery = wrap(GalleryVerticalEnd)
 export const IconCalendar = wrap(CalendarDays)
 export const IconGantt = wrap(ChartGantt)
+export const IconForm = wrap(ClipboardList)
+export const IconChart = wrap(BarChart3)
 export const IconFilter = wrap(ListFilter)
 export const IconGroup = wrap(Layers)
 export const IconSort = wrap(ArrowUpDown)

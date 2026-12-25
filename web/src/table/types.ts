@@ -198,11 +198,81 @@ export interface ViewConfig {
   progressField?: string
   /** gantt: link field of this table to itself holding each record's predecessors */
   depField?: string
+  /** form: public form designer & visitor configuration */
+  form?: FormViewConfig
+  /** chart: multi-widget dashboard cards */
+  charts?: ChartWidget[]
+}
+
+export interface FormShowIf {
+  conj: 'and' | 'or'
+  conds: FilterCond[]
+}
+
+export interface FormFieldConfig {
+  field_id: string
+  visible?: boolean
+  required?: boolean
+  label?: string
+  placeholder?: string
+  help?: string
+  default_value?: any
+  show_if?: FormShowIf
+}
+
+export interface FormViewConfig {
+  title?: string
+  description?: string
+  cover_color?: string
+  submit_text?: string
+  thank_you_text?: string
+  allow_resubmit?: boolean
+  fields?: FormFieldConfig[]
+}
+
+export type ChartKind =
+  | 'kpi'
+  | 'bar'
+  | 'stacked_bar'
+  | 'horizontal_bar'
+  | 'line'
+  | 'area'
+  | 'donut'
+  | 'pie'
+  | 'funnel'
+
+export type ChartMetric = 'count' | 'sum' | 'avg' | 'min' | 'max' | 'checked' | 'percent_checked'
+
+export type ChartDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year'
+
+export interface ChartWidget {
+  id: string
+  title: string
+  subtitle?: string
+  kind: ChartKind
+  /** Grid column span out of 12 (default 6 = half width, 12 = full width) */
+  span?: 3 | 4 | 6 | 12
+  /** Dimension / category / X-axis / stage grouping field */
+  group_field?: string
+  /** Date granularity when group_field is date / created_time / modified_time */
+  date_bucket?: ChartDateBucket
+  /** Optional secondary series breakdown field (for stacked_bar / multi-series bar) */
+  series_field?: string
+  /** Aggregation metric */
+  metric: ChartMetric
+  /** Target numeric or checkbox field for sum / avg / min / max / checked / percent_checked */
+  value_field?: string
+  /** Category sort order */
+  sort_by?: 'field' | 'value_desc' | 'value_asc'
+  /** Max categories shown */
+  limit?: number
+  /** Palette color index (0–9) */
+  color?: number
 }
 
 export type GanttScale = 'day' | 'week' | 'month'
 
-export type ViewType = 'grid' | 'kanban' | 'gallery' | 'calendar' | 'gantt'
+export type ViewType = 'grid' | 'kanban' | 'gallery' | 'calendar' | 'gantt' | 'form' | 'chart'
 
 export interface View {
   id: string
@@ -227,6 +297,7 @@ export interface TableData {
   repo_id?: string
   parent_id?: string | null
   title: string
+  default_template_id?: string
   rev?: number
   updated_at: number
   fields: Field[]

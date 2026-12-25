@@ -957,6 +957,11 @@ export class TableModel {
     this.emit()
   }
 
+  setDefaultTemplateId(defaultTemplateId: string | undefined) {
+    this.state = { ...this.state, default_template_id: defaultTemplateId || undefined }
+    this.emit()
+  }
+
   /** Replaces the whole state (after a reload), re-applying any still-pending offline batches on top. */
   reset(data: TableData) {
     let base: TableData = { ...data, records: [...data.records].sort(bySortSeq) }

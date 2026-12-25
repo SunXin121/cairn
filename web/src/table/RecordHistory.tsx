@@ -74,6 +74,7 @@ const ACTION: Record<HistoryEntry['action'], string> = {
 function HistoryItem({ entry, table }: { entry: HistoryEntry; table: TableData }) {
   const one = entry.action === 'update' && entry.changes.length === 1 ? entry.changes[0] : undefined
   const isMcp = Boolean(entry.actor && (entry.actor === 'mcp' || entry.actor.startsWith('mcp:')))
+  const isForm = entry.actor === 'form'
   const mcpName = entry.actor?.startsWith('mcp:') ? entry.actor.slice(4).trim() : ''
   return (
     <li className={'bt-history-item ' + entry.action}>
@@ -83,6 +84,11 @@ function HistoryItem({ entry, table }: { entry: HistoryEntry; table: TableData }
           {isMcp && (
             <span className="bt-history-actor" title={entry.actor}>
               AI / MCP{mcpName ? ` · ${mcpName}` : ''}
+            </span>
+          )}
+          {isForm && (
+            <span className="bt-history-actor" title="通过公开表单收集提交">
+              公开表单
             </span>
           )}
         </span>

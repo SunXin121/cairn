@@ -1,6 +1,19 @@
 import { emitAppEvent } from './events'
 import { broadcastLocalSync, CLIENT_ID } from './sync/realtime'
-import type { HistoryEntry, Op, Rec, TableData, ViewConfig, SortRule } from './table/types'
+import type {
+  Field,
+  FieldOptions,
+  FieldType,
+  FilterCond,
+  FormShowIf,
+  HistoryEntry,
+  Op,
+  Rec,
+  SortRule,
+  TableData,
+  View,
+  ViewConfig,
+} from './table/types'
 
 export interface Repo {
   id: string
@@ -241,6 +254,75 @@ export interface ClientConfig {
   public_site_index?: boolean
 }
 
+export interface FormPublishInfo {
+  exists: boolean
+  token?: string
+  enabled: boolean
+  has_password?: boolean
+  password?: string
+  expires_at?: number | null
+  max_submissions?: number | null
+  submit_count: number
+  rate_limit_min: number
+  url?: string
+}
+
+export interface PublicFormField {
+  id: string
+  name: string
+  type: FieldType
+  options: FieldOptions
+  required?: boolean
+  label?: string
+  placeholder?: string
+  help?: string
+  default_value?: any
+  show_if?: FormShowIf | FilterCond | null
+}
+
+export interface PublicFormSchema {
+  accepting: boolean
+  closed_reason?: string
+  title: string
+  description?: string
+  cover_color?: string
+  submit_text?: string
+  thank_you_text?: string
+  allow_resubmit?: boolean
+  fields?: PublicFormField[]
+}
+
+export interface FormUploadedAttachment extends Attachment {
+  ticket: string
+}
+
+export type TemplateKind = 'doc' | 'table' | 'record_doc'
+
+export interface TemplateSummary {
+  id: string
+  repo_id?: string | null
+  kind: TemplateKind
+  title: string
+  description: string
+  icon: string
+  builtin: boolean
+  updated_at: number
+}
+
+export interface TemplatePayload {
+  markdown?: string
+  icon?: string
+  tags?: string[]
+  properties?: Record<string, any>
+  fields?: Field[]
+  views?: View[]
+  sample_records?: Record<string, any>[]
+}
+
+export interface TemplateDetail extends TemplateSummary {
+  payload?: TemplatePayload
+}
+
 export class ApiError extends Error {
   status: number
   data: any
@@ -272,7 +354,8 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     data = text
   }
   if (!res.ok) {
-    if (res.status === 401 && !url.startsWith('/api/auth/') && !url.startsWith('/api/s/')) authEvents.dispatchEvent(new Event('unauthorized'))
+    if (res.status === 401 && !url.startsWith('/api/auth/') && !url.startsWith('/api/s/') && !url.startsWith('/api/f/'))
+      authEvents.dispatchEvent(new Event('unauthorized'))
     const message = typeof data?.error === 'string' ? data.error : data?.error?.message
     throw new ApiError(res.status, message || res.statusText || '请求失败', data)
   }
@@ -304,6 +387,14 @@ export const api = {
     if (prev && prev.title !== n.title)
       emitAppEvent('qj-node-renamed', { id, type: prev.type, from: prev.title, to: n.title })
     broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })
+    return n
+  },
+  updateNodeConfig: async (id: string, patch: { title?: string; default_template_id?: string | null }) => {
+    const body: Record<string, any> = {}
+    if (patch.title !== undefined) body.title = patch.title
+    if (patch.default_template_id !== undefined) body.default_template_id = patch.default_template_id ?? ''
+    const n = await request<TreeNode & { default_template_id?: string }>('PATCH', `/api/nodes/${encodeURIComponent(id)}`, body)
+    if (n?.repo_id) broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })
     return n
   },
   moveNode: async (id: string, parent_id: string | null, sort?: number, repo_id?: string) => {
@@ -395,6 +486,67 @@ export const api = {
     }),
   recordHistory: (id: string, rec: string, before?: number) =>
     request<{ entries: HistoryEntry[]; more: boolean }>('GET', `/api/tables/${id}/records/${rec}/history${before ? `?before=${before}` : ''}`),
+
+  formInfo: (tableId: string, viewId: string) =>
+    request<FormPublishInfo>('GET', `/api/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}/form`),
+  updateForm: (
+    tableId: string,
+    viewId: string,
+    body: {
+      enabled: boolean
+      password?: string
+      clear_password?: boolean
+      expires_at?: number | null
+      max_submissions?: number | null
+      rate_limit_min?: number
+    },
+  ) => request<FormPublishInfo>('PUT', `/api/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}/form`, body),
+  regenerateForm: (tableId: string, viewId: string) =>
+    request<FormPublishInfo>('POST', `/api/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}/form/regenerate`),
+
+  templates: (opts?: { kind?: TemplateKind; repo_id?: string }) => {
+    const sp = new URLSearchParams()
+    if (opts?.kind) sp.set('kind', opts.kind)
+    if (opts?.repo_id) sp.set('repo_id', opts.repo_id)
+    const qs = sp.toString()
+    return request<any>('GET', `/api/templates${qs ? `?${qs}` : ''}`).then((r) => {
+      const raw: any[] = Array.isArray(r) ? r : (r?.templates ?? [])
+      return raw.map(normalizeTemplateSummary)
+    })
+  },
+  template: (id: string) =>
+    request<any>('GET', `/api/templates/${encodeURIComponent(id)}`).then(normalizeTemplateDetail),
+  createTemplate: (body: {
+    from_node_id?: string
+    kind?: TemplateKind
+    repo_id?: string | null
+    title: string
+    description?: string
+    icon?: string
+    payload?: TemplatePayload
+  }) => request<any>('POST', '/api/templates', body).then(normalizeTemplateDetail),
+  updateTemplate: (
+    id: string,
+    patch: { title?: string; description?: string; icon?: string; payload?: TemplatePayload },
+  ) => request<any>('PATCH', `/api/templates/${encodeURIComponent(id)}`, patch).then(normalizeTemplateDetail),
+  deleteTemplate: (id: string) => request('DELETE', `/api/templates/${encodeURIComponent(id)}`),
+  applyTemplate: async (
+    id: string,
+    body: { repo_id?: string; parent_id?: string | null; target_doc_id?: string; title?: string },
+  ) => {
+    const res = await request<{ node: TreeNode; doc?: Doc }>('POST', `/api/templates/${encodeURIComponent(id)}/apply`, body)
+    if (body.target_doc_id && res.doc) {
+      broadcastLocalSync({
+        type: 'doc.updated',
+        doc_id: body.target_doc_id,
+        title: res.doc.title,
+        updated_at: res.doc.content_updated_at || res.doc.updated_at,
+      })
+    } else if (res.node?.repo_id) {
+      broadcastLocalSync({ type: 'tree.changed', repo_id: res.node.repo_id })
+    }
+    return res
+  },
 
   recent: () => request<RecentDoc[]>('GET', '/api/recent'),
   search: (q: string, opts?: { repo_id?: string; type?: 'doc' | 'table'; tag?: string }) => {
@@ -520,6 +672,79 @@ export function resetConfig() {
 }
 
 export const shareURL = (tokenOrSlug: string) => `${typeof location !== 'undefined' ? location.origin : ''}/s/${tokenOrSlug}`
+export const formURL = (token: string) => `${typeof location !== 'undefined' ? location.origin : ''}/f/${token}`
+
+function normalizeTemplateSummary(raw: any): TemplateSummary {
+  return {
+    id: String(raw?.id ?? ''),
+    repo_id: raw?.repo_id ?? null,
+    kind: (raw?.kind === 'table' || raw?.kind === 'record_doc' ? raw.kind : 'doc') as TemplateKind,
+    title: String(raw?.title ?? raw?.name ?? '未命名模板'),
+    description: String(raw?.description ?? ''),
+    icon: String(raw?.icon ?? ''),
+    builtin: Boolean(raw?.builtin),
+    updated_at: Number(raw?.updated_at ?? 0),
+  }
+}
+
+function normalizeTemplateDetail(raw: any): TemplateDetail {
+  const base = normalizeTemplateSummary(raw)
+  const rawPayload: unknown = raw?.payload
+  let payload: TemplatePayload | undefined
+  if (typeof rawPayload === 'string') {
+    try {
+      payload = JSON.parse(rawPayload)
+    } catch {
+      payload = { markdown: rawPayload }
+    }
+  } else if (rawPayload && typeof rawPayload === 'object') {
+    payload = rawPayload as TemplatePayload
+  }
+  if (!payload && typeof raw?.content === 'string') {
+    try {
+      const parsed = JSON.parse(raw.content)
+      payload = parsed && typeof parsed === 'object' ? parsed : { markdown: raw.content }
+    } catch {
+      payload = { markdown: raw.content }
+    }
+  }
+  return { ...base, payload }
+}
+
+/** Public write-only visitor API for `/f/:token` collection forms (never returns existing records). */
+export const formApi = {
+  get: (token: string) => request<PublicFormSchema>('GET', `/api/f/${encodeURIComponent(token)}`),
+  auth: (token: string, password: string) =>
+    request<{ ok: boolean }>('POST', `/api/f/${encodeURIComponent(token)}/auth`, { password }),
+  submit: (
+    token: string,
+    body: { data: Record<string, any>; _hp?: string; tickets?: Record<string, string> },
+  ) => request<{ ok: boolean }>('POST', `/api/f/${encodeURIComponent(token)}/submit`, body),
+  upload: (token: string, file: Blob, name?: string, onProgress?: (ratio: number) => void): Promise<FormUploadedAttachment> =>
+    new Promise((resolve, reject) => {
+      const fd = new FormData()
+      fd.append('file', file, name ?? (file instanceof File ? file.name : 'file'))
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `/api/f/${encodeURIComponent(token)}/upload`)
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
+      xhr.onload = () => {
+        let data: any = null
+        try {
+          data = JSON.parse(xhr.responseText)
+        } catch {
+          /* ignore */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const att = data?.attachment ?? data
+          resolve(att as FormUploadedAttachment)
+        } else {
+          reject(new ApiError(xhr.status, data?.error || '上传失败', data))
+        }
+      }
+      xhr.onerror = () => reject(new ApiError(0, '网络错误，上传失败', null))
+      xhr.send(fd)
+    }),
+}
 
 export function shareCopyText(sh: Pick<Share, 'token' | 'slug' | 'password'>) {
   const url = shareURL(sh.slug || sh.token)
