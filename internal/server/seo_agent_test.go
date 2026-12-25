@@ -154,6 +154,26 @@ func TestShareSEOAndMarkdown(t *testing.T) {
 	if hdr.Get("X-Robots-Tag") != "noindex, nofollow" || strings.Contains(lockedHTML, "部署指南") {
 		t.Fatalf("passworded share leaked metadata: %q\n%s", hdr.Get("X-Robots-Tag"), lockedHTML)
 	}
+
+	// Before unlocking, /s/{token}.md and /s/{token}/{childId}.md return 401
+	for _, mdPath := range []string{"/s/" + token + ".md", "/s/" + token + "/" + docID + ".md"} {
+		if c, _, _ := getWithHeaders(t, visitor, e.ts.URL+mdPath, map[string]string{"Accept": "text/markdown"}); c != 401 {
+			t.Fatalf("expected 401 before auth for %s, got %d", mdPath, c)
+		}
+	}
+
+	// Unlocking via POST /api/s/{token}/auth sets per-share Path=/ cookie so /s/{token}.md & /s/{token}/{childId}.md return 200
+	if c, _ := e.do(visitor, "POST", "/api/s/"+token+"/auth", map[string]string{"password": "secret"}); c != 200 {
+		t.Fatalf("share auth failed: %d", c)
+	}
+	code, hdr, rootAfterAuth := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+".md", map[string]string{"Accept": "text/markdown"})
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") || !strings.Contains(rootAfterAuth, "工程手册") {
+		t.Fatalf("GET /s/{token}.md after auth failed: %d %v\n%s", code, hdr, rootAfterAuth)
+	}
+	code, hdr, childAfterAuth := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+"/"+docID+".md", map[string]string{"Accept": "text/markdown"})
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") || !strings.Contains(childAfterAuth, "## 环境要求") {
+		t.Fatalf("GET /s/{token}/{childId}.md after auth failed: %d %v\n%s", code, hdr, childAfterAuth)
+	}
 }
 
 func callMCP(t *testing.T, tsURL, token string, rpc any) (int, http.Header, map[string]any) {
