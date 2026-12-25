@@ -6,7 +6,7 @@
   display: flex;
   justify-content: flex-end;
   background: var(--c-overlay-soft);
-  animation: fade 0.15s ease-out;
+  animation: qj-fade 0.15s ease-out;
 }
 .bt-sheet {
   display: flex;

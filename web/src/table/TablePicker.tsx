@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api, type TableSummary } from '../api'
-import { Modal, mount } from '../components/dialog'
+import { Modal, ModalActions, ModalBody, mount } from '../components/dialog'
 import { IconTable } from '../components/icons'
+import { Button } from '../components/ui'
 import { viewIcon } from './TableView'
 import type { ViewType } from './types'
 import './table.css'
@@ -34,7 +35,7 @@ function TablePicker({ onDone }: { onDone: (v: { table: string; view: string } |
   const list = (tables ?? []).filter((t) => !query || t.title.toLowerCase().includes(query) || t.repo_name.toLowerCase().includes(query))
   return (
     <Modal title="嵌入多维表格" onClose={() => onDone(null)} wide>
-      <div className="modal-body form">
+      <ModalBody className="flex flex-col gap-3.5">
         <input className="bt-input" autoFocus placeholder="搜索表格" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="bt-picker-tables">
           {error && <div className="empty-state small">{error}</div>}
@@ -56,12 +57,10 @@ function TablePicker({ onDone }: { onDone: (v: { table: string; view: string } |
             </div>
           ))}
         </div>
-      </div>
-      <div className="modal-actions">
-        <button className="btn" onClick={() => onDone(null)}>
-          取消
-        </button>
-      </div>
+      </ModalBody>
+      <ModalActions>
+        <Button onClick={() => onDone(null)}>取消</Button>
+      </ModalActions>
     </Modal>
   )
 }

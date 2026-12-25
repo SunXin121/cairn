@@ -7,7 +7,6 @@ import { Button } from './ui'
 
 export interface ImportResult {
   docs: number
-  groups: number
   attachments: number
   missing: string[]
   first: TreeNode | null
@@ -155,7 +154,6 @@ function ImportModal({ count, size, run, onClose }: { count: number; size: numbe
 
 function summary(r: ImportResult) {
   const parts = [`已导入 ${r.docs} 篇文档`]
-  if (r.groups) parts.push(`${r.groups} 个分组`)
   if (r.attachments) parts.push(`${r.attachments} 个附件`)
   return parts.join('，')
 }

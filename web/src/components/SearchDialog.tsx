@@ -206,7 +206,7 @@ export default function SearchDialog() {
           setSearchOpen(false)
         },
       },
-      { id: 'settings', label: '打开系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储 图床 关于', run: nav('/settings') },
+      { id: 'settings', label: '打开系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储 关于', run: nav('/settings') },
       { id: 'clipper', label: '网页剪藏扩展与专用密钥', icon: <IconClipper />, keywords: 'clipper extension 剪藏 网页 扩展 密钥', run: nav('/settings?tab=clipper') },
       { id: 'mcp', label: 'MCP 服务与密钥', icon: <IconBot />, keywords: 'mcp oauth key token agent 模型上下文 授权 密钥', run: nav('/settings?tab=mcp') },
       {

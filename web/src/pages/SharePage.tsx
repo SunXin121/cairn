@@ -4,12 +4,11 @@ import { ApiError, formatTime, shareApi, type PublicDoc, type PublicNode, type S
 import { copyText, toast } from '../components/dialog'
 import {
   IconBack,
+  IconCards,
   IconChevron,
   IconClose,
   IconCopy,
   IconDoc,
-  IconFolder,
-  IconFolderOpen,
   IconForward,
   IconFullWidth,
   IconList,
@@ -27,9 +26,9 @@ import {
 } from '../components/icons'
 import Outline, { parseHeadings } from '../components/Outline'
 import ShareMarkdownView from '../components/ShareMarkdownView'
-import { Crumb } from '../components/page'
+import { Crumb, RowIcon } from '../components/page'
 import { Crumbs } from '../components/PageHeader'
-import { Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
+import { Badge, Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
 import { onAppEvent } from '../events'
 import { plainExcerpt, setPageMeta } from '../seo'
@@ -77,7 +76,7 @@ export default function SharePage() {
       </main>
     )
   if (state === 'password') return <PasswordGate token={token} onDone={load} />
-  if (info!.type === 'repo' || info!.node_type === 'group') return <SharedRepo token={token} info={info!} />
+  if (info!.type === 'repo' || info!.has_children || info!.share_subtree) return <SharedRepo token={token} info={info!} />
   if (info!.node_type === 'table')
     return (
       <div className="page share-page table-page">
@@ -228,6 +227,8 @@ function SharedDoc({
   repoHomeTitle,
   allowIndexing,
   isCollection,
+  childNodes,
+  kids,
   prevDoc,
   nextDoc,
   header,
@@ -238,6 +239,8 @@ function SharedDoc({
   repoHomeTitle?: string
   allowIndexing?: boolean
   isCollection?: boolean
+  childNodes?: PublicNode[]
+  kids?: Map<string | null, PublicNode[]>
   prevDoc?: AdjacentLink | null
   nextDoc?: AdjacentLink | null
   header: (extra: React.ReactNode) => React.ReactNode
@@ -285,6 +288,9 @@ function SharedDoc({
     if (m && onInternalLink(m[1])) e.preventDefault()
   }
 
+  const hasChildren = Boolean(childNodes && childNodes.length > 0)
+  const isEmptyDoc = Boolean(doc && !doc.markdown.trim())
+
   return (
     <>
       {header(
@@ -326,7 +332,43 @@ function SharedDoc({
               <div className="mb-8 flex items-center gap-3 text-[12px] text-ink-4">
                 <time dateTime={new Date(doc.updated_at).toISOString()}>更新于 {formatTime(doc.updated_at)}</time>
               </div>
-              <ShareMarkdownView key={doc.id} markdown={doc.markdown} shareToken={token} />
+              {(!isEmptyDoc || !hasChildren) && <ShareMarkdownView key={doc.id} markdown={doc.markdown} shareToken={token} />}
+
+              {hasChildren && (
+                <section
+                  aria-label="子页面目录"
+                  className={cn(isEmptyDoc ? 'mt-2' : 'mt-14 border-t border-line-subtle pt-6')}
+                >
+                  <div className="mb-3 flex items-center gap-2">
+                    <IconCards width={14} height={14} className="shrink-0 text-ink-3" />
+                    <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
+                    <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{childNodes!.length}</span>
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {childNodes!.map((child) => {
+                      const subCount = (kids?.get(child.id) ?? []).length
+                      return (
+                        <Link
+                          key={child.id}
+                          to={`/s/${token}/${child.id}`}
+                          className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
+                        >
+                          <RowIcon accent={child.type === 'table'}>{child.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
+                              {child.type === 'table' && <Badge tone="accent">表格</Badge>}
+                              {subCount > 0 && <span className="tabular">{subCount} 个子项</span>}
+                              <span className="tabular">{formatTime(child.updated_at)}</span>
+                            </div>
+                          </div>
+                          <IconForward width={13} height={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-80" />
+                        </Link>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
 
               {(prevDoc || nextDoc) && (
                 <nav aria-label="上下篇文档导航" className="mt-16 grid gap-3 border-t border-line-subtle pt-6 sm:grid-cols-2">
@@ -366,11 +408,12 @@ function SharedDoc({
 }
 
 function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
-  const { docId } = useParams()
+  const { docId: paramDocId } = useParams()
   const navigate = useNavigate()
   const [nodes, setNodes] = useState<PublicNode[] | null>(null)
   const [error, setError] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set())
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [filter, setFilter] = useState('')
@@ -382,13 +425,22 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
       .catch((e) => setError(e.message))
   }, [token])
 
-  const folder = info.type !== 'repo'
-  const repoName = info.repo?.name ?? (info.title || (folder ? '未命名分组' : '未命名知识库'))
+  const repoName = info.repo?.name ?? (info.title || (info.type === 'repo' ? '未命名知识库' : '无标题文档'))
   const allowIndexing = Boolean(info.allow_indexing)
+
+  const kids = useMemo(() => childrenMap(nodes ?? []), [nodes])
+  const byId = useMemo(() => new Map((nodes ?? []).map((n) => [n.id, n])), [nodes])
+  const ids = useMemo(() => new Set((nodes ?? []).map((n) => n.id)), [nodes])
+  const hasAnyNested = useMemo(() => (nodes ?? []).some((n) => n.parent_id !== null), [nodes])
+  const base = `/s/${token}`
+  const rootNodeId = info.type === 'node' ? info.doc_id : undefined
+  const effectiveDocId = paramDocId ?? rootNodeId
+  const isRootTarget = Boolean(rootNodeId && effectiveDocId === rootNodeId && !ids.has(rootNodeId))
+  const current = isRootTarget ? ({ id: rootNodeId!, parent_id: null, type: (info.node_type === 'table' ? 'table' : 'doc'), title: repoName, sort: 0, updated_at: 0 } as PublicNode) : effectiveDocId ? nodes?.find((n) => n.id === effectiveDocId) : undefined
 
   useEffect(() => {
     setSidebarOpen(false)
-    if (!docId) {
+    if (!effectiveDocId) {
       setPageMeta({
         title: `${repoName} - Cairn`,
         description: info.repo?.description || `${repoName} — Cairn 分享目录。`,
@@ -397,13 +449,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         markdownAlternate: `/s/${token}.md`,
       })
     }
-  }, [docId, repoName, info.repo?.description, allowIndexing, token])
-
-  const kids = useMemo(() => childrenMap(nodes ?? []), [nodes])
-  const byId = useMemo(() => new Map((nodes ?? []).map((n) => [n.id, n])), [nodes])
-  const ids = useMemo(() => new Set((nodes ?? []).map((n) => n.id)), [nodes])
-  const base = `/s/${token}`
-  const current = nodes?.find((n) => n.id === docId)
+  }, [effectiveDocId, repoName, info.repo?.description, allowIndexing, token])
 
   useEffect(() => {
     import('../table/embed').then((m) =>
@@ -420,6 +466,15 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
     if (s.has(id)) s.delete(id)
     else s.add(id)
     setCollapsed(s)
+  }
+
+  const toggleToc = (id: string) => {
+    setTocCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
   }
 
   const trimmedFilter = filter.trim().toLowerCase()
@@ -452,12 +507,13 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kids, collapsed, trimmedFilter, nodes, byId])
 
-  const tocRows = useMemo(() => flatten(() => false), [kids]) // eslint-disable-line react-hooks/exhaustive-deps
+  const allRows = useMemo(() => flatten(() => false), [kids]) // eslint-disable-line react-hooks/exhaustive-deps
+  const tocRows = useMemo(() => flatten((id) => tocCollapsed.has(id)), [kids, tocCollapsed]) // eslint-disable-line react-hooks/exhaustive-deps
   const readableSeq = useMemo(
-    () => tocRows.filter((r) => r.n.type === 'doc' || r.n.type === 'table').map((r) => ({ id: r.n.id, title: nodeTitle(r.n) })),
-    [tocRows],
+    () => allRows.map((r) => ({ id: r.n.id, title: nodeTitle(r.n) })),
+    [allRows],
   )
-  const curSeqIdx = docId ? readableSeq.findIndex((x) => x.id === docId) : -1
+  const curSeqIdx = effectiveDocId ? readableSeq.findIndex((x) => x.id === effectiveDocId) : -1
   const prevDoc = curSeqIdx > 0 ? readableSeq[curSeqIdx - 1] : null
   const nextDoc = curSeqIdx >= 0 && curSeqIdx < readableSeq.length - 1 ? readableSeq[curSeqIdx + 1] : null
 
@@ -467,8 +523,8 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
   const renderTreeRow = ({ n, depth }: { n: PublicNode; depth: number }) => {
     const children = kids.get(n.id) ?? []
     const open = Boolean(trimmedFilter) || !collapsed.has(n.id)
-    const active = n.id === docId
-    const Icon = n.type === 'group' ? (open ? IconFolderOpen : IconFolder) : n.type === 'table' ? IconTable : IconDoc
+    const active = n.id === effectiveDocId
+    const Icon = n.type === 'table' ? IconTable : IconDoc
     return (
       <div
         key={n.id}
@@ -483,12 +539,17 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           active ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
         )}
         style={{ paddingLeft: 6 + depth * 16 }}
-        onClick={() => (n.type === 'group' ? toggle(n.id) : navigate(`${base}/${n.id}`))}
+        onClick={() => navigate(`${base}/${n.id}`)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
-            if (n.type === 'group') toggle(n.id)
-            else navigate(`${base}/${n.id}`)
+            navigate(`${base}/${n.id}`)
+          } else if (e.key === 'ArrowRight' && children.length > 0 && !open) {
+            e.preventDefault()
+            toggle(n.id)
+          } else if (e.key === 'ArrowLeft' && children.length > 0 && open) {
+            e.preventDefault()
+            toggle(n.id)
           }
         }}
       >
@@ -515,25 +576,52 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
   }
 
   const renderTocRow = ({ n, depth }: { n: PublicNode; depth: number }) => {
-    const cls = 'group flex h-[46px] items-center gap-3 border-b border-line-subtle pr-4 text-[13px] last:border-b-0 [&>svg]:size-[15px] [&>svg]:shrink-0 [&>svg]:text-ink-3'
-    return n.type === 'group' ? (
-      <div key={n.id} data-row className={cn(cls, 'bg-sunken/30 font-medium text-ink-2')} style={{ paddingLeft: 16 + depth * 22 }}>
-        <IconFolder />
-        <span className="min-w-0 flex-1 truncate">{n.title || '未命名分组'}</span>
+    const childCount = (kids.get(n.id) ?? []).length
+    const isOpen = !tocCollapsed.has(n.id)
+    return (
+      <div
+        key={n.id}
+        data-row
+        className="group flex h-[46px] items-center gap-1.5 border-b border-line-subtle pr-4 text-[13px] text-ink transition-colors last:border-b-0 hover:bg-hover"
+        style={{ paddingLeft: (hasAnyNested ? 10 : 16) + depth * 22 }}
+      >
+        {hasAnyNested && (
+          <button
+            type="button"
+            aria-label={isOpen ? '折叠子页面' : '展开子页面'}
+            className={cn(
+              'grid size-6 shrink-0 place-items-center rounded-md text-ink-4 transition-[transform,background-color,color] duration-(--dur-fast) hover:bg-active hover:text-ink-2',
+              isOpen && 'rotate-90',
+              childCount === 0 && 'invisible',
+            )}
+            onClick={() => toggleToc(n.id)}
+          >
+            <IconChevron width={14} height={14} />
+          </button>
+        )}
+        <Link to={`${base}/${n.id}`} className="flex min-w-0 flex-1 items-center gap-3 self-stretch">
+          <span className="shrink-0 text-ink-3 [&>svg]:size-[15px]">{n.type === 'table' ? <IconTable /> : <IconDoc />}</span>
+          <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(n)}</span>
+          {childCount > 0 && (
+            <span className="tabular shrink-0 rounded-full bg-inset px-2 py-0.5 text-[11px] font-normal text-ink-3 max-sm:hidden">
+              {childCount} 项
+            </span>
+          )}
+          {n.type === 'table' && (
+            <Badge tone="accent" className="max-sm:hidden">
+              表格
+            </Badge>
+          )}
+          <span className="tabular shrink-0 text-[11.5px] text-ink-4">{formatTime(n.updated_at)}</span>
+        </Link>
       </div>
-    ) : (
-      <Link key={n.id} data-row to={`${base}/${n.id}`} className={cn(cls, 'text-ink transition-colors hover:bg-hover')} style={{ paddingLeft: 16 + depth * 22 }}>
-        {n.type === 'table' ? <IconTable /> : <IconDoc />}
-        <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(n)}</span>
-        <span className="tabular shrink-0 text-[11.5px] text-ink-4">{formatTime(n.updated_at)}</span>
-      </Link>
     )
   }
 
   const header = (extra: React.ReactNode) => (
     <ShareHeader
       token={token}
-      docId={docId}
+      docId={paramDocId}
       onMenu={() => setSidebarOpen(true)}
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={() => setSidebarCollapsed(false)}
@@ -603,8 +691,8 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
       </aside>
       <div className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')} onClick={() => setSidebarOpen(false)} />
       <div className={cn('flex min-w-0 flex-1 flex-col transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
-        {docId ? (
-          ids.size > 0 && !ids.has(docId) ? (
+        {effectiveDocId ? (
+          !isRootTarget && ids.size > 0 && !ids.has(effectiveDocId) ? (
             <>
               {header(null)}
               <main id="main-content">
@@ -614,20 +702,26 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           ) : current?.type === 'table' ? (
             <div className="table-page">
               <Suspense fallback={<Loading />}>
-                <SharedTable key={docId} token={token} tableId={docId} header={header} />
+                <SharedTable key={effectiveDocId} token={token} tableId={effectiveDocId} header={header} />
               </Suspense>
             </div>
           ) : (
             <SharedDoc
               token={token}
-              docId={docId}
-              repoHomeTitle={repoName}
+              docId={effectiveDocId}
+              repoHomeTitle={paramDocId ? repoName : undefined}
               allowIndexing={allowIndexing}
-              isCollection
+              isCollection={Boolean(paramDocId)}
+              childNodes={isRootTarget ? (kids.get(null) ?? []) : (kids.get(effectiveDocId) ?? [])}
+              kids={kids}
               prevDoc={prevDoc}
               nextDoc={nextDoc}
               header={header}
               onInternalLink={(id) => {
+                if (id === rootNodeId) {
+                  navigate(base)
+                  return true
+                }
                 if (!ids.has(id)) return false
                 navigate(`${base}/${id}`)
                 return true

@@ -11,8 +11,8 @@ const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'icons
 const legacyExcalidraw = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'excalidraw-assets')
 const read = (p) => JSON.parse(readFileSync(require.resolve(p), 'utf8'))
 
-// icon sets: Iconify package name → shown in the picker in this order
-const SETS = ['lucide', 'tabler', 'ri']
+// icon set: Lucide icons + Unicode emoji
+const SETS = ['lucide']
 
 rmSync(legacyExcalidraw, { recursive: true, force: true })
 rmSync(out, { recursive: true, force: true })

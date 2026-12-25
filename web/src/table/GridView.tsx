@@ -273,7 +273,7 @@ export default function GridView({ model, table, view, readOnly, onOpenRecord, h
     if (!checkedSet.size) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (document.querySelector('.popover, .bt-sheet, .modal-backdrop, [data-modal]')) return
+      if (document.querySelector('.popover, .bt-sheet, [data-modal]')) return
       if (typing.current) return
       setCheckedRaw(new Set())
     }

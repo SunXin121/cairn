@@ -46,9 +46,8 @@ import { PROGRESSIVE_MIN, splitMarkdown } from './progressive'
 
 const ExcalidrawModal = lazy(() => import('./ExcalidrawModal'))
 const DrawioModal = lazy(() => import('./DrawioModal'))
-const MindmapModal = lazy(() => import('./MindmapModal'))
 
-const MODALS = { excalidraw: ExcalidrawModal, drawio: DrawioModal, mindmap: MindmapModal }
+const MODALS = { excalidraw: ExcalidrawModal, drawio: DrawioModal }
 
 const icon = (path: string) =>
   `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`
@@ -58,7 +57,6 @@ const ICONS = {
   math: icon('<path d="M5 5h14M5 5l7 7-7 7h14"/>'),
   file: icon('<path d="M20 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/>'),
   drawio: icon('<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><path d="M9 6h6M18 9v6"/>'),
-  mindmap: icon('<circle cx="12" cy="12" r="2.5"/><circle cx="4.5" cy="6" r="1.5"/><circle cx="4.5" cy="18" r="1.5"/><circle cx="19.5" cy="6" r="1.5"/><circle cx="19.5" cy="18" r="1.5"/><path d="M9.8 10.7L6 7M9.8 13.3L6 17M14.2 10.7L18 7M14.2 13.3L18 17"/>'),
   info: icon('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
   warn: icon('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>'),
   success: icon('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>'),
@@ -223,6 +221,7 @@ export interface EditorHandle {
 interface Props {
   value: string
   readonly?: boolean
+  compact?: boolean
   /**
    * Called (debounced) after the document changed. Serialising a long document is costly,
    * so the markdown is not computed here: call `getMarkdown` when it is actually needed.
@@ -295,7 +294,7 @@ async function uploadWithToast(file: File) {
   }
 }
 
-export default function Editor({ value, readonly, onChange, onReady }: Props) {
+export default function Editor({ value, readonly, compact, onChange, onReady }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const crepeRef = useRef<Crepe | null>(null)
   const onChangeRef = useRef(onChange)
@@ -326,10 +325,9 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
         [Crepe.Feature.Placeholder]: { text: '输入 / 唤起菜单，支持 Markdown 语法', mode: 'block' },
         [Crepe.Feature.CodeMirror]: {
           // Light: CodeMirror's default highlighting. Dark: the same colour groups, lifted (codeDark.ts).
-          // Crepe fills in its defaults with lodash defaultsDeep, which merges its oneDark theme
-          // *into* the value given here, in place. A fresh wrapper per editor only gets oneDark's
-          // entries attached as unused keys, never the shared highlight objects (merging into
-          // shared objects grew them with every editor created, making documents slow to open).
+          // Crepe merges its default oneDark theme into the value given here, in place. A fresh
+          // wrapper per editor only gets oneDark's entries attached as unused keys, never the
+          // shared highlight objects (merging into shared objects grew them with every editor).
           theme: Prec.default(prefersDark() ? codeHighlightDark : []),
           renderPreview,
           previewOnlyByDefault: true,
@@ -422,7 +420,7 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
             builder
               .addGroup('drawing', '绘图')
               .addItem('text-diagram', {
-                label: '文本绘图',
+                label: 'Mermaid 图表',
                 icon: ICONS.textDiagram,
                 onRun: (ctx: Ctx) => insertCodeBlock(ctx, 'mermaid', DIAGRAM_TEMPLATES.mermaid),
               })
@@ -435,11 +433,6 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
                 label: '流程图',
                 icon: ICONS.drawio,
                 onRun: (ctx: Ctx) => newDrawing(ctx, 'drawio'),
-              })
-              .addItem('mindmap', {
-                label: '思维导图',
-                icon: ICONS.mindmap,
-                onRun: (ctx: Ctx) => newDrawing(ctx, 'mindmap'),
               })
             builder.getGroup('advanced').addItem('doc-link', {
               label: '链接到文档 [[',
@@ -495,7 +488,7 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
     crepe.editor.use(softBreakPlugins)
     crepe.editor.use(imageRatioRemark)
     crepe.editor.use(calloutPlugin)
-    // after Crepe's own code-block view: wraps it to give mermaid / dot blocks their own UI
+    // after Crepe's own code-block view: wraps it to give mermaid blocks their own UI
     crepe.editor.use(textDiagramView)
     // after Crepe's image block view: sizes images it has seen before ahead of their loading
     crepe.editor.use(imageSizeView)
@@ -787,7 +780,10 @@ export default function Editor({ value, readonly, onChange, onReady }: Props) {
 
   return (
     <>
-      <div ref={rootRef} className={'ink-editor' + (readonly ? ' readonly' : '') + (value.length >= LARGE_DOC ? ' large' : '')} />
+      <div
+        ref={rootRef}
+        className={'ink-editor' + (readonly ? ' readonly' : '') + (compact ? ' compact' : '') + (value.length >= LARGE_DOC ? ' large' : '')}
+      />
       {!readonly && (
         <div
           role="toolbar"

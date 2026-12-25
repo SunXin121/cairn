@@ -12,7 +12,7 @@ export interface Repo {
   updated_at: number
 }
 
-export type NodeType = 'doc' | 'group' | 'table'
+export type NodeType = 'doc' | 'table'
 
 export interface TreeNode {
   id: string
@@ -109,6 +109,8 @@ export interface ShareInfo {
   allow_indexing?: boolean
   doc_id?: string
   node_type?: string
+  has_children?: boolean
+  share_subtree?: boolean
   repo?: { name: string; description: string; updated_at: number }
 }
 
@@ -162,20 +164,6 @@ export interface StorageStats {
   grace_hours: number
 }
 
-export type ImgbedChannel = '' | 'telegram' | 'cfr2' | 's3' | 'discord' | 'huggingface' | 'webdav'
-export type ImgbedNameType = '' | 'default' | 'index' | 'origin' | 'short'
-
-/** CloudFlare ImgBed settings; exports can upload their images there. */
-export interface ImgbedConfig {
-  url: string
-  auth_code: string
-  token: string
-  channel: ImgbedChannel
-  channel_name: string
-  folder: string
-  name_type: ImgbedNameType
-}
-
 /** A document or table found by title (for links between documents). */
 export interface NodeRef {
   id: string
@@ -210,10 +198,7 @@ export interface ClientConfig {
   excalidraw_url?: string
   max_upload_mb: number
   trash_days: number
-  /** a PlantUML server is configured */
-  plantuml: boolean
-  /** an image host is configured (exports may upload to it) */
-  imgbed: boolean
+  public_site_index?: boolean
 }
 
 export class ApiError extends Error {
@@ -346,9 +331,6 @@ export const api = {
 
   storageStats: () => request<StorageStats>('GET', '/api/files/stats'),
   cleanupFiles: () => request<{ removed: number; freed_bytes: number }>('POST', '/api/files/cleanup'),
-  imgbed: () => request<{ config: ImgbedConfig; uploaded: number }>('GET', '/api/imgbed'),
-  saveImgbed: (c: ImgbedConfig) => request<ImgbedConfig>('PUT', '/api/imgbed', c),
-  forgetImgbed: () => request<{ removed: number }>('POST', '/api/imgbed/forget'),
   config: () => request<ClientConfig>('GET', '/api/config'),
 }
 
@@ -359,14 +341,29 @@ export const shareApi = {
   tree: (token: string) => request<PublicNode[]>('GET', `/api/s/${token}/tree`),
   doc: (token: string, id: string) => request<PublicDoc>('GET', `/api/s/${token}/docs/${id}`),
   table: (token: string, id: string, viewId?: string) => request<TableData>('GET', `/api/s/${token}/tables/${id}${viewId ? `?view=${encodeURIComponent(viewId)}` : ''}`),
-  markdown: (token: string, id?: string) => request<string>('GET', id ? `/api/s/${token}/docs/${id}/markdown` : `/api/s/${token}/markdown`),
-}
-
-/** Renders PlantUML through the server (inside a share link: through the share). */
-export function renderPlantUML(source: string) {
-  const share = /^\/s\/([^/]+)/.exec(location.pathname)
-  const url = share ? `/api/s/${share[1]}/plantuml` : '/api/plantuml'
-  return request<{ svg: string; error?: boolean }>('POST', url, { source })
+  markdown: async (token: string, docId?: string) => {
+    const url = docId
+      ? `/s/${encodeURIComponent(token)}/${encodeURIComponent(docId)}.md`
+      : `/s/${encodeURIComponent(token)}.md`
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'text/markdown' },
+      credentials: 'same-origin',
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      let message = res.statusText || '请求失败'
+      try {
+        const data = text ? JSON.parse(text) : null
+        if (typeof data?.error === 'string') message = data.error
+        else if (typeof data?.error?.message === 'string') message = data.error.message
+      } catch {
+        if (text.trim()) message = text.trim()
+      }
+      throw new ApiError(res.status, message, text)
+    }
+    return text
+  },
 }
 
 /** Path of a node's page in the admin UI. */

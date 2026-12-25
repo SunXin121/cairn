@@ -39,6 +39,49 @@
 
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+
+  /* Semantic aliases consumed by editor, table, callout, and drawing stylesheets */
+  --c-bg: var(--bg-editor);
+  --c-side: var(--bg-sunken);
+  --c-panel: var(--bg-surface);
+  --c-text: var(--text-primary);
+  --c-text-2: var(--text-secondary);
+  --c-text-3: var(--text-tertiary);
+  --c-border: var(--border-default);
+  --c-border-strong: var(--border-strong);
+  --c-hover: var(--bg-hover);
+  --c-hover-strong: var(--bg-active);
+  --c-active: var(--bg-active);
+  --c-primary: var(--accent);
+  --c-primary-hover: var(--accent-hover);
+  --c-primary-soft: var(--accent-soft);
+  --c-primary-ring: var(--accent-ring);
+  --c-on-primary: var(--accent-contrast);
+  --c-danger: var(--danger);
+  --c-warn-bg: color-mix(in oklab, var(--warning) 12%, var(--bg-surface));
+  --c-warn-border: color-mix(in oklab, var(--warning) 36%, transparent);
+  --c-mark: var(--highlight);
+  --c-header-bg: color-mix(in oklab, var(--bg-editor) 90%, transparent);
+  --c-placeholder: var(--text-quaternary);
+  --c-surface: var(--bg-inset);
+  --c-surface-low: var(--bg-active);
+  --c-selected: var(--selection);
+  --c-overlay: var(--scrim);
+  --c-overlay-soft: var(--scrim);
+  --c-paper: #ffffff;
+  --c-add-bg: color-mix(in oklab, var(--success) 11%, var(--bg-surface));
+  --c-add-mark: color-mix(in oklab, var(--success) 28%, var(--bg-surface));
+  --c-del-bg: color-mix(in oklab, var(--danger) 10%, var(--bg-surface));
+  --c-del-mark: color-mix(in oklab, var(--danger) 26%, var(--bg-surface));
+  --logo: var(--text-primary);
+  --on-logo: var(--bg-editor);
+  --radius-sm: var(--r-sm);
+  --radius: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --font: var(--font-ui);
+  --shadow-md: var(--shadow-card);
+  --shadow: var(--shadow-pop);
+  --ease: var(--ease-out);
 }
 
 /* ---------- light (Notion Warm Paper & Charcoal Ink) ---------- */
@@ -88,6 +131,26 @@
   --danger: #e03e3e;
   --info: #2383e2;
   --highlight: #fbf3db;
+
+  --c-primary-shadow: rgba(15, 15, 15, 0.12);
+  --c-code-bg: #f7f6f3;
+  --c-inline-code: #eb5757;
+  --c-inline-code-bg: rgba(135, 131, 120, 0.15);
+  --c-toast-bg: #2f2f2f;
+  --c-info: #2383e2;
+  --c-info-bg: #eef6fc;
+  --c-warn: #cb912f;
+  --c-warn-soft: #fbf3db;
+  --c-success: #0f7b6c;
+  --c-success-bg: #edf3ec;
+  --c-error: #e03e3e;
+  --c-error-bg: #fdebec;
+  --tone-0: #5a5853;
+  --tone-1: #2383e2;
+  --tone-2: #6940a5;
+  --tone-3: #0f7b6c;
+  --tone-4: #9f6b53;
+  --tone-5: #cb912f;
 }
 
 /* ---------- dark (Notion Dark #191919 & #202020) ---------- */
@@ -136,6 +199,26 @@
   --danger: #ff7369;
   --info: #529cca;
   --highlight: rgba(203, 145, 47, 0.28);
+
+  --c-primary-shadow: rgba(0, 0, 0, 0.35);
+  --c-code-bg: #202020;
+  --c-inline-code: #ff7b72;
+  --c-inline-code-bg: rgba(135, 131, 120, 0.22);
+  --c-toast-bg: #2f2f2f;
+  --c-info: #529cca;
+  --c-info-bg: rgba(82, 156, 202, 0.12);
+  --c-warn: #e2ac4b;
+  --c-warn-soft: rgba(203, 145, 47, 0.14);
+  --c-success: #4dab9a;
+  --c-success-bg: rgba(77, 171, 154, 0.13);
+  --c-error: #ff7369;
+  --c-error-bg: rgba(255, 115, 105, 0.13);
+  --tone-0: #a8a7a3;
+  --tone-1: #529cca;
+  --tone-2: #9a6dd7;
+  --tone-3: #4dab9a;
+  --tone-4: #c7927a;
+  --tone-5: #e2ac4b;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,14 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router'
-import { api, ApiError, formatTime, nodePath, type Doc } from '../api'
+import { Link, useNavigate, useParams } from 'react-router'
+import { api, ApiError, formatTime, nodePath, type Doc, type NodeType, type TreeNode } from '../api'
 import Backlinks from '../components/Backlinks'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
 import { exportMarkdown } from '../components/ExportDialog'
 import {
   IconCamera,
+  IconCards,
   IconCopy,
   IconCopyPlus,
+  IconDoc,
+  IconDocPlus,
   IconDownload,
+  IconForward,
   IconFullWidth,
   IconHistory,
   IconList,
@@ -16,19 +20,20 @@ import {
   IconShare,
   IconStandardWidth,
   IconStar,
+  IconTable,
   IconTrash,
   RepoMark,
 } from '../components/icons'
 import Outline, { parseHeadings, type Heading } from '../components/Outline'
-import { Crumb } from '../components/page'
+import { Crumb, RowIcon } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
-import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
+import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import VersionsPanel from '../components/VersionsPanel'
 import { makeLineDelta, utf8ByteLength } from '../delta'
 import Editor from '../editor/Editor'
 import { setPageMeta } from '../seo'
-import { nodeTitle, useStore } from '../store'
+import { childrenMap, nodeTitle, useStore } from '../store'
 import { onThemeModeChange, toggleFullWidth, useFullWidth } from '../theme'
 
 const DiffView = lazy(() => import('../components/DiffView'))
@@ -73,7 +78,14 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const loadRequest = useRef(0)
   const deleted = useRef(false)
 
-  const hasChildren = useMemo(() => treeRepoId === repoId && tree.some((n) => n.parent_id === docId), [tree, treeRepoId, repoId, docId])
+  useEffect(() => {
+    if (treeRepoId !== repoId) loadTree(repoId).catch(() => {})
+  }, [repoId, treeRepoId, loadTree])
+
+  const kids = useMemo(() => (treeRepoId === repoId ? childrenMap(tree) : new Map<string | null, TreeNode[]>()), [tree, treeRepoId, repoId])
+  const childNodes = useMemo(() => kids.get(docId) ?? [], [kids, docId])
+  const hasChildren = childNodes.length > 0
+  const isEmptyDoc = !stats.trim()
   const isPinned = pinnedIds.has(docId)
   const fullWidth = useFullWidth()
 
@@ -251,13 +263,25 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
     [schedule],
   )
 
+  const createSubpage = async (type: NodeType) => {
+    try {
+      await save()
+      const child = await api.createNode(repoId, docId, type, type === 'table' ? '未命名表格' : '')
+      await loadTree(repoId)
+      loadRepos().catch(() => {})
+      navigate(nodePath(child))
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
+
   const showConflictDiff = async () => {
     try {
       const remote = await api.doc(docId)
       const local = getMd.current()
       mount((close) => (
         <Modal title="与服务器上的版本对比" onClose={close} wide className="sm:max-w-[880px]">
-          <ModalBody className="conflict-diff p-0">
+          <ModalBody className="max-h-[min(60vh,560px)] overflow-auto p-0">
             <Suspense fallback={<Loading />}>
               <DiffView oldText={remote.markdown} newText={local} oldLabel="服务器上的版本" newLabel="当前窗口的内容" />
             </Suspense>
@@ -327,7 +351,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         danger: true,
         divider: true,
         onClick: async () => {
-          if (hasChildren && !(await confirmDialog('确定删除这篇文档及其子文档吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
+          if (hasChildren && !(await confirmDialog('确定删除这篇文档及其子页面吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
           const deletedTitle = titleRef.current.trim() || '无标题文档'
           await save()
           dirty.current = false
@@ -478,11 +502,22 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             <Editor
               key={doc.id + ':' + mountKey}
               value={doc.markdown}
+              compact={hasChildren && isEmptyDoc}
               onChange={onChange}
               onReady={({ getMarkdown }) => {
                 getMd.current = getMarkdown
               }}
             />
+            {hasChildren && (
+              <SubpagesSection
+                items={childNodes}
+                kids={kids}
+                pinnedIds={pinnedIds}
+                prominent={isEmptyDoc}
+                onNewDoc={() => createSubpage('doc')}
+                onNewTable={() => createSubpage('table')}
+              />
+            )}
             <Backlinks nodeId={doc.id} repoId={repoId} />
           </article>
         </main>
@@ -506,6 +541,72 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   )
 }
 
+function SubpagesSection({
+  items,
+  kids,
+  pinnedIds,
+  prominent,
+  onNewDoc,
+  onNewTable,
+}: {
+  items: TreeNode[]
+  kids: Map<string | null, TreeNode[]>
+  pinnedIds: Set<string>
+  prominent: boolean
+  onNewDoc: () => void
+  onNewTable: () => void
+}) {
+  return (
+    <section
+      aria-label="子页面目录"
+      className={cn(
+        'border-t border-line-subtle',
+        prominent ? 'mt-4 pt-5' : 'mt-14 pt-6',
+      )}
+    >
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <IconCards width={14} height={14} className="shrink-0 text-ink-3" />
+        <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
+        <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{items.length}</span>
+        <span className="flex-1" />
+        <Button size="sm" variant="ghost" icon={<IconDocPlus width={13} height={13} />} onClick={onNewDoc}>
+          新建子文档
+        </Button>
+        <Button size="sm" variant="ghost" icon={<IconTable width={13} height={13} />} onClick={onNewTable}>
+          新建子表格
+        </Button>
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {items.map((child) => {
+          const subCount = (kids.get(child.id) ?? []).length
+          const pinned = pinnedIds.has(child.id)
+          return (
+            <Link
+              key={child.id}
+              to={nodePath(child)}
+              className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
+            >
+              <RowIcon accent={child.type === 'table'}>{child.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</span>
+                  {pinned && <IconStar width={11} height={11} fill="currentColor" className="shrink-0 text-warning opacity-85" />}
+                </div>
+                <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
+                  {child.type === 'table' && <Badge tone="accent">表格</Badge>}
+                  {subCount > 0 && <span className="tabular">{subCount} 个子项</span>}
+                  <span className="tabular">{formatTime(child.updated_at)}</span>
+                </div>
+              </div>
+              <IconForward width={13} height={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-80" />
+            </Link>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function SaveState({ status, label }: { status: Status; label: string }) {
   const tone =
     status === 'saved' ? 'bg-success' : status === 'conflict' || status === 'error' ? 'bg-danger' : status === 'saving' ? 'bg-accent animate-pulse' : 'bg-warning'
@@ -519,7 +620,7 @@ function SaveState({ status, label }: { status: Status; label: string }) {
 
 function countWords(md: string) {
   const text = md
-    .replace(/```(excalidraw|drawio|mindmap)\n[\s\S]*?\n```/g, '')
+    .replace(/```(excalidraw|drawio)\n[\s\S]*?\n```/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\]\([^)]*\)/g, ']')
     .replace(/<[^>]+>/g, '')

@@ -78,3 +78,7 @@
   --tag-9-bg: #52382c;
   --tag-9-fg: #e2c2b3;
 }
+.bt-card-title.muted,
+.bt-sheet-hero-static.muted {
+  color: var(--c-text-3);
+}
