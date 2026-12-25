@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { captureCurrentPage } from "./src/popup";
 import { testConnection } from "./src/extension";
 
@@ -70,11 +70,11 @@ test("instance permission omits nonstandard ports while connection keeps the con
       } } }, async () => {
         globalThis.fetch = async (url, options) => {
           expect(permissionGranted).toBe(true);
-          expect(url).toBe(`${instanceUrl}/api/v1/notebooks`);
-          expect(options.headers.Authorization).toBe(`Basic ${btoa("admin:test-password")}`);
-          return Response.json({ notebooks: [{ id: "inbox", name: "Inbox" }] });
+          expect(url).toBe(`${instanceUrl}/api/clip/targets`);
+          expect(options.headers.Authorization).toBe("Bearer test-password");
+          return Response.json({ targets: [{ id: "inbox", repo_id: "inbox", parent_id: null, name: "Inbox", is_default: true }] });
         };
-        expect(await testConnection({ ...settings, instanceUrl })).toEqual([{ id: "inbox", name: "Inbox" }]);
+        expect(await testConnection({ ...settings, instanceUrl })).toEqual([{ id: "inbox", repo_id: "inbox", parent_id: null, name: "Inbox", is_default: true }]);
       });
     }
   } finally {

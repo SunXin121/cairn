@@ -1,5 +1,5 @@
 {
-  "adminPasswordLabel": { "message": "Hasło administratora" },
+  "adminPasswordLabel": { "message": "Klucz schowka lub hasło administratora" },
   "extensionName": {
     "message": "EdgeEver Web Clipper"
   },
@@ -40,7 +40,7 @@
     "message": "Informacje i diagnostyka"
   },
   "diagnosticsDescription": {
-    "message": "Informacje o rozszerzeniu, przeglądarce, systemie i połączeniu. Hasło administratora nie jest uwzględniane."
+    "message": "Informacje o rozszerzeniu, przeglądarce, systemie i połączeniu. Klucz ani hasło administratora nie są uwzględniane."
   },
   "extensionVersion": {
     "message": "Wersja rozszerzenia"
@@ -94,7 +94,7 @@
     "message": "Adres URL instancji EdgeEver"
   },
   "adminPasswordPlaceholder": {
-    "message": "Hasło logowania do Qingjian"
+    "message": "Klucz schowka (qj_...) lub hasło logowania"
   },
   "defaultNotebook": {
     "message": "Domyślny notatnik"
@@ -141,7 +141,7 @@
     "message": "Nie udało się zapisać ustawień."
   },
   "missingSettingsDetails": {
-    "message": "Najpierw wpisz adres instancji Qingjian i hasło administratora w ustawieniach rozszerzenia."
+    "message": "Najpierw wpisz adres instancji Cairn oraz klucz schowka (lub hasło administratora) w ustawieniach rozszerzenia."
   },
   "instancePermissionRequired": {
     "message": "Zezwól rozszerzeniu na dostęp do Twojej instancji EdgeEver."

@@ -1,7 +1,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import { filenameForImage, MAX_IMAGE_BYTES, type ImageNoteClient, type StoredImage } from "./image-clip";
+import { filenameForImage, markdownDestination, MAX_IMAGE_BYTES, type ImageNoteClient, type StoredImage } from "./image-clip";
 
 // A long article can reference hundreds of images. Keep the extra uploads after
 // a clip bounded; the remaining images keep their original addresses.
@@ -75,7 +75,7 @@ export const pageImageRefs = (markdown: string, baseUrl: string, limit = MAX_PAG
   const refs: PageImageRef[] = [];
   const seen = new Set<string>();
   for (const { href } of locatePageImages(markdown)) {
-    if (!href || seen.has(href) || href.startsWith("/api/v1/resources/")) continue;
+    if (!href || seen.has(href) || href.startsWith("/files/")) continue;
     const url = absoluteImageUrl(href, baseUrl);
     if (!url) continue;
     seen.add(href);
@@ -87,16 +87,16 @@ export const pageImageRefs = (markdown: string, baseUrl: string, limit = MAX_PAG
 
 export const replacePageImageUrls = (
   markdown: string,
-  uploaded: ReadonlyArray<{ href: string; resourceId: string }>,
+  uploaded: ReadonlyArray<{ href: string; url: string }>,
 ) => {
-  const resources = new Map(uploaded.map((image) => [image.href, image.resourceId]));
-  if (resources.size === 0) return markdown;
+  const attachments = new Map(uploaded.map((image) => [image.href, image.url]));
+  if (attachments.size === 0) return markdown;
   let result = markdown;
   for (const image of locatePageImages(markdown).reverse()) {
-    const resourceId = resources.get(image.href);
-    if (!resourceId) continue;
+    const attachmentUrl = attachments.get(image.href);
+    if (!attachmentUrl) continue;
     const title = image.title ? ` "${image.title.replace(/&/g, "&amp;").replace(/\r/g, "&#13;").replace(/\n/g, "&#10;").replace(/\|/g, "&#124;").replace(/["\\]/g, "\\$&")}"` : "";
-    result = `${result.slice(0, image.labelEnd)}(/api/v1/resources/${encodeURIComponent(resourceId)}/blob${title})${result.slice(image.end)}`;
+    result = `${result.slice(0, image.labelEnd)}(${markdownDestination(attachmentUrl)}${title})${result.slice(image.end)}`;
   }
   return result;
 };
@@ -158,12 +158,12 @@ export type PageImageDownload = (
  * memory, and the byte and time limits cover the whole operation.
  */
 export const embedPageImages = async (
-  client: Pick<ImageNoteClient, "uploadImage" | "createEditSession" | "saveMemo">,
+  client: Pick<ImageNoteClient, "uploadImage" | "updateDoc">,
   input: {
-    memoId: string;
+    docId: string;
     markdown: string;
-    /** The revision and content hash returned when the note was created. */
-    created: { revision: number; contentHash: string };
+    /** The rev and updated_at returned when the document was created. */
+    created: { rev: number; updated_at: number };
     images: readonly PageImageRef[];
     download: PageImageDownload;
     budgetMs?: number;
@@ -177,7 +177,7 @@ export const embedPageImages = async (
   const transfers = AbortSignal.timeout(input.transferBudgetMs ?? PAGE_IMAGE_TRANSFER_BUDGET_MS);
   const workflow = AbortSignal.timeout(input.budgetMs ?? PAGE_IMAGE_BUDGET_MS);
 
-  const uploaded: Array<{ href: string; resourceId: string }> = [];
+  const uploaded: Array<{ href: string; url: string }> = [];
   let remainingBytes = MAX_PAGE_IMAGE_TOTAL_BYTES;
   for (const image of input.images.slice(0, MAX_PAGE_IMAGES)) {
     if (transfers.aborted || remainingBytes <= 0) break;
@@ -186,13 +186,13 @@ export const embedPageImages = async (
       const timeoutMs = Math.min(PAGE_IMAGE_REQUEST_TIMEOUT_MS, transferDeadline - Date.now());
       const file = await untilAborted(input.download(image, { maxBytes, timeoutMs, signal: transfers }), transfers);
       if (!file || file.bytes.byteLength > maxBytes) continue;
-      const resource = await untilAborted(client.uploadImage(input.memoId, {
+      const attachment = await untilAborted(client.uploadImage({
         bytes: file.bytes,
         mimeType: file.mimeType,
         filename: filenameForImage(image.url, file.mimeType),
       }, transfers), transfers);
       remainingBytes -= file.bytes.byteLength;
-      if (resource.id) uploaded.push({ href: image.href, resourceId: resource.id });
+      if (attachment.url) uploaded.push({ href: image.href, url: attachment.url });
     } catch {
       // Keep the remote address for this image.
     }
@@ -200,20 +200,14 @@ export const embedPageImages = async (
   if (uploaded.length === 0) return { embedded: 0, total };
 
   try {
-    const { editSession } = await untilAborted(client.createEditSession(input.memoId), workflow);
-    // Someone edited the note while its images were copied: keep their
-    // version instead of writing the clip over it.
-    if (editSession.baseRevision !== input.created.revision
-      || editSession.baseContentHash !== input.created.contentHash) {
-      return { embedded: 0, total };
-    }
-    await untilAborted(client.saveMemo(input.memoId, {
-      editSessionId: editSession.id,
-      expectedRevision: editSession.baseRevision,
-      expectedContentHash: editSession.baseContentHash,
-      contentMarkdown: replacePageImageUrls(input.markdown, uploaded),
-    }), workflow);
+    await untilAborted(client.updateDoc(input.docId, {
+      markdown: replacePageImageUrls(input.markdown, uploaded),
+      base_updated_at: input.created.updated_at,
+      base_rev: input.created.rev,
+    }, workflow), workflow);
   } catch {
+    // Someone edited the document in Cairn (409) or the server timed out:
+    // keep their version safe instead of overwriting manual edits.
     return { embedded: 0, total };
   }
   return { embedded: uploaded.length, total };

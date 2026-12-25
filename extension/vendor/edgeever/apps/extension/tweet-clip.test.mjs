@@ -1,6 +1,6 @@
 import { clipDateTimeText } from "./src/clip-time.ts";
 import { readFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import {
   canonicalStatusUrl,
   cleanTweetText,
@@ -50,12 +50,12 @@ describe("tweet note content", () => {
     const markdown = tweetNoteMarkdown({
       ...tweet,
       text: cleanTweetText(tweet.text),
-      images: [{ resourceId: "res_1", alt: "卡片]图" }],
+      images: [{ attachmentId: "res_1", url: "/files/res_1/Abc.jpg", alt: "卡片]图" }],
     });
     expect(markdown.startsWith("火山哥 (@huoshan007)")).toBe(true);
     expect(markdown).toContain("兄弟们，我今天挖到一个真狠活。");
     expect(markdown).toContain("> Jianying (@jianying)\n> 无界面后台版");
-    expect(markdown).toContain("![卡片 图](/api/v1/resources/res_1/blob)");
+    expect(markdown).toContain("![卡片 图](/files/res_1/Abc.jpg)");
     expect(markdown).toContain("(https://x.com/huoshan007/status/123)");
     expect(markdown).toContain("时间: " + clipDateTimeText("2026-09-26T01:00:00.000Z"));
     expect(markdown).not.toContain("pbs.twimg.com");
@@ -90,28 +90,24 @@ describe("saveCapturedTweetNote", () => {
       order,
       calls,
       api: {
-        listNotebooks: async () => {
+        listTargets: async () => {
           order.push("list");
-          return { notebooks: [{ id: "nb_first" }] };
+          return { targets: [{ id: "nb_first", is_default: true }] };
         },
-        createMemo: async (body) => {
+        createDoc: async (body) => {
           order.push("create");
           calls.created = body;
-          return { memo: { id: "memo_1" } };
+          return { doc: { id: "doc_1", rev: 1, updated_at: 100 } };
         },
-        uploadImage: async () => {
+        uploadImage: async (file) => {
           order.push("upload");
-          return { id: "res_1" };
+          return { id: "res_1", url: `/files/res_1/${file.filename}` };
         },
-        createEditSession: async () => {
-          order.push("session");
-          return { editSession: { id: "edit_1", baseRevision: 0, baseContentHash: "a".repeat(64) } };
-        },
-        saveMemo: async (_memoId, body) => {
-          order.push("save");
+        updateDoc: async (_docId, body) => {
+          order.push("update");
           calls.saved = body;
         },
-        deleteMemo: async () => {
+        deleteDoc: async () => {
           order.push("delete");
         },
         ...overrides,
@@ -127,16 +123,17 @@ describe("saveCapturedTweetNote", () => {
       ...tweet,
       images: [],
     });
-    expect(saved).toEqual({ memoId: "memo_1", resourceIds: [] });
+    expect(saved).toEqual({ docId: "doc_1", attachmentIds: [] });
     expect(fixture.order).toEqual(["create"]);
     expect(fixture.calls.created.tags).toEqual(["web-clip"]);
-    expect(fixture.calls.created.contentMarkdown).toContain("兄弟们，我今天挖到一个真狠活。");
+    expect(fixture.calls.created.source_url).toBe("https://x.com/huoshan007/status/123");
+    expect(fixture.calls.created.markdown).toContain("兄弟们，我今天挖到一个真狠活。");
   });
 
   test("keeps the text note when a photo cannot be uploaded", async () => {
     const fixture = client({
       uploadImage: async () => {
-        throw new Error("Missing required scope: write:resources");
+        throw new Error("Image exceeds upload limit");
       },
     });
     const saved = await saveCapturedTweetNote(fixture.api, {
@@ -145,10 +142,10 @@ describe("saveCapturedTweetNote", () => {
       ...tweet,
       images: [{ bytes: Uint8Array.of(1), mimeType: "image/jpeg", filename: "Abc.jpg", alt: "卡片" }],
     });
-    expect(saved.memoId).toBe("memo_1");
-    expect(saved.resourceIds).toEqual([]);
+    expect(saved.docId).toBe("doc_1");
+    expect(saved.attachmentIds).toEqual([]);
     expect(fixture.order).toEqual(["list", "create"]);
-    expect(fixture.calls.created.notebookId).toBe("nb_first");
+    expect(fixture.calls.created.target_id).toBe("nb_first");
   });
 
   test("attaches an uploaded photo to the same note", async () => {
@@ -159,9 +156,11 @@ describe("saveCapturedTweetNote", () => {
       ...tweet,
       images: [{ bytes: Uint8Array.of(1), mimeType: "image/jpeg", filename: "Abc.jpg", alt: "卡片" }],
     });
-    expect(saved.resourceIds).toEqual(["res_1"]);
-    expect(fixture.order).toEqual(["create", "upload", "session", "save"]);
-    expect(fixture.calls.saved.contentMarkdown).toContain("](/api/v1/resources/res_1/blob)");
-    expect(fixture.calls.created.contentMarkdown.includes("](/api/v1/resources/")).toBe(false);
+    expect(saved.attachmentIds).toEqual(["res_1"]);
+    expect(fixture.order).toEqual(["create", "upload", "update"]);
+    expect(fixture.calls.saved.markdown).toContain("](/files/res_1/Abc.jpg)");
+    expect(fixture.calls.saved.base_rev).toBe(1);
+    expect(fixture.calls.saved.base_updated_at).toBe(100);
+    expect(fixture.calls.created.markdown.includes("](/files/")).toBe(false);
   });
 });

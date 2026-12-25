@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import { createWindow } from "@mixmark-io/domino";
 import { createContext, runInContext } from "node:vm";
 import { bundleTestScripts } from "./bundle-test-scripts.mjs";

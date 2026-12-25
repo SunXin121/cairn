@@ -197,7 +197,7 @@ const escapeMarkdownLabel = (value: string) =>
 const escapeMarkdownText = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/[\\[\]*`]/g, (char) => `\\${char}`);
 
-const markdownDestination = (value: string) =>
+export const markdownDestination = (value: string) =>
   value.replace(/\\/g, "%5C").replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
 
 const GOOGLE_SEARCH_PATHS = new Set(["/search", "/imgres"]);
@@ -240,7 +240,7 @@ export const imageSourceMarkdown = (input: {
 };
 
 export const imageMemoMarkdown = (input: {
-  resourceId: string;
+  imageUrl: string;
   alt: string;
   altFallback: string;
   pageUrl: string;
@@ -250,46 +250,69 @@ export const imageMemoMarkdown = (input: {
   googleSearchLabel: string;
   keywordLabel: string;
 }) => [
-  `![${imageAltText(input.alt, input.altFallback)}](/api/v1/resources/${encodeURIComponent(input.resourceId)}/blob)`,
+  `![${imageAltText(input.alt, input.altFallback)}](${markdownDestination(input.imageUrl)})`,
   "",
   imageSourceMarkdown(input),
 ].join("\n");
 
+export type UploadedClipImage = {
+  id: string;
+  url: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+};
+
+export type CreatedClipDoc = {
+  id: string;
+  repo_id?: string;
+  parent_id?: string | null;
+  title?: string;
+  markdown?: string;
+  tags?: string[];
+  source_url?: string;
+  rev?: number;
+  updated_at?: number;
+  url?: string;
+};
+
 export type ImageNoteClient = {
-  listNotebooks: () => Promise<{ notebooks: Array<{ id: string }> }>;
-  createMemo: (body: {
-    notebookId: string;
-    title: string;
-    contentMarkdown: string;
-    tags: string[];
-  }) => Promise<{ memo: { id: string } }>;
+  listTargets: () => Promise<{ targets: Array<{ id: string; parent_id?: string | null; is_default?: boolean }> }>;
   uploadImage: (
-    memoId: string,
     file: { bytes: Uint8Array; mimeType: string; filename: string },
     signal?: AbortSignal,
-  ) => Promise<{ id: string }>;
-  createEditSession: (memoId: string) => Promise<{
-    editSession: { id: string; baseRevision: number; baseContentHash: string };
-  }>;
-  saveMemo: (
-    memoId: string,
-    body: {
-      editSessionId: string;
-      expectedRevision: number;
-      expectedContentHash: string;
-      contentMarkdown: string;
-    },
-  ) => Promise<unknown>;
-  deleteMemo: (memoId: string) => Promise<unknown>;
-  createWithImage: (body: {
-    notebookId: string;
+  ) => Promise<UploadedClipImage>;
+  createDoc: (body: {
+    target_id: string;
     title: string;
-    contentMarkdown: string;
+    markdown: string;
     tags: string[];
-    filename: string;
-    mimeType: string;
-    bytes: Uint8Array;
-  }) => Promise<{ memoId: string; resourceId: string }>;
+    source_url: string;
+  }) => Promise<{ doc: CreatedClipDoc }>;
+  getDoc?: (docId: string) => Promise<{ doc: CreatedClipDoc }>;
+  updateDoc: (
+    docId: string,
+    body: {
+      title?: string;
+      markdown?: string;
+      tags?: string[];
+      base_updated_at?: number;
+      base_rev?: number;
+    },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+  deleteDoc: (docId: string) => Promise<unknown>;
+};
+
+export const resolveClipTargetId = async (client: Pick<ImageNoteClient, "listTargets">, configuredId: string) => {
+  const saved = configuredId.trim();
+  if (saved) return saved;
+  const listed = await client.listTargets();
+  const targets = Array.isArray(listed?.targets) ? listed.targets : [];
+  return targets.find((target) => target.id.trim() && target.is_default)?.id
+    ?? targets.find((target) => target.id.trim() && (target.parent_id === null || target.parent_id === undefined))?.id
+    ?? targets.find((target) => target.id.trim())?.id
+    ?? "";
 };
 
 export const saveCapturedImageNote = async (
@@ -310,24 +333,27 @@ export const saveCapturedImageNote = async (
     altFallback: string;
   },
 ) => {
-  let notebookId = input.notebookId;
-  if (!notebookId) {
-    const listed = await client.listNotebooks();
-    notebookId = listed.notebooks[0]?.id ?? "";
-  }
-  if (!notebookId) throw new Error("no-notebook");
+  const targetId = await resolveClipTargetId(client, input.notebookId);
+  if (!targetId) throw new Error("no-notebook");
 
-  const contentMarkdown = imageMemoMarkdown({
-    ...input,
-    resourceId: "EDGEVERRESOURCEID",
-  });
-  return client.createWithImage({
-    notebookId,
-    title: input.title,
-    contentMarkdown,
-    tags: ["web-clip"],
+  const attachment = await client.uploadImage({
     filename: input.filename,
     mimeType: input.mimeType,
     bytes: input.bytes,
   });
+  if (!attachment?.url) throw new Error("upload-missing-url");
+
+  const markdown = imageMemoMarkdown({
+    ...input,
+    imageUrl: attachment.url,
+  });
+  const created = await client.createDoc({
+    target_id: targetId,
+    title: input.title,
+    markdown,
+    tags: ["web-clip"],
+    source_url: googleSearchKeyword(input.pageUrl) === null ? input.pageUrl : "",
+  });
+  if (!created.doc?.id) throw new Error("create-missing-id");
+  return { docId: created.doc.id, attachmentId: attachment.id, url: attachment.url, docUrl: created.doc.url ?? "" };
 };

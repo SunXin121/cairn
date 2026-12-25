@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { createDocument, createWindow } from "@mixmark-io/domino";

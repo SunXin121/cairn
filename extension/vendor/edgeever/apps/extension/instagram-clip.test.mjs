@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, test } from "../../../../tests/harness.mjs";
 import { createDocument, createWindow } from '@mixmark-io/domino';
 import { runInNewContext } from 'node:vm';
 import { bundleTestScripts } from './bundle-test-scripts.mjs';

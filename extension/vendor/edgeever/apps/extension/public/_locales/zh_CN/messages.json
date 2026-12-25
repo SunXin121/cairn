@@ -1,5 +1,5 @@
 {
-  "adminPasswordLabel": { "message": "管理密码" },
+  "adminPasswordLabel": { "message": "剪藏密钥或管理密码" },
   "extensionName": {
     "message": "EdgeEver 网页剪藏"
   },
@@ -40,7 +40,7 @@
     "message": "关于与诊断信息"
   },
   "diagnosticsDescription": {
-    "message": "查看插件、浏览器、系统和连接信息，不包含管理密码。"
+    "message": "查看插件、浏览器、系统和连接信息，不包含剪藏密钥或管理密码。"
   },
   "extensionVersion": {
     "message": "插件版本"
@@ -94,7 +94,7 @@
     "message": "EdgeEver 实例地址"
   },
   "adminPasswordPlaceholder": {
-    "message": "登录青简时使用的管理密码"
+    "message": "剪藏密钥（qj_...）或登录管理密码"
   },
   "defaultNotebook": {
     "message": "默认笔记本"
@@ -141,7 +141,7 @@
     "message": "保存失败。"
   },
   "missingSettingsDetails": {
-    "message": "请先在插件设置中填写青简地址和管理密码。"
+    "message": "请先在插件设置中填写 Cairn 地址和剪藏密钥（或管理密码）。"
   },
   "instancePermissionRequired": {
     "message": "需要允许插件访问你的 EdgeEver 实例。"
@@ -266,7 +266,7 @@
     "message": "没有获得网站访问权限，图片还没有保存。"
   },
   "imageResourceScopeRequired": {
-    "message": "附件保存失败，请检查管理密码后重试。"
+    "message": "附件保存失败，请检查剪藏密钥或管理密码后重试。"
   },
   "imageNoteFallbackTitle": {
     "message": "图片"

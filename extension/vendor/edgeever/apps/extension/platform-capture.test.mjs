@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { markdownToDoc } from "../../packages/shared/src/content.ts";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";

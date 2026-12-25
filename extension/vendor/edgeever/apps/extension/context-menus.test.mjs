@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { VIDEO_DOCUMENT_PATTERNS } from "./src/video/patterns.ts";
 
 test("registers context menus on install, not on background startup", async () => {

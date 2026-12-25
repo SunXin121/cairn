@@ -1,5 +1,5 @@
 {
-  "adminPasswordLabel": { "message": "管理パスワード" },
+  "adminPasswordLabel": { "message": "クリッパーキーまたは管理パスワード" },
   "extensionName": {
     "message": "EdgeEver Web Clipper"
   },
@@ -40,7 +40,7 @@
     "message": "情報と診断"
   },
   "diagnosticsDescription": {
-    "message": "拡張機能、ブラウザ、システム、接続情報を表示します。管理パスワードは含まれません。"
+    "message": "拡張機能、ブラウザ、システム、接続情報を表示します。クリッパーキーや管理パスワードは含まれません。"
   },
   "extensionVersion": {
     "message": "拡張機能のバージョン"
@@ -94,7 +94,7 @@
     "message": "EdgeEver インスタンス URL"
   },
   "adminPasswordPlaceholder": {
-    "message": "青簡のログインパスワード"
+    "message": "クリッパーキー（qj_...）またはログインパスワード"
   },
   "defaultNotebook": {
     "message": "既定のノートブック"
@@ -141,7 +141,7 @@
     "message": "設定の保存に失敗しました。"
   },
   "missingSettingsDetails": {
-    "message": "拡張機能の設定で青簡の URL と管理パスワードを入力してください。"
+    "message": "拡張機能の設定で Cairn の URL とクリッパーキー（または管理パスワード）を入力してください。"
   },
   "instancePermissionRequired": {
     "message": "拡張機能が EdgeEver インスタンスへアクセスすることを許可してください。"

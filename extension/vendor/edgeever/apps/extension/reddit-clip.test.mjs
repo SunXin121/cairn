@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import {
   redditCanonicalUrl, redditPostFromApi, redditPostFromDom,
   redditPostIdFromUrl, redditPostMarkdown, saveCapturedRedditPost,
@@ -57,16 +57,18 @@ describe("Reddit post capture", () => {
   test("saves remote image links first and replaces them after an upload", async () => {
     const calls = [];
     const client = {
-      listNotebooks: async () => ({ notebooks: [{ id: "nb" }] }),
-      createMemo: async (body) => { calls.push(["create", body]); return { memo: { id: "memo" } }; },
-      uploadImage: async () => ({ id: "res 1" }),
-      createEditSession: async () => ({ editSession: { id: "edit", baseRevision: 1, baseContentHash: "hash" } }),
-      saveMemo: async (_id, body) => { calls.push(["save", body]); },
+      listTargets: async () => ({ targets: [{ id: "nb", is_default: true }] }),
+      createDoc: async (body) => { calls.push(["create", body]); return { doc: { id: "doc_1", rev: 1, updated_at: 500 } }; },
+      uploadImage: async () => ({ id: "res_1", url: "/files/res_1/photo (1).jpg" }),
+      updateDoc: async (_id, body) => { calls.push(["update", body]); },
+      deleteDoc: async () => ({ ok: true }),
     };
     const post = redditPostFromApi(listing({ title: "Picture", subreddit: "pics", url_overridden_by_dest: photo }), postId);
     await saveCapturedRedditPost(client, post, { ...labels, notebookId: "", images: [{ url: photo, bytes: new Uint8Array([1]), mimeType: "image/jpeg", filename: "photo.jpg", alt: "Photo" }] });
-    expect(calls[0][1].contentMarkdown).toContain(photo);
-    expect(calls[1][1].contentMarkdown).toContain("/api/v1/resources/res%201/blob");
-    expect(calls[1][1].contentMarkdown).not.toContain(photo);
+    expect(calls[0][1].markdown).toContain(photo);
+    expect(calls[1][1].markdown).toContain("/files/res_1/photo%20%281%29.jpg");
+    expect(calls[1][1].markdown).not.toContain(photo);
+    expect(calls[1][1].base_rev).toBe(1);
+    expect(calls[1][1].base_updated_at).toBe(500);
   });
 });

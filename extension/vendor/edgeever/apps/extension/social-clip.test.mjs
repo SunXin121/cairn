@@ -1,5 +1,5 @@
 import { bundleTestScripts } from "./bundle-test-scripts.mjs";
-import {expect,test} from 'bun:test';
+import { expect, test } from "../../../../tests/harness.mjs";
 import {createDocument} from '@mixmark-io/domino';
 import {readFileSync} from 'node:fs';
 import {platformTarget, socialPlatform} from './src/platform-clip.ts';

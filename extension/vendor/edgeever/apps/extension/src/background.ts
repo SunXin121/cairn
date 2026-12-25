@@ -2,12 +2,17 @@ import { articlePlatform, substackPaywall } from "./article-platform";
 import { configurePlatformImageRequests, isPlatformImageUrl } from "./platform-image-requests";
 import {
   clipNotebookId,
-  edgeEverFormRequest,
-  edgeEverRequest,
+  createClipDoc,
+  deleteClipDoc,
+  getClipDoc,
   getInstancePermissionPattern,
   getSettings,
+  listClipTargets,
   listNotebooks,
-  uploadMemoImage,
+  openClippedDoc,
+  updateClipDoc,
+  uploadClipImage,
+  type ClipDoc,
   type ExtensionSettings,
 } from "./extension";
 import {
@@ -209,11 +214,18 @@ const describeSaveError = (error: unknown) => {
   return t("saveFailedWithReason", message || t("saveFailed"));
 };
 
+let lastClippedDoc: { id?: string; repo_id?: string; url?: string } | null = null;
+const rememberClippedDoc = (doc: { id?: string; repo_id?: string; url?: string } | undefined) => {
+  if (doc?.id || doc?.url) {
+    lastClippedDoc = { id: doc.id, repo_id: doc.repo_id, url: doc.url };
+  }
+};
+
 const notebookForClip = async (settings: ExtensionSettings) => {
-  const notebooks = await listNotebooks(settings);
-  const notebookId = clipNotebookId(settings.notebookId, notebooks.notebooks);
-  if (!notebookId) throw new Error(t("noAvailableNotebooks"));
-  return notebookId;
+  const { targets } = await listClipTargets(settings);
+  const targetId = clipNotebookId(settings.notebookId, targets);
+  if (!targetId) throw new Error(t("noAvailableNotebooks"));
+  return targetId;
 };
 
 const clipImageFeedback = (images: { embedded: number; total: number }) =>
@@ -222,90 +234,64 @@ const clipImageFeedback = (images: { embedded: number; total: number }) =>
 
 const createMemo = async (settings: ExtensionSettings, page: CapturedPage, tabId: number | null, expectedUrl?: string) => {
   const contentMarkdown = toMarkdown(page);
-  const notebookId = await notebookForClip(settings);
+  const targetId = await notebookForClip(settings);
   if (expectedUrl && (tabId === null || (await chrome.tabs.get(tabId)).url !== expectedUrl)) {
     throw new Error(t("platformPageChanged"));
   }
-  const created = await edgeEverRequest<{ memo?: CreatedClipMemo }>(settings, "/api/v1/memos", {
-    method: "POST",
-    body: JSON.stringify({
-      notebookId,
-      title: page.title,
-      contentMarkdown,
-      tags: page.platform ? ["web-clip",page.platform] : ["web-clip"],
-    }),
+  const created = await createClipDoc(settings, {
+    target_id: targetId,
+    title: page.title,
+    markdown: contentMarkdown,
+    tags: page.platform ? ["web-clip", page.platform] : ["web-clip"],
+    source_url: page.url,
   });
-  return embedClipImages(settings, created.memo, contentMarkdown, page.url, tabId, null);
+  rememberClippedDoc(created.doc);
+  return embedClipImages(settings, created.doc, contentMarkdown, page.url, tabId, null);
 };
 
 const createGithubRepoMemo = async (settings: ExtensionSettings, facts: GithubRepoFacts) => {
-  await edgeEverRequest(settings, "/api/v1/memos", {
-    method: "POST",
-    body: JSON.stringify({
-      notebookId: await notebookForClip(settings),
-      title: githubRepoNoteTitle(facts.owner, facts.name),
-      contentMarkdown: githubRepoNoteMarkdown({
-        canonicalUrl: facts.canonicalUrl,
-        intro: facts.intro,
-        homepage: facts.homepage,
-        language: facts.language,
-        license: facts.license,
-        topics: facts.topics,
-        capturedAt: clipDateTimeText(new Date().toISOString()),
-        sourceLabel: t("sourceLabel"),
-        capturedAtLabel: t("capturedAtLabel"),
-        homepageLabel: t("githubRepoHomepageLabel"),
-        languageLabel: t("githubRepoLanguageLabel"),
-        licenseLabel: t("githubRepoLicenseLabel"),
-        topicsLabel: t("githubRepoTopicsLabel"),
-      }),
-      tags: ["web-clip"],
+  const created = await createClipDoc(settings, {
+    target_id: await notebookForClip(settings),
+    title: githubRepoNoteTitle(facts.owner, facts.name),
+    markdown: githubRepoNoteMarkdown({
+      canonicalUrl: facts.canonicalUrl,
+      intro: facts.intro,
+      homepage: facts.homepage,
+      language: facts.language,
+      license: facts.license,
+      topics: facts.topics,
+      capturedAt: clipDateTimeText(new Date().toISOString()),
+      sourceLabel: t("sourceLabel"),
+      capturedAtLabel: t("capturedAtLabel"),
+      homepageLabel: t("githubRepoHomepageLabel"),
+      languageLabel: t("githubRepoLanguageLabel"),
+      licenseLabel: t("githubRepoLicenseLabel"),
+      topicsLabel: t("githubRepoTopicsLabel"),
     }),
+    tags: ["web-clip"],
+    source_url: facts.canonicalUrl,
   });
+  rememberClippedDoc(created.doc);
 };
 
 const imageNoteClient = (settings: ExtensionSettings): ImageNoteClient => ({
-  listNotebooks: () => listNotebooks(settings),
-  createMemo: (body) => edgeEverRequest(settings, "/api/v1/memos", {
-    method: "POST",
-    body: JSON.stringify(body),
-  }),
-  uploadImage: async (memoId, file, signal) => {
-    const uploaded = await uploadMemoImage(settings, memoId, file, signal);
-    return uploaded.resource;
+  listTargets: () => listClipTargets(settings),
+  uploadImage: async (file, signal) => {
+    const uploaded = await uploadClipImage(settings, file, signal);
+    return uploaded.attachment;
   },
-  createEditSession: (memoId) => edgeEverRequest(
-    settings,
-    `/api/v1/memos/${encodeURIComponent(memoId)}/edit-sessions`,
-    { method: "POST" },
-  ),
-  saveMemo: (memoId, body) => edgeEverRequest(
-    settings,
-    `/api/v1/memos/${encodeURIComponent(memoId)}/save`,
-    { method: "POST", body: JSON.stringify(body) },
-  ),
-  deleteMemo: (memoId) => edgeEverRequest(
-    settings,
-    `/api/v1/memos/${encodeURIComponent(memoId)}?permanent=1`,
-    { method: "DELETE" },
-  ),
-  createWithImage: async (body) => {
-    const buffer = new ArrayBuffer(body.bytes.byteLength);
-    new Uint8Array(buffer).set(body.bytes);
-    const form = new FormData();
-    form.append("notebookId", body.notebookId);
-    form.append("title", body.title);
-    form.append("contentMarkdown", body.contentMarkdown);
-    form.append("tags", JSON.stringify(body.tags));
-    form.append("file", new File([buffer], body.filename, { type: body.mimeType }));
-    const created = await edgeEverFormRequest<{ memo: { id: string }; resourceId: string }>(
-      settings,
-      "/api/v1/memos/with-image",
-      form,
-    );
-    if (!created.memo?.id || !created.resourceId) throw new Error("create-missing-id");
-    return { memoId: created.memo.id, resourceId: created.resourceId };
+  createDoc: async (body) => {
+    const created = await createClipDoc(settings, body);
+    rememberClippedDoc(created.doc);
+    return created;
   },
+  getDoc: (docId) => getClipDoc(settings, docId),
+  updateDoc: async (docId, body, signal) => {
+    const updated = await updateClipDoc(settings, docId, body, signal);
+    rememberClippedDoc(updated.doc);
+    return updated;
+  },
+  deleteDoc: (docId) => deleteClipDoc(settings, docId),
 });
 
 const scriptTarget = (tabId: number, frameId: number | null) =>
@@ -453,7 +439,7 @@ const downloadImage = async (
   return { error: "unreadable" };
 };
 
-type CreatedClipMemo = { id?: string; revision?: number; contentHash?: string };
+type CreatedClipState = Partial<Pick<ClipDoc, "id" | "rev" | "updated_at" | "url" | "repo_id">>;
 
 const downloadPageImage = (tabId: number | null, frameId: number | null): PageImageDownload =>
   async (image, { maxBytes, timeoutMs, signal }) => {
@@ -480,7 +466,7 @@ const downloadPageImage = (tabId: number | null, frameId: number | null): PageIm
 
 const embedClipImages = async (
   settings: ExtensionSettings,
-  memo: CreatedClipMemo | undefined,
+  doc: CreatedClipState | undefined,
   markdown: string,
   pageUrl: string,
   tabId: number | null,
@@ -490,12 +476,12 @@ const embedClipImages = async (
   // platform path uses this result to report partial archival honestly.
   const images = pageImageRefs(markdown, pageUrl, Number.POSITIVE_INFINITY);
   const unchanged = { embedded: 0, total: images.length };
-  if (!memo?.id || typeof memo.revision !== "number" || typeof memo.contentHash !== "string" || images.length === 0) return unchanged;
+  if (!doc?.id || typeof doc.rev !== "number" || typeof doc.updated_at !== "number" || images.length === 0) return unchanged;
   try {
     return await embedPageImages(imageNoteClient(settings), {
-      memoId: memo.id,
+      docId: doc.id,
       markdown,
-      created: { revision: memo.revision, contentHash: memo.contentHash },
+      created: { rev: doc.rev, updated_at: doc.updated_at },
       images,
       download: downloadPageImage(tabId, frameId),
     });
@@ -1397,11 +1383,15 @@ const performPlatformSave = async (tabId: number, pageUrl: string, selectionFirs
   // to the detail page the user clicked, not the next active tab or episode.
   const current = await chrome.tabs.get(tabId);
   if (current.url !== pageUrl) throw new Error(t("platformPageChanged"));
-  const created = await edgeEverRequest<{ memo?: CreatedClipMemo }>(settings, "/api/v1/memos", {
-    method: "POST",
-    body: JSON.stringify({ notebookId, title: (clip?.title || selection!.title).slice(0, 120), contentMarkdown, tags: clip?.tags || ["web-clip"] }),
+  const created = await createClipDoc(settings, {
+    target_id: notebookId,
+    title: (clip?.title || selection!.title).slice(0, 120),
+    markdown: contentMarkdown,
+    tags: clip?.tags || ["web-clip"],
+    source_url: clip?.url || selection!.url,
   });
-  const images = await embedClipImages(settings, created.memo, contentMarkdown, target.url, tabId, 0);
+  rememberClippedDoc(created.doc);
+  const images = await embedClipImages(settings, created.doc, contentMarkdown, target.url, tabId, 0);
   const message = clipImageFeedback(images);
   return { ok: true, message: clip?.completeness === "no-shownotes" ? `${message} ${t("platformNoShowNotes")}` : message };
 };
@@ -1544,16 +1534,15 @@ const saveSelectionFromMenu = async (
     });
     const notebookId = await notebookForClip(settings);
     await checkPage();
-    const created = await edgeEverRequest<{ memo?: CreatedClipMemo }>(settings, "/api/v1/memos", {
-      method: "POST",
-      body: JSON.stringify({
-        notebookId,
-        title: selectionNoteTitle(plain, pageTitle, t("selectionNoteFallbackTitle")),
-        contentMarkdown,
-        tags: ["web-clip"],
-      }),
+    const created = await createClipDoc(settings, {
+      target_id: notebookId,
+      title: selectionNoteTitle(plain, pageTitle, t("selectionNoteFallbackTitle")),
+      markdown: contentMarkdown,
+      tags: ["web-clip"],
+      source_url: sourceUrl,
     });
-    const images=await embedClipImages(settings, created.memo, contentMarkdown, sourceUrl, tabId, frameId);
+    rememberClippedDoc(created.doc);
+    const images=await embedClipImages(settings, created.doc, contentMarkdown, sourceUrl, tabId, frameId);
     await showFeedback(tabId, frameId, images.total ? clipImageFeedback(images) : t("selectionSaved"), "success");
   } catch (error) {
     const message = describeSelectionError(error);
@@ -1643,17 +1632,15 @@ const performVideoSave = async (
 ) => {
   const read = await readVideoCapture(tabId, frameId, pageUrl);
   if (!read.ok) return { created: false, message: videoToastMessage(read.reason) };
+  const client = imageNoteClient(settings);
   const saved = await persistVideoNote({
     notebookId: await notebookForClip(settings),
     capture: read.capture,
     labels: videoLabels(),
     capturedOn: capturedOnDate(),
     attempt: null,
-    createMemo: (body) => edgeEverRequest(settings, "/api/v1/memos", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-    createWithImage: (body) => imageNoteClient(settings).createWithImage(body),
+    createDoc: (body) => client.createDoc(body),
+    uploadImage: (file) => client.uploadImage(file),
   });
   return { created: true, message: videoToastMessage(saved.toast) };
 };
@@ -1860,7 +1847,34 @@ const currentPageCaptureRoute = (pageUrl: string) => {
   return { kind:/^https?:\/\//i.test(pageUrl) ? 'page' : 'unavailable' };
 };
 
-chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; requestId?: string; result?: unknown }, _sender: { id?: string; tab?: { id?: number }; frameId?: number; url?: string }, sendResponse: (response: unknown) => void) => {
+chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; requestId?: string; result?: unknown; doc?: { id?: string; repo_id?: string; url?: string }; docId?: string }, _sender: { id?: string; tab?: { id?: number }; frameId?: number; url?: string }, sendResponse: (response: unknown) => void) => {
+  if (message.type === "openClippedDoc") {
+    void (async () => {
+      try {
+        const settings = await getSettings();
+        const target = message.doc ?? lastClippedDoc;
+        if (!target) throw new Error(t("saveFailed"));
+        const url = await openClippedDoc(settings, target);
+        sendResponse({ ok: Boolean(url), url });
+      } catch (error) {
+        sendResponse({ ok: false, message: error instanceof Error ? error.message : t("saveFailed") });
+      }
+    })();
+    return true;
+  }
+  if (message.type === "deleteClippedDoc" && typeof message.docId === "string") {
+    const docId = message.docId;
+    void (async () => {
+      try {
+        const settings = await ensureClipperReady();
+        await deleteClipDoc(settings, docId);
+        sendResponse({ ok: true });
+      } catch (error) {
+        sendResponse({ ok: false, message: describeSaveError(error) });
+      }
+    })();
+    return true;
+  }
   if (message.type === "startRegionClip") {
     void (async () => {
       try {
