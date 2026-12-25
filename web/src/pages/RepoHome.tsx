@@ -19,6 +19,7 @@ import {
   IconStar,
   IconTable,
   IconUpload,
+  IconUsers,
   NodeIcon,
   RepoMark,
 } from '../components/icons'
@@ -26,6 +27,7 @@ import { pickImport, runImport } from '../components/ImportDialog'
 import { Crumb, PageBody, RowIcon, Section } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { repoMenu } from '../components/RepoDialog'
+import { openRepoMembersDialog, repoCollabBadge } from '../components/RepoMembersDialog'
 import { openShareDialog } from '../components/ShareDialog'
 import ShareMarkdownView from '../components/ShareMarkdownView'
 import { openTemplateDialog } from '../components/TemplateDialog'
@@ -167,6 +169,9 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
   const win = useWindowed<HTMLDivElement>(flat.length, 46)
   const docCount = useMemo(() => nodes.filter((n) => n.type === 'doc').length, [nodes])
   const tableCount = useMemo(() => nodes.filter((n) => n.type === 'table').length, [nodes])
+  const isViewer = repo?.role === 'viewer'
+  const collab = repoCollabBadge(repo)
+  const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
 
   const renderRow = ({ n, depth }: { n: TreeNode; depth: number }) => {
     const childCount = (kids.get(n.id) ?? []).length
@@ -231,32 +236,34 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
           )}
           <span className="tabular shrink-0 text-[11.5px] text-ink-4">{formatTime(n.updated_at)}</span>
         </Link>
-        <IconButton
-          label="操作"
-          size="sm"
-          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
-          onClick={(e) => {
-            e.stopPropagation()
-            openMenu(
-              e.currentTarget,
-              [
-                { label: '在右侧分屏打开', icon: <IconSplit />, onClick: () => emitAppEvent('qj-split-open', nodePath(n)) },
-                { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => createIn(n.id, 'doc') },
-                { label: '新建子多维表格', icon: <IconTable />, onClick: () => createIn(n.id, 'table') },
-                {
-                  label: isHome ? '取消设为导读首页' : '设为知识库导读首页',
-                  icon: <IconHome />,
-                  divider: true,
-                  hidden: n.type !== 'doc',
-                  onClick: () => setAsHomeDoc(isHome ? '' : n.id),
-                },
-              ],
-              { align: 'right', width: 184 },
-            )
-          }}
-        >
-          <IconPlus width={14} height={14} />
-        </IconButton>
+        {!isViewer && (
+          <IconButton
+            label="操作"
+            size="sm"
+            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
+            onClick={(e) => {
+              e.stopPropagation()
+              openMenu(
+                e.currentTarget,
+                [
+                  { label: '在右侧分屏打开', icon: <IconSplit />, onClick: () => emitAppEvent('qj-split-open', nodePath(n)) },
+                  { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => createIn(n.id, 'doc') },
+                  { label: '新建子多维表格', icon: <IconTable />, onClick: () => createIn(n.id, 'table') },
+                  {
+                    label: isHome ? '取消设为导读首页' : '设为知识库导读首页',
+                    icon: <IconHome />,
+                    divider: true,
+                    hidden: n.type !== 'doc',
+                    onClick: () => setAsHomeDoc(isHome ? '' : n.id),
+                  },
+                ],
+                { align: 'right', width: 184 },
+              )
+            }}
+          >
+            <IconPlus width={14} height={14} />
+          </IconButton>
+        )}
       </div>
     )
   }
@@ -271,34 +278,46 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
       </div>
     )
 
+  const refreshRepoAndList = () => {
+    reload()
+    loadRepos()
+  }
+
   return (
     <div className="min-h-full bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb to="/">首页</Crumb>
           <Crumb current>{repo?.name}</Crumb>
+          {collab && <Badge tone={collab.isViewer ? 'neutral' : 'accent'}>{collab.label}</Badge>}
         </Crumbs>
         {repo && (
           <>
             <IconButton
-              label="分享知识库"
+              label="协作成员"
               className="max-sm:hidden"
-              onClick={() => openShareDialog({ target_type: 'repo', target_id: repo.id, title: repo.name })}
+              onClick={() => openRepoMembersDialog(repo, refreshRepoAndList)}
             >
-              <IconShare width={16} height={16} />
+              <IconUsers width={16} height={16} />
             </IconButton>
+            {!isViewer && (
+              <IconButton
+                label="分享知识库"
+                className="max-sm:hidden"
+                onClick={() => openShareDialog({ target_type: 'repo', target_id: repo.id, title: repo.name })}
+              >
+                <IconShare width={16} height={16} />
+              </IconButton>
+            )}
             <IconButton
               label="知识库设置"
               onClick={(e) =>
                 repoMenu(
                   e.currentTarget,
                   repo,
-                  () => {
-                    reload()
-                    loadRepos()
-                  },
+                  refreshRepoAndList,
                   () => navigate('/'),
-                  importFrom,
+                  isViewer ? undefined : importFrom,
                 )
               }
             >
@@ -325,29 +344,41 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
               </div>
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line-subtle pt-4">
-              <Button variant="primary" size="sm" icon={<IconDocPlus width={14} height={14} />} onClick={newDoc}>
-                新建文档
-              </Button>
-              <Button size="sm" icon={<IconTable width={14} height={14} />} onClick={newTable}>
-                新建表格
-              </Button>
+              {!isViewer && (
+                <>
+                  <Button variant="primary" size="sm" icon={<IconDocPlus width={14} height={14} />} onClick={newDoc}>
+                    新建文档
+                  </Button>
+                  <Button size="sm" icon={<IconTable width={14} height={14} />} onClick={newTable}>
+                    新建表格
+                  </Button>
+                  <Button
+                    size="sm"
+                    icon={<IconSparkles width={14} height={14} className="text-accent" />}
+                    onClick={() => openTemplateDialog({ repoId, parentId: null, repos: writableRepos })}
+                  >
+                    从模板新建…
+                  </Button>
+                  <Button size="sm" variant="ghost" icon={<IconUpload width={14} height={14} />} onClick={() => importFrom(false)}>
+                    导入
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<IconShare width={14} height={14} />}
+                    onClick={() => openShareDialog({ target_type: 'repo', target_id: repo.id, title: repo.name })}
+                  >
+                    分享
+                  </Button>
+                </>
+              )}
               <Button
                 size="sm"
-                icon={<IconSparkles width={14} height={14} className="text-accent" />}
-                onClick={() => openTemplateDialog({ repoId, parentId: null, repos })}
+                variant={isViewer ? 'secondary' : 'ghost'}
+                icon={<IconUsers width={14} height={14} />}
+                onClick={() => openRepoMembersDialog(repo, refreshRepoAndList)}
               >
-                从模板新建…
-              </Button>
-              <Button size="sm" variant="ghost" icon={<IconUpload width={14} height={14} />} onClick={() => importFrom(false)}>
-                导入
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<IconShare width={14} height={14} />}
-                onClick={() => openShareDialog({ target_type: 'repo', target_id: repo.id, title: repo.name })}
-              >
-                分享
+                协作成员{(repo.member_count ?? 1) > 1 ? ` (${repo.member_count})` : ''}
               </Button>
             </div>
           </section>
@@ -358,19 +389,21 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
               icon={<NodeIcon icon={homeDoc.icon} type="doc" size={15} />}
               className="mt-8"
               action={
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<IconEdit width={13} height={13} />}
-                    onClick={() => navigate(`/r/${repoId}/d/${homeDoc.id}`)}
-                  >
-                    编辑导读
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setAsHomeDoc('')}>
-                    取消置顶导读
-                  </Button>
-                </div>
+                !isViewer && (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<IconEdit width={13} height={13} />}
+                      onClick={() => navigate(`/r/${repoId}/d/${homeDoc.id}`)}
+                    >
+                      编辑导读
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setAsHomeDoc('')}>
+                      取消置顶导读
+                    </Button>
+                  </div>
+                )
               }
             >
               <div className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-8">
@@ -415,9 +448,11 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
                   title="知识库还是空的"
                   className="py-14"
                   action={
-                    <Button variant="primary" icon={<IconDocPlus width={15} height={15} />} onClick={newDoc}>
-                      新建第一篇文档
-                    </Button>
+                    !isViewer && (
+                      <Button variant="primary" icon={<IconDocPlus width={15} height={15} />} onClick={newDoc}>
+                        新建第一篇文档
+                      </Button>
+                    )
                   }
                 />
               )}

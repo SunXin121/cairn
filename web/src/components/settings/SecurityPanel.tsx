@@ -15,6 +15,7 @@ import {
   isPasskeySupported,
   registerPasskey,
 } from '../../auth/webauthn'
+import { useStore } from '../../store'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, promptText, toast } from '../dialog'
 import {
   IconCheck,
@@ -28,14 +29,17 @@ import {
   IconShield,
   IconSmartphone,
   IconTrash,
+  UserAvatar,
 } from '../icons'
-import { Badge, Button, cn, Input, inputClass, Loading } from '../ui'
+import { Badge, Button, cn, Input, inputClass, Loading, Switch } from '../ui'
 
 const AUDIT_LABELS: Record<string, string> = {
   'auth.login': '密码登录成功',
   'auth.login.fail': '登录失败',
+  'auth.register': '注册新账号',
   'auth.logout': '退出登录',
-  'auth.password.change': '修改管理密码',
+  'auth.profile.update': '更新个人资料',
+  'auth.password.change': '修改登录密码',
   'auth.passkey.register': '注册 Passkey',
   'auth.passkey.login': 'Passkey 免密登录',
   'auth.passkey.delete': '删除 Passkey',
@@ -43,6 +47,12 @@ const AUDIT_LABELS: Record<string, string> = {
   'auth.totp.disable': '关闭两步验证',
   'auth.session.revoke': '踢出设备会话',
   'auth.session.revoke_others': '踢出其他全部设备',
+  'admin.user.create': '创建用户',
+  'admin.user.update': '更新用户',
+  'admin.user.delete': '删除用户',
+  'repo.member.add': '添加协作成员',
+  'repo.member.update': '修改协作权限',
+  'repo.member.remove': '移除协作成员',
   'mcp.key.create': '创建 MCP / 剪藏密钥',
   'mcp.grant.revoke': '撤销授权密钥',
   'share.create': '创建公开分享',
@@ -66,7 +76,10 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 }
 
 export default function SecurityPanel() {
+  const { currentUser, isSysAdmin, setCurrentUser } = useStore()
   const [me, setMe] = useState<AuthStatus | null>(null)
+  const [displayName, setDisplayName] = useState(currentUser?.display_name ?? '')
+  const [profileSaving, setProfileSaving] = useState(false)
   const [siteIndex, setSiteIndex] = useState<boolean>(false)
   const [siteIndexSaving, setSiteIndexSaving] = useState(false)
 
@@ -91,30 +104,54 @@ export default function SecurityPanel() {
   const [logsLoading, setLogsLoading] = useState(false)
 
   const loadAll = useCallback(async () => {
-    setLogsLoading(true)
+    if (isSysAdmin) setLogsLoading(true)
     try {
       const [meRes, cfgRes, pkRes, sessRes, logRes] = await Promise.all([
         api.me(),
-        getConfig().catch(() => null),
+        isSysAdmin ? getConfig().catch(() => null) : Promise.resolve(null),
         api.passkeys().catch(() => []),
         api.sessions().catch(() => []),
-        api.auditLogs(100).catch(() => []),
+        isSysAdmin ? api.auditLogs(100).catch(() => []) : Promise.resolve(null),
       ])
       setMe(meRes)
+      if (meRes.user) {
+        setDisplayName(meRes.user.display_name ?? '')
+        setCurrentUser(meRes.user)
+      }
       if (cfgRes) setSiteIndex(Boolean(cfgRes.public_site_index))
       setPasskeys(pkRes)
       setSessions(sessRes)
-      setLogs(logRes)
+      if (logRes !== null) setLogs(logRes)
     } catch (e: any) {
       toast(e?.message || '加载安全信息失败')
     } finally {
       setLogsLoading(false)
     }
-  }, [])
+  }, [isSysAdmin, setCurrentUser])
 
   useEffect(() => {
     void loadAll()
   }, [loadAll])
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setProfileSaving(true)
+    try {
+      const nextName = displayName.trim()
+      const res = await api.updateProfile({ display_name: nextName })
+      if (res?.user) {
+        setCurrentUser(res.user)
+        setDisplayName(res.user.display_name ?? '')
+      } else if (currentUser) {
+        setCurrentUser({ ...currentUser, display_name: nextName })
+      }
+      toast('已保存个人资料')
+    } catch (e: any) {
+      toast(e?.message || '保存个人资料失败')
+    } finally {
+      setProfileSaving(false)
+    }
+  }
 
   const handleToggleSiteIndex = async (next: boolean) => {
     setSiteIndexSaving(true)
@@ -145,7 +182,7 @@ export default function SecurityPanel() {
       setCurPw('')
       setNewPw('')
       setConfirmPw('')
-      toast('管理密码已更新，其他登录设备已被自动登出')
+      toast('密码已更新，其他登录设备已被自动登出')
       await loadAll()
     } catch (e: any) {
       toast(e?.message || '修改密码失败')
@@ -271,25 +308,58 @@ export default function SecurityPanel() {
 
   const otherSessionCount = (sessions ?? []).filter((s) => !s.current).length
 
+  const profileUser = me?.user ?? currentUser
+  const profileDirty = displayName.trim() !== (profileUser?.display_name ?? '').trim()
+
   return (
     <div className="flex flex-col gap-7">
-      {/* 1. Password & Public Site Index */}
-      <Panel title="管理密码与站点公开索引">
-        <div className="border-b border-line-subtle py-4">
+      {/* 1. Profile, Password & (Admin-only) Public Site Index */}
+      <Panel title="账号与安全">
+        <form onSubmit={handleSaveProfile} className="flex flex-col gap-3 border-b border-line-subtle py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <UserAvatar user={profileUser} size={36} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-[13.5px] font-semibold text-ink">
+                  {profileUser?.display_name || profileUser?.username || '当前账号'}
+                </span>
+                {profileUser?.username && (
+                  <span className="font-mono text-[12px] text-ink-3">@{profileUser.username}</span>
+                )}
+                {isSysAdmin && <Badge tone="accent">管理员</Badge>}
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <input
+              type="text"
+              aria-label="显示名称"
+              placeholder="显示名称"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className={cn(inputClass, 'h-9 sm:w-48')}
+            />
+            <Button type="submit" variant="primary" size="sm" loading={profileSaving} disabled={!profileDirty}>
+              保存
+            </Button>
+          </div>
+        </form>
+
+        <div className={cn('py-4', isSysAdmin && 'border-b border-line-subtle')}>
           <div className="mb-2.5 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
             <IconLock width={15} height={15} className="text-ink-3" />
-            <span>在线修改管理密码</span>
+            <span>修改登录密码</span>
           </div>
           {me?.password_from_env ? (
             <div className="rounded-lg border border-line-subtle bg-inset px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink-3">
-              当前管理密码由环境变量 <code className="font-mono text-ink">QINGJIAN_ADMIN_PASSWORD</code> 锁定保护。如需更换密码，请修改服务器环境变量后重启服务。
+              当前密码由环境变量 <code className="font-mono text-ink">QINGJIAN_ADMIN_PASSWORD</code> 锁定保护。
             </div>
           ) : (
             <form onSubmit={handleChangePassword} className="grid gap-2.5 sm:grid-cols-4">
               <input
                 type="password"
                 autoComplete="current-password"
-                placeholder="当前管理密码"
+                placeholder="当前密码"
                 value={curPw}
                 onChange={(e) => setCurPw(e.target.value)}
                 className={cn(inputClass, 'h-9')}
@@ -323,20 +393,20 @@ export default function SecurityPanel() {
           )}
         </div>
 
-        <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-            <IconGlobe width={14} height={14} className="text-ink-3" />
-            <span>公开站点索引 (/sitemap.xml & /llms.txt)</span>
+        {isSysAdmin && (
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+              <IconGlobe width={14} height={14} className="text-ink-3" />
+              <span>公开站点索引 (/sitemap.xml & /llms.txt)</span>
+            </div>
+            <Switch
+              checked={siteIndex}
+              disabled={siteIndexSaving}
+              label="公开站点索引 (/sitemap.xml & /llms.txt)"
+              onChange={(next) => void handleToggleSiteIndex(next)}
+            />
           </div>
-          <Button
-            size="sm"
-            variant={siteIndex ? 'primary' : 'secondary'}
-            loading={siteIndexSaving}
-            onClick={() => void handleToggleSiteIndex(!siteIndex)}
-          >
-            {siteIndex ? '已开启' : '未开启'}
-          </Button>
-        </div>
+        )}
       </Panel>
 
       {/* 2. Passkey WebAuthn */}
@@ -508,54 +578,56 @@ export default function SecurityPanel() {
         )}
       </Panel>
 
-      {/* 5. Security Audit Logs */}
-      <Panel
-        title="安全审计日志"
-        action={
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={logsLoading}
-            icon={<IconRefresh width={13} height={13} />}
-            onClick={() => void loadAll()}
-          >
-            刷新
-          </Button>
-        }
-      >
-        {!logs ? (
-          <Loading className="py-8" />
-        ) : logs.length === 0 ? (
-          <div className="py-8 text-center text-[13px] text-ink-4">暂无安全审计事件</div>
-        ) : (
-          <div className="max-h-[420px] overflow-y-auto">
-            {logs.map((log) => {
-              const label = AUDIT_LABELS[log.action] ?? log.action
-              const isFail = log.action.includes('fail')
-              return (
-                <div
-                  key={log.id}
-                  className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle py-2.5 text-[12.5px] last:border-b-0"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Badge tone={isFail ? 'warn' : 'neutral'}>{label}</Badge>
-                    {log.actor && (
-                      <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
-                        {log.actor}
-                      </span>
-                    )}
-                    {log.target && <span className="max-w-[200px] truncate font-mono text-[11.5px] text-ink-3">{log.target}</span>}
+      {/* 5. Security Audit Logs (System Admin Only) */}
+      {isSysAdmin && (
+        <Panel
+          title="安全审计日志"
+          action={
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={logsLoading}
+              icon={<IconRefresh width={13} height={13} />}
+              onClick={() => void loadAll()}
+            >
+              刷新
+            </Button>
+          }
+        >
+          {!logs ? (
+            <Loading className="py-8" />
+          ) : logs.length === 0 ? (
+            <div className="py-8 text-center text-[13px] text-ink-4">暂无安全审计事件</div>
+          ) : (
+            <div className="max-h-[420px] overflow-y-auto">
+              {logs.map((log) => {
+                const label = AUDIT_LABELS[log.action] ?? log.action
+                const isFail = log.action.includes('fail')
+                return (
+                  <div
+                    key={log.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle py-2.5 text-[12.5px] last:border-b-0"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Badge tone={isFail ? 'warn' : 'neutral'}>{label}</Badge>
+                      {log.actor && (
+                        <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
+                          {log.actor}
+                        </span>
+                      )}
+                      {log.target && <span className="max-w-[200px] truncate font-mono text-[11.5px] text-ink-3">{log.target}</span>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-ink-4">
+                      {log.ip && <span className="font-mono">{log.ip}</span>}
+                      <span className="tabular">{formatTime(log.created_at)}</span>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-ink-4">
-                    {log.ip && <span className="font-mono">{log.ip}</span>}
-                    <span className="tabular">{formatTime(log.created_at)}</span>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </Panel>
+                )
+              })}
+            </div>
+          )}
+        </Panel>
+      )}
     </div>
   )
 }
@@ -633,12 +705,9 @@ function DisableTotpModal({ onClose, onDisabled }: { onClose: () => void; onDisa
     <Modal title="关闭两步验证" onClose={onClose}>
       <form onSubmit={submit}>
         <ModalBody className="flex flex-col gap-3">
-          <div className="text-[12.5px] text-ink-3">
-            请输入当前管理密码或 6 位动态口令以确认关闭两步验证：
-          </div>
           <Input
             type="password"
-            placeholder="管理密码（或填写下方动态口令）"
+            placeholder="当前登录密码（或填写下方动态口令）"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />

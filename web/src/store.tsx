@@ -1,6 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type RecentDoc, type Repo, type TreeNode } from './api'
+import { api, type RecentDoc, type Repo, type TreeNode, type UserInfo } from './api'
 import { onDocUpdated, onTreeChanged } from './sync/realtime'
+
+let currentUserSnapshot: UserInfo | null = null
+export function getCurrentUserSnapshot(): UserInfo | null {
+  return currentUserSnapshot
+}
+export function setCurrentUserSnapshot(u: UserInfo | null) {
+  currentUserSnapshot = u
+}
 
 const COLLAPSED_KEY = 'qj.sidebarCollapsed'
 const WIDTH_KEY = 'qj.sidebarWidth'
@@ -27,6 +35,10 @@ function loadSidebarWidth(): number {
 }
 
 interface Store {
+  currentUser: UserInfo | null
+  isSysAdmin: boolean
+  setCurrentUser: (u: UserInfo | null) => void
+  refreshMe: () => Promise<void>
   repos: Repo[]
   loadRepos: () => Promise<void>
   pins: RecentDoc[]
@@ -47,7 +59,50 @@ interface Store {
 const Ctx = createContext<Store>(null!)
 const UICtx = createContext<{ sidebarOpen: boolean; sidebarCollapsed: boolean; sidebarWidth: number; sidebarResizing: boolean; searchOpen: boolean }>(null!)
 
-export function StoreProvider({ children }: { children: ReactNode }) {
+export function StoreProvider({
+  currentUser: externalUser = null,
+  fallbackAdmin = false,
+  onUserChange,
+  onRefreshMe,
+  children,
+}: {
+  currentUser?: UserInfo | null
+  fallbackAdmin?: boolean
+  onUserChange?: (u: UserInfo | null) => void
+  onRefreshMe?: () => Promise<void>
+  children: ReactNode
+}) {
+  const [internalUser, setInternalUser] = useState<UserInfo | null>(externalUser)
+  useEffect(() => {
+    setInternalUser(externalUser)
+    setCurrentUserSnapshot(externalUser)
+  }, [externalUser])
+
+  const setCurrentUser = useCallback(
+    (u: UserInfo | null) => {
+      setCurrentUserSnapshot(u)
+      setInternalUser(u)
+      onUserChange?.(u)
+    },
+    [onUserChange],
+  )
+
+  const refreshMe = useCallback(async () => {
+    if (onRefreshMe) {
+      await onRefreshMe()
+      return
+    }
+    try {
+      const r = await api.me()
+      setCurrentUser(r.user ?? null)
+    } catch {
+      /* ignore */
+    }
+  }, [onRefreshMe, setCurrentUser])
+
+  const currentUser = internalUser
+  const isSysAdmin = currentUser ? currentUser.role === 'admin' : Boolean(fallbackAdmin)
+
   const [repos, setRepos] = useState<Repo[]>([])
   const [pins, setPins] = useState<RecentDoc[]>([])
   const [tree, setTree] = useState<TreeNode[]>([])
@@ -166,6 +221,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      currentUser,
+      isSysAdmin,
+      setCurrentUser,
+      refreshMe,
       repos,
       loadRepos,
       pins,
@@ -182,7 +241,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSidebarWidth,
       setSearchOpen,
     }),
-    [repos, loadRepos, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
+    [currentUser, isSysAdmin, setCurrentUser, refreshMe, repos, loadRepos, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
   )
   const ui = useMemo(
     () => ({ sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen }),

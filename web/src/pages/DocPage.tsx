@@ -146,7 +146,12 @@ function DocPageInstance({
   const childNodes = useMemo(() => kids.get(docId) ?? [], [kids, docId])
   const hasChildren = childNodes.length > 0
   const isEmptyDoc = !stats.trim()
-  const showEmptyTemplateBar = Boolean(doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
+  const isPinned = pinnedIds.has(docId)
+  const fullWidth = useFullWidth()
+  const repo = repos.find((r) => r.id === repoId)
+  const isViewer = repo?.role === 'viewer'
+  const isHomeDoc = repo?.home_doc_id === docId
+  const showEmptyTemplateBar = Boolean(!isViewer && doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
 
   useEffect(() => {
     if (!showEmptyTemplateBar) return
@@ -161,10 +166,6 @@ function DocPageInstance({
       alive = false
     }
   }, [showEmptyTemplateBar, repoId])
-  const isPinned = pinnedIds.has(docId)
-  const fullWidth = useFullWidth()
-  const repo = repos.find((r) => r.id === repoId)
-  const isHomeDoc = repo?.home_doc_id === docId
 
   useLayoutEffect(() => {
     active.current = true
@@ -221,6 +222,7 @@ function DocPageInstance({
   }, [load])
 
   const refreshShareBadge = useCallback(() => {
+    if (isViewer) return () => {}
     let alive = true
     api
       .shares({ target_type: 'node', target_id: docId })
@@ -232,7 +234,7 @@ function DocPageInstance({
     return () => {
       alive = false
     }
-  }, [docId])
+  }, [docId, isViewer])
 
   useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
@@ -415,6 +417,7 @@ function DocPageInstance({
   )
 
   useEffect(() => {
+    if (isViewer) return
     const ownsShortcut = () => {
       const activeEl = document.activeElement
       if (paneRootRef.current?.contains(activeEl)) return true
@@ -451,7 +454,7 @@ function DocPageInstance({
       clearTimeout(previewTimer.current)
       if (dirty.current && statusRef.current !== 'conflict') save()
     }
-  }, [save, editMode, switchEditMode, isSecondaryPane])
+  }, [isViewer, save, editMode, switchEditMode, isSecondaryPane])
 
   // Live SSE / Cross-tab `doc.updated` subscription with 3-way line merge (`merge3`)
   useEffect(() => {
@@ -681,6 +684,7 @@ function DocPageInstance({
       {
         label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
         icon: <IconHome />,
+        hidden: isViewer,
         onClick: toggleHomeDoc,
       },
       {
@@ -690,8 +694,8 @@ function DocPageInstance({
           toggleFullWidth()
         },
       },
-      { label: '分享文档', icon: <IconShare />, divider: true, onClick: share },
-      { label: '复制 Markdown 原文', icon: <IconCopy />, onClick: copyMarkdown },
+      { label: '分享文档', icon: <IconShare />, divider: true, hidden: isViewer, onClick: share },
+      { label: '复制 Markdown 原文', icon: <IconCopy />, divider: isViewer, onClick: copyMarkdown },
       {
         label: '打印 / 导出 PDF',
         icon: <IconPrinter />,
@@ -701,7 +705,7 @@ function DocPageInstance({
         label: '导出 Markdown 文件',
         icon: <IconDownload />,
         onClick: async () => {
-          await save()
+          if (!isViewer) await save()
           await exportMarkdown('doc', docId)
         },
       },
@@ -709,6 +713,7 @@ function DocPageInstance({
         label: '另存为文档模板…',
         icon: <IconSparkles />,
         divider: true,
+        hidden: isViewer,
         onClick: async () => {
           await save()
           openSaveAsTemplateDialog({
@@ -723,6 +728,7 @@ function DocPageInstance({
       {
         label: '创建副本',
         icon: <IconCopyPlus />,
+        hidden: isViewer,
         onClick: async () => {
           await save()
           const copy = await api.duplicateNode(docId)
@@ -732,12 +738,18 @@ function DocPageInstance({
           navigate(nodePath(copy))
         },
       },
-      { label: '保存版本快照', icon: <IconCamera />, onClick: () => save({ snapshot: true }).then(() => toast('已保存快照')) },
+      {
+        label: '保存版本快照',
+        icon: <IconCamera />,
+        hidden: isViewer,
+        onClick: () => save({ snapshot: true }).then(() => toast('已保存快照')),
+      },
       {
         label: '删除文档',
         icon: <IconTrash />,
         danger: true,
         divider: true,
+        hidden: isViewer,
         onClick: async () => {
           if (hasChildren && !(await confirmDialog('确定删除这篇文档及其子页面吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
           const deletedTitle = titleRef.current.trim() || '无标题文档'
@@ -803,29 +815,35 @@ function DocPageInstance({
             {title.trim() || '无标题文档'}
           </Crumb>
           {isHomeDoc && <Badge tone="accent" className="@max-2xl:hidden">导读首页</Badge>}
-          <SaveState status={status} label={statusText[status]} />
+          {isViewer ? (
+            <Badge tone="neutral">只读</Badge>
+          ) : (
+            <SaveState status={status} label={statusText[status]} />
+          )}
         </Crumbs>
 
-        <Segmented<EditMode>
-          size="sm"
-          label="编辑模式切换 (Ctrl+/)"
-          className="@max-md:hidden"
-          value={editMode}
-          onChange={switchEditMode}
-          options={[
-            {
-              value: 'wysiwyg',
-              label: (
-                <>
-                  <span className="@max-3xl:hidden">所见即所得</span>
-                  <span className="@3xl:hidden">编辑</span>
-                </>
-              ),
-            },
-            { value: 'split', label: '分栏' },
-            { value: 'source', label: '源码' },
-          ]}
-        />
+        {!isViewer && (
+          <Segmented<EditMode>
+            size="sm"
+            label="编辑模式切换 (Ctrl+/)"
+            className="@max-md:hidden"
+            value={editMode}
+            onChange={switchEditMode}
+            options={[
+              {
+                value: 'wysiwyg',
+                label: (
+                  <>
+                    <span className="@max-3xl:hidden">所见即所得</span>
+                    <span className="@3xl:hidden">编辑</span>
+                  </>
+                ),
+              },
+              { value: 'split', label: '分栏' },
+              { value: 'source', label: '源码' },
+            ]}
+          />
+        )}
 
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
@@ -837,7 +855,7 @@ function DocPageInstance({
         >
           <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
         </IconButton>
-        {headings.length > 0 && editMode !== 'split' && (
+        {headings.length > 0 && (isViewer || editMode !== 'split') && (
           <IconButton label="文档大纲" className="@6xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
             <IconList width={16} height={16} />
           </IconButton>
@@ -851,26 +869,28 @@ function DocPageInstance({
             <IconSplit width={15} height={15} />
           </IconButton>
         )}
-        <Button
-          size="sm"
-          variant={isShared ? 'subtle' : 'ghost'}
-          className="@max-xl:hidden"
-          title={isShared ? '已开启公开分享（点击管理链接）' : '分享文档'}
-          icon={
-            isShared ? (
-              <span className="size-2 rounded-full bg-success" aria-hidden />
-            ) : (
-              <IconShare width={14} height={14} />
-            )
-          }
-          onClick={share}
-        >
-          {isShared ? '已分享' : '分享'}
-        </Button>
+        {!isViewer && (
+          <Button
+            size="sm"
+            variant={isShared ? 'subtle' : 'ghost'}
+            className="@max-xl:hidden"
+            title={isShared ? '已开启公开分享（点击管理链接）' : '分享文档'}
+            icon={
+              isShared ? (
+                <span className="size-2 rounded-full bg-success" aria-hidden />
+              ) : (
+                <IconShare width={14} height={14} />
+              )
+            }
+            onClick={share}
+          >
+            {isShared ? '已分享' : '分享'}
+          </Button>
+        )}
         <IconButton
           label="历史版本"
           onClick={async () => {
-            await save()
+            if (!isViewer) await save()
             setVersionsOpen(true)
           }}
         >
@@ -910,7 +930,7 @@ function DocPageInstance({
           <article
             className={cn(
               'mx-auto w-full px-5 pt-7 pb-[26vh] @2xl:px-10 @2xl:pt-10 @4xl:pt-11',
-              editMode === 'split'
+              !isViewer && editMode === 'split'
                 ? 'max-w-[1520px] @4xl:px-8'
                 : 'max-w-[calc(var(--prose-width)+128px)] @4xl:px-16',
             )}
@@ -920,33 +940,43 @@ function DocPageInstance({
               icon={docIcon}
               tags={docTags}
               properties={docProps}
+              readOnly={isViewer}
               onUpdate={handleMetaUpdate}
             >
-              <textarea
-                ref={titleEl}
-                aria-label="文档标题"
-                className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none @2xl:text-[36px] @4xl:text-[40px]"
-                style={{ fontFamily: 'var(--prose-font)' }}
-                rows={1}
-                value={title}
-                placeholder="无标题文档"
-                onChange={(e) => {
-                  const v = e.target.value.replace(/\n/g, '')
-                  setTitle(v)
-                  titleRef.current = v
-                  schedule()
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    if (editMode === 'wysiwyg') {
-                      docMainRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()
-                    } else {
-                      sourceHandleRef.current?.focus()
+              {isViewer ? (
+                <h1
+                  className="m-0 block w-full break-words text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink @2xl:text-[36px] @4xl:text-[40px]"
+                  style={{ fontFamily: 'var(--prose-font)' }}
+                >
+                  {title.trim() || '无标题文档'}
+                </h1>
+              ) : (
+                <textarea
+                  ref={titleEl}
+                  aria-label="文档标题"
+                  className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none @2xl:text-[36px] @4xl:text-[40px]"
+                  style={{ fontFamily: 'var(--prose-font)' }}
+                  rows={1}
+                  value={title}
+                  placeholder="无标题文档"
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/\n/g, '')
+                    setTitle(v)
+                    titleRef.current = v
+                    schedule()
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      if (editMode === 'wysiwyg') {
+                        docMainRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()
+                      } else {
+                        sourceHandleRef.current?.focus()
+                      }
                     }
-                  }
-                }}
-              />
+                  }}
+                />
+              )}
             </DocMetaBar>
 
             {showEmptyTemplateBar && quickTemplates.length > 0 && (
@@ -990,7 +1020,14 @@ function DocPageInstance({
               </div>
             )}
 
-            {editMode === 'wysiwyg' ? (
+            {isViewer ? (
+              <Editor
+                key={doc.id + ':readonly:' + mountKey}
+                value={md.current}
+                readonly
+                compact={hasChildren && isEmptyDoc}
+              />
+            ) : editMode === 'wysiwyg' ? (
               <Editor
                 key={doc.id + ':wysiwyg:' + mountKey}
                 value={md.current}
@@ -1041,6 +1078,7 @@ function DocPageInstance({
                 kids={kids}
                 pinnedIds={pinnedIds}
                 prominent={isEmptyDoc}
+                readOnly={isViewer}
                 onNewDoc={() => createSubpage('doc')}
                 onNewTable={() => createSubpage('table')}
               />
@@ -1048,7 +1086,7 @@ function DocPageInstance({
             <Backlinks nodeId={doc.id} repoId={repoId} />
           </article>
         </main>
-        {editMode !== 'split' && (
+        {(isViewer || editMode !== 'split') && (
           <Outline
             headings={headings}
             open={outlineOpen}
@@ -1066,6 +1104,7 @@ function DocPageInstance({
         <VersionsPanel
           docId={docId}
           current={{ title: titleRef.current, markdown: getMd.current() }}
+          readOnly={isViewer}
           onClose={() => setVersionsOpen(false)}
           onRestored={() => {
             setVersionsOpen(false)
@@ -1082,6 +1121,7 @@ function SubpagesSection({
   kids,
   pinnedIds,
   prominent,
+  readOnly,
   onNewDoc,
   onNewTable,
 }: {
@@ -1089,6 +1129,7 @@ function SubpagesSection({
   kids: Map<string | null, TreeNode[]>
   pinnedIds: Set<string>
   prominent: boolean
+  readOnly?: boolean
   onNewDoc: () => void
   onNewTable: () => void
 }) {
@@ -1105,12 +1146,16 @@ function SubpagesSection({
         <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
         <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{items.length}</span>
         <span className="flex-1" />
-        <Button size="sm" variant="ghost" icon={<IconDocPlus width={13} height={13} />} onClick={onNewDoc}>
-          新建子文档
-        </Button>
-        <Button size="sm" variant="ghost" icon={<IconTable width={13} height={13} />} onClick={onNewTable}>
-          新建子表格
-        </Button>
+        {!readOnly && (
+          <>
+            <Button size="sm" variant="ghost" icon={<IconDocPlus width={13} height={13} />} onClick={onNewDoc}>
+              新建子文档
+            </Button>
+            <Button size="sm" variant="ghost" icon={<IconTable width={13} height={13} />} onClick={onNewTable}>
+              新建子表格
+            </Button>
+          </>
+        )}
       </div>
       <div className="grid gap-2.5 @xl:grid-cols-2">
         {items.map((child) => {

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type RecentDoc } from '../api'
 import { toast } from '../components/dialog'
 import { editRepoDialog, repoMenu } from '../components/RepoDialog'
+import { repoCollabBadge } from '../components/RepoMembersDialog'
 import { openTemplateDialog } from '../components/TemplateDialog'
 import {
   IconClipper,
@@ -64,10 +65,11 @@ export default function Home() {
     }
   }
 
+  const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
   const preferredRepo = useMemo(() => {
-    if (!repos.length) return null
-    return [...repos].sort((a, b) => b.updated_at - a.updated_at)[0]
-  }, [repos])
+    if (!writableRepos.length) return null
+    return [...writableRepos].sort((a, b) => b.updated_at - a.updated_at)[0]
+  }, [writableRepos])
 
   const quickNote = async () => {
     if (!preferredRepo) return createRepo()
@@ -155,7 +157,7 @@ export default function Home() {
                     </Button>
                     <Button
                       icon={<IconSparkles width={15} height={15} className="text-accent" />}
-                      onClick={() => openTemplateDialog({ repoId: preferredRepo.id, repos })}
+                      onClick={() => openTemplateDialog({ repoId: preferredRepo.id, repos: writableRepos })}
                     >
                       从模板新建
                     </Button>
@@ -163,6 +165,10 @@ export default function Home() {
                       新建知识库
                     </Button>
                   </>
+                ) : repos.length > 0 ? (
+                  <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
+                    新建知识库
+                  </Button>
                 ) : (
                   <>
                     <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
@@ -256,43 +262,53 @@ export default function Home() {
           }
         >
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {repos.map((r) => (
-              <Link
-                key={r.id}
-                to={`/r/${r.id}`}
-                data-repo-id={r.id}
-                className="group relative flex flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-surface p-4 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
-              >
-                <div className="flex items-start gap-3">
-                  <RepoMark repo={r} size={36} className="mt-0.5" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[14px] font-semibold text-ink">{r.name}</div>
-                    {r.description && <div className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">{r.description}</div>}
+            {repos.map((r) => {
+              const collab = repoCollabBadge(r)
+              return (
+                <Link
+                  key={r.id}
+                  to={`/r/${r.id}`}
+                  data-repo-id={r.id}
+                  className="group relative flex flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-surface p-4 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
+                >
+                  <div className="flex items-start gap-3">
+                    <RepoMark repo={r} size={36} className="mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[14px] font-semibold text-ink">{r.name}</span>
+                        {collab && (
+                          <Badge tone={collab.isViewer ? 'neutral' : 'accent'}>
+                            {collab.label}
+                          </Badge>
+                        )}
+                      </div>
+                      {r.description && <div className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">{r.description}</div>}
+                    </div>
+                    <IconButton
+                      label={`知识库「${r.name}」菜单`}
+                      size="sm"
+                      className="-mt-1 -mr-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        repoMenu(e.currentTarget, r, loadRepos)
+                      }}
+                    >
+                      <IconMore width={15} height={15} />
+                    </IconButton>
                   </div>
-                  <IconButton
-                    label={`知识库「${r.name}」菜单`}
-                    size="sm"
-                    className="-mt-1 -mr-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
-                    onClick={(e) => {
-                      e.preventDefault()
-                      repoMenu(e.currentTarget, r, loadRepos)
-                    }}
-                  >
-                    <IconMore width={15} height={15} />
-                  </IconButton>
-                </div>
-                <div className="flex items-center justify-between border-t border-line-subtle pt-2.5 text-[11.5px] text-ink-4">
-                  <span className="tabular inline-flex items-center gap-1">
-                    <IconDoc width={12} height={12} />
-                    {r.doc_count} 篇
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    {formatTime(r.updated_at)}
-                    <IconForward width={12} height={12} className="opacity-0 transition-opacity group-hover:opacity-70" />
-                  </span>
-                </div>
-              </Link>
-            ))}
+                  <div className="flex items-center justify-between border-t border-line-subtle pt-2.5 text-[11.5px] text-ink-4">
+                    <span className="tabular inline-flex items-center gap-1">
+                      <IconDoc width={12} height={12} />
+                      {r.doc_count} 篇
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      {formatTime(r.updated_at)}
+                      <IconForward width={12} height={12} className="opacity-0 transition-opacity group-hover:opacity-70" />
+                    </span>
+                  </div>
+                </Link>
+              )
+            })}
             {repos.length === 0 && (
               <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line-strong bg-surface/50 px-5 py-8 text-center sm:col-span-2 lg:col-span-3">
                 <div className="text-[13.5px] font-medium text-ink-2">暂无知识库</div>

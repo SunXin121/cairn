@@ -15,18 +15,22 @@ import {
   IconShield,
   IconSparkles,
   IconTrash,
+  IconUsers,
 } from '../components/icons'
 import BackupPanel from '../components/settings/BackupPanel'
 import SecurityPanel from '../components/settings/SecurityPanel'
+import UsersPanel from '../components/settings/UsersPanel'
 import { Crumb, PageBody } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { Badge, Button, cn, inputClass, Loading } from '../components/ui'
+import { useStore } from '../store'
 
 const SECTIONS = [
-  { id: 'security', label: '安全与认证', icon: <IconShield /> },
-  { id: 'backup', label: '云端备份', icon: <IconCloudUpload /> },
-  { id: 'mcp', label: '接口与密钥', icon: <IconKey /> },
-  { id: 'storage', label: '存储空间', icon: <IconDisk /> },
+  { id: 'security', label: '账号与安全', icon: <IconShield />, adminOnly: false },
+  { id: 'users', label: '用户管理', icon: <IconUsers />, adminOnly: true },
+  { id: 'mcp', label: '接口与密钥', icon: <IconKey />, adminOnly: false },
+  { id: 'backup', label: '云端备份', icon: <IconCloudUpload />, adminOnly: true },
+  { id: 'storage', label: '存储空间', icon: <IconDisk />, adminOnly: true },
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
 
@@ -52,9 +56,11 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 }
 
 export default function Settings() {
+  const { isSysAdmin } = useStore()
   const [params, setParams] = useSearchParams()
+  const visibleSections = SECTIONS.filter((x) => !x.adminOnly || isSysAdmin)
   const rawTab = params.get('tab') === 'clipper' ? 'mcp' : params.get('tab')
-  const tab: SectionId = SECTIONS.some((x) => x.id === rawTab) ? (rawTab as SectionId) : 'security'
+  const tab: SectionId = visibleSections.some((x) => x.id === rawTab) ? (rawTab as SectionId) : 'security'
   const select = (id: SectionId) => setParams(id === 'security' ? {} : { tab: id }, { replace: true })
 
   return (
@@ -71,7 +77,7 @@ export default function Settings() {
           className="no-scrollbar -mx-4 flex shrink-0 gap-1 overflow-x-auto px-4 md:sticky md:top-[calc(var(--header-h)+40px)] md:mx-0 md:w-44 md:flex-col md:self-start md:overflow-visible md:px-0"
         >
           <h1 className="m-0 mb-3 hidden px-2.5 text-[20px] font-semibold text-ink md:block">设置</h1>
-          {SECTIONS.map((x) => (
+          {visibleSections.map((x) => (
             <button
               key={x.id}
               type="button"
@@ -89,9 +95,10 @@ export default function Settings() {
         </nav>
         <div className="min-w-0 flex-1">
           {tab === 'security' && <SecurityPanel />}
-          {tab === 'backup' && <BackupPanel />}
+          {tab === 'users' && isSysAdmin && <UsersPanel />}
           {tab === 'mcp' && <IntegrationKeysPanel />}
-          {tab === 'storage' && <StoragePanel />}
+          {tab === 'backup' && isSysAdmin && <BackupPanel />}
+          {tab === 'storage' && isSysAdmin && <StoragePanel />}
         </div>
       </PageBody>
     </div>

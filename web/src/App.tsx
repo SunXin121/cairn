@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router'
-import { api, authEvents } from './api'
+import { api, authEvents, type UserInfo } from './api'
 import ErrorBoundary from './components/ErrorBoundary'
 import SearchDialog from './components/SearchDialog'
 import { openShortcutsDialog } from './components/ShortcutsDialog'
@@ -12,7 +12,7 @@ import Login from './pages/Login'
 import RepoHome from './pages/RepoHome'
 import Trash from './pages/Trash'
 import { setPageMeta } from './seo'
-import { StoreProvider, useStore, useStoreUI } from './store'
+import { setCurrentUserSnapshot, StoreProvider, useStore, useStoreUI } from './store'
 import { startRealtimeStream, stopRealtimeStream } from './sync/realtime'
 import SplitWorkspace from './workspace/SplitWorkspace'
 import { WorkspaceProvider } from './workspace/WorkspaceContext'
@@ -117,22 +117,39 @@ function Shell() {
 
 function AuthGate() {
   const [state, setState] = useState<'loading' | 'in' | 'out'>('loading')
-  const [hasPasskey, setHasPasskey] = useState(false)
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null)
+  const [adminFlag, setAdminFlag] = useState(false)
+  const [allowRegister, setAllowRegister] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
 
+  const refreshMe = useCallback(async () => {
+    try {
+      const r = await api.me()
+      const signedIn = Boolean(r.authenticated ?? r.admin)
+      setAllowRegister(Boolean(r.allow_register))
+      setAdminFlag(Boolean(r.admin))
+      const u = signedIn ? (r.user ?? null) : null
+      setCurrentUser(u)
+      setCurrentUserSnapshot(u)
+      setState(signedIn ? 'in' : 'out')
+    } catch {
+      setCurrentUser(null)
+      setCurrentUserSnapshot(null)
+      setState('out')
+    }
+  }, [])
+
   useEffect(() => {
-    api
-      .me()
-      .then((r) => {
-        setHasPasskey(Boolean(r.has_passkey))
-        setState(r.admin ? 'in' : 'out')
-      })
-      .catch(() => setState('out'))
-    const onUnauth = () => setState('out')
+    void refreshMe()
+    const onUnauth = () => {
+      setCurrentUser(null)
+      setCurrentUserSnapshot(null)
+      setState('out')
+    }
     authEvents.addEventListener('unauthorized', onUnauth)
     return () => authEvents.removeEventListener('unauthorized', onUnauth)
-  }, [])
+  }, [refreshMe])
 
   useEffect(() => {
     if (state === 'in') {
@@ -149,8 +166,15 @@ function AuthGate() {
       <Navigate to={nextUrl} replace />
     ) : (
       <Login
-        initialHasPasskey={hasPasskey}
-        onLogin={() => {
+        initialAllowRegister={allowRegister}
+        onLogin={(user) => {
+          if (user) {
+            setCurrentUser(user)
+            setCurrentUserSnapshot(user)
+            setAdminFlag(user.role === 'admin')
+          } else {
+            void refreshMe()
+          }
           setState('in')
           navigate(nextUrl, { replace: true })
         }}
@@ -159,7 +183,12 @@ function AuthGate() {
   }
   if (state === 'out') return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />
   return (
-    <StoreProvider>
+    <StoreProvider
+      currentUser={currentUser}
+      fallbackAdmin={adminFlag}
+      onUserChange={setCurrentUser}
+      onRefreshMe={refreshMe}
+    >
       <Routes>
         <Route
           path="oauth/authorize"

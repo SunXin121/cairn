@@ -95,6 +95,8 @@ import {
   Undo2,
   UnfoldHorizontal,
   Unlink,
+  User,
+  Users,
   X,
   ZoomIn,
   ZoomOut,
@@ -208,6 +210,52 @@ export const IconCloudUpload = wrap(CloudUpload)
 export const IconGrip = wrap(GripVertical)
 export const IconFileAudio = wrap(FileAudio)
 export const IconFileVideo = wrap(FileVideo)
+export const IconUser = wrap(User)
+export const IconUsers = wrap(Users)
+
+/** Circular user avatar: uploaded image, single emoji, or tinted initial badge. */
+export function UserAvatar({
+  user,
+  size = 28,
+  className,
+}: {
+  user?: { id?: string; user_id?: string; username?: string; display_name?: string; avatar?: string } | null
+  size?: number
+  className?: string
+}) {
+  const [failedSrc, setFailedSrc] = useState('')
+  const raw = user?.avatar?.trim() ?? ''
+  const isImage = raw.startsWith('/files/') || raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:image/')
+  const name = (user?.display_name || user?.username || 'U').trim()
+  const seed = user?.id || user?.user_id || user?.username || name
+  const glyph = (!isImage && raw) || Array.from(name)[0]?.toUpperCase() || 'U'
+  const isInitial = isImage || !raw
+
+  return (
+    <span
+      aria-hidden
+      className={
+        'inline-grid shrink-0 place-items-center overflow-hidden rounded-full leading-none font-semibold select-none ' +
+        'bg-[color-mix(in_oklab,var(--tone)_15%,transparent)] text-(--tone) shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--tone)_18%,transparent)] ' +
+        (className ?? '')
+      }
+      style={
+        {
+          '--tone': `var(--tone-${repoTone(seed)})`,
+          width: size,
+          height: size,
+          fontSize: Math.max(10, Math.round(size * (isInitial ? 0.46 : 0.56))),
+        } as React.CSSProperties
+      }
+    >
+      {isImage && failedSrc !== raw ? (
+        <img className="block size-full object-cover" src={raw} alt="" onError={() => setFailedSrc(raw)} />
+      ) : (
+        glyph
+      )}
+    </span>
+  )
+}
 
 /** Brand mark: Cairn — isometric stepped stone & page monument crowned with a beacon capstone. */
 export function Logo({ size = 26, className }: { size?: number; className?: string }) {

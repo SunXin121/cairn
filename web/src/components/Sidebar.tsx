@@ -9,6 +9,7 @@ import { parseSplitRoute } from '../workspace/workspaceState'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast, type MenuItem } from './dialog'
 import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from './ImportDialog'
 import { editRepoDialog, repoMenu } from './RepoDialog'
+import { repoCollabBadge } from './RepoMembersDialog'
 import { openShareDialog } from './ShareDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
 import { openTemplateDialog } from './TemplateDialog'
@@ -50,6 +51,7 @@ import {
   Logo,
   NodeIcon,
   RepoMark,
+  UserAvatar,
 } from './icons'
 
 const EXPAND_KEY = 'qj.expanded'
@@ -62,7 +64,7 @@ function loadExpanded(): Set<string> {
 }
 
 export default function Sidebar() {
-  const { repos, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
+  const { currentUser, repos, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
   const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const repoId = repoMatch?.params.repoId
@@ -227,11 +229,21 @@ export default function Sidebar() {
             知识库
           </Caption>
           <nav aria-label="知识库列表" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
-            {repos.map((r) => (
-              <SideLink key={r.id} to={`/r/${r.id}`} title={r.name} icon={<RepoMark repo={r} size={18} />} count={r.doc_count || undefined}>
-                {r.name}
-              </SideLink>
-            ))}
+            {repos.map((r) => {
+              const collab = repoCollabBadge(r)
+              return (
+                <SideLink
+                  key={r.id}
+                  to={`/r/${r.id}`}
+                  title={r.name}
+                  icon={<RepoMark repo={r} size={18} />}
+                  badge={collab?.label}
+                  count={r.doc_count || undefined}
+                >
+                  {r.name}
+                </SideLink>
+              )
+            })}
             {repos.length === 0 && (
               <button
                 type="button"
@@ -248,15 +260,22 @@ export default function Sidebar() {
       <div className="flex shrink-0 items-center gap-0.5 border-t border-line-subtle px-2 pt-2 pb-[calc(8px+var(--safe-b))]">
         <NavLink
           to="/settings"
+          title="账号与安全"
           className={({ isActive }) =>
             cn(
-              'flex h-9 flex-1 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors duration-(--dur-fast) md:h-8',
+              'flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-[13px] transition-colors duration-(--dur-fast) md:h-8',
               isActive ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
             )
           }
         >
-          <IconSettings width={15} height={15} className="opacity-85" />
-          <span>设置</span>
+          {currentUser ? (
+            <UserAvatar user={currentUser} size={20} />
+          ) : (
+            <IconSettings width={15} height={15} className="shrink-0 opacity-85" />
+          )}
+          <span className="min-w-0 flex-1 truncate">
+            {currentUser ? currentUser.display_name || currentUser.username : '设置'}
+          </span>
         </NavLink>
         {repoId && (
           <>
@@ -302,6 +321,7 @@ function SideLink({
   to,
   end,
   icon,
+  badge,
   count,
   title,
   children,
@@ -309,6 +329,7 @@ function SideLink({
   to: string
   end?: boolean
   icon: React.ReactNode
+  badge?: string
   count?: number
   title?: string
   children: React.ReactNode
@@ -334,15 +355,20 @@ function SideLink({
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {count !== undefined && <span className="tabular shrink-0 pl-1.5 text-[11.5px] text-ink-4">{count}</span>}
+      {badge && (
+        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
+          {badge}
+        </span>
+      )}
+      {count !== undefined && <span className="tabular shrink-0 pl-1 text-[11.5px] text-ink-4">{count}</span>}
     </NavLink>
   )
 }
 
 type DropPos = 'before' | 'after' | 'inside'
 
-function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string }[], currentRepoId: string, nodeName: string): Promise<string | null> {
-  const targets = repos.filter((r) => r.id !== currentRepoId)
+function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string; role?: string }[], currentRepoId: string, nodeName: string): Promise<string | null> {
+  const targets = repos.filter((r) => r.id !== currentRepoId && r.role !== 'viewer')
   if (!targets.length) return Promise.resolve(null)
   return new Promise((resolve) => {
     mount((close) => {
@@ -396,6 +422,13 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   const [fileDrop, setFileDrop] = useState<string | null | false>(false)
   const treeScrollRef = useRef<HTMLDivElement>(null)
   const repo = repos.find((r) => r.id === repoId)
+  const isViewer = repo?.role === 'viewer'
+  const repoCollab = repoCollabBadge(repo)
+  const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
+  const canMoveToOtherRepo = useMemo(
+    () => repos.some((r) => r.id !== repoId && r.role !== 'viewer'),
+    [repos, repoId],
+  )
   const repoPins = useMemo(() => pins.filter((p) => p.repo_id === repoId), [pins, repoId])
 
   useEffect(() => {
@@ -607,13 +640,16 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         { label: '返回首页', icon: <IconHome />, divider: true, onClick: () => navigate('/') },
         { label: '分享管理', icon: <IconShare />, onClick: () => navigate('/shares') },
         { label: '回收站', icon: <IconTrash />, onClick: () => navigate('/trash') },
-        ...repos.map((r, idx) => ({
-          label: r.name,
-          icon: <RepoMark repo={r} size={16} />,
-          divider: idx === 0,
-          checked: r.id === repoId,
-          onClick: () => navigate(`/r/${r.id}`),
-        })),
+        ...repos.map((r, idx) => {
+          const cb = repoCollabBadge(r)
+          return {
+            label: cb ? `${r.name} · ${cb.label}` : r.name,
+            icon: <RepoMark repo={r} size={16} />,
+            divider: idx === 0,
+            checked: r.id === repoId,
+            onClick: () => navigate(`/r/${r.id}`),
+          }
+        }),
         { label: '新建知识库…', icon: <IconPlus />, divider: true, onClick: onNewRepo },
       ],
       { align: 'left', width: 224 },
@@ -626,6 +662,32 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const parent = n.parent_id ? byId.get(n.parent_id) : undefined
     const pinned = pinnedIds.has(n.id)
     const isHomeDoc = n.type === 'doc' && repo?.home_doc_id === n.id
+    if (isViewer) {
+      openMenu(
+        anchor,
+        [
+          {
+            label: '在右侧分屏打开',
+            icon: <IconSplit />,
+            onClick: () => {
+              emitAppEvent('qj-split-open', nodePath(n))
+              setSidebarOpen(false)
+            },
+          },
+          {
+            label: pinned ? '取消收藏置顶' : '收藏置顶',
+            icon: <IconStar fill={pinned ? 'currentColor' : 'none'} />,
+            divider: true,
+            onClick: async () => {
+              const on = await togglePin(n.id)
+              toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+            },
+          },
+        ],
+        { align: 'left', width: 184 },
+      )
+      return
+    }
     openMenu(
       anchor,
       [
@@ -642,7 +704,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {
           label: '从模板新建子页面…',
           icon: <IconSparkles />,
-          onClick: () => openTemplateDialog({ repoId, parentId: n.id, repos }),
+          onClick: () => openTemplateDialog({ repoId, parentId: n.id, repos: writableRepos }),
         },
         ...importItems(n.id),
         {
@@ -677,7 +739,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {
           label: '移动到其他知识库…',
           icon: <IconFolderInput />,
-          hidden: repos.length <= 1,
+          hidden: !canMoveToOtherRepo,
           onClick: () => moveToRepo(n),
         },
         {
@@ -817,17 +879,19 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           drag?.over === n.id && drag.pos === 'after' && 'after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent',
         )}
         style={{ paddingLeft: 6 + depth * 16 }}
-        draggable={!trimmedFilter && !isRenaming}
+        draggable={!isViewer && !trimmedFilter && !isRenaming}
         onDragStart={(e) => {
+          if (isViewer) return
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', n.id)
           setDrag({ id: n.id })
         }}
         onDragEnd={() => setDrag(null)}
-        onDragOver={(e) => onDragOver(e, n)}
-        onDrop={(e) => onDrop(e, n)}
+        onDragOver={(e) => !isViewer && onDragOver(e, n)}
+        onDrop={(e) => !isViewer && onDrop(e, n)}
         onClick={(e) => activate(e.altKey)}
         onDoubleClick={(e) => {
+          if (isViewer) return
           e.stopPropagation()
           startInlineRename(n)
         }}
@@ -838,7 +902,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         }}
         onKeyDown={(e) => {
           if (isRenaming) return
-          if (e.key === 'F2') {
+          if (e.key === 'F2' && !isViewer) {
             e.preventDefault()
             startInlineRename(n)
           } else if (e.key === 'Enter' || e.key === ' ') {
@@ -907,17 +971,19 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         )}
         {!isRenaming && (
           <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
-            <IconButton
-              label="新建子文档"
-              size="sm"
-              className="hover:bg-active"
-              onClick={(e) => {
-                e.stopPropagation()
-                create(n.id, 'doc')
-              }}
-            >
-              <IconPlus width={14} height={14} />
-            </IconButton>
+            {!isViewer && (
+              <IconButton
+                label="新建子文档"
+                size="sm"
+                className="hover:bg-active"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  create(n.id, 'doc')
+                }}
+              >
+                <IconPlus width={14} height={14} />
+              </IconButton>
+            )}
             <IconButton
               label="更多操作"
               size="sm"
@@ -946,26 +1012,33 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         >
           {repo && <RepoMark repo={repo} size={20} />}
           <span className="min-w-0 flex-1 truncate">{repo?.name ?? '知识库'}</span>
+          {repoCollab && (
+            <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
+              {repoCollab.label}
+            </span>
+          )}
           <IconChevronsUpDown width={13} height={13} className="shrink-0 text-ink-4 transition-colors group-hover/sw:text-ink-2" />
         </button>
-        <IconButton
-          label="新建内容"
-          size="sm"
-          onClick={(e) =>
-            openMenu(e.currentTarget, [
-              { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
-              { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
-              {
-                label: '从模板新建…',
-                icon: <IconSparkles />,
-                divider: true,
-                onClick: () => openTemplateDialog({ repoId, parentId: null, repos }),
-              },
-            ])
-          }
-        >
-          <IconPlus width={15} height={15} />
-        </IconButton>
+        {!isViewer && (
+          <IconButton
+            label="新建内容"
+            size="sm"
+            onClick={(e) =>
+              openMenu(e.currentTarget, [
+                { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
+                { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
+                {
+                  label: '从模板新建…',
+                  icon: <IconSparkles />,
+                  divider: true,
+                  onClick: () => openTemplateDialog({ repoId, parentId: null, repos: writableRepos }),
+                },
+              ])
+            }
+          >
+            <IconPlus width={15} height={15} />
+          </IconButton>
+        )}
         {repo && (
           <IconButton
             label="知识库设置"
@@ -976,7 +1049,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                 repo,
                 () => loadRepos().catch(() => {}),
                 () => navigate('/'),
-                (folder) => void pickImport(folder).then((picked) => importInto(null, picked)),
+                isViewer ? undefined : (folder) => void pickImport(folder).then((picked) => importInto(null, picked)),
               )
             }
           >
@@ -1073,7 +1146,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           fileDrop === null && 'rounded-md bg-accent-softer shadow-[inset_0_0_0_1px_var(--accent-ring)]',
         )}
         onContextMenu={(e) => {
-          if ((e.target as HTMLElement).closest('[data-row]')) return
+          if (isViewer || (e.target as HTMLElement).closest('[data-row]')) return
           e.preventDefault()
           openMenu(
             { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
@@ -1083,7 +1156,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
               {
                 label: '从模板新建…',
                 icon: <IconSparkles />,
-                onClick: () => openTemplateDialog({ repoId, parentId: null, repos }),
+                onClick: () => openTemplateDialog({ repoId, parentId: null, repos: writableRepos }),
               },
               ...importItems(null),
             ],
@@ -1091,7 +1164,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           )
         }}
         onDragOver={(e) => {
-          if (drag || !isFileDrag(e.dataTransfer)) return
+          if (isViewer || drag || !isFileDrag(e.dataTransfer)) return
           e.preventDefault()
           e.dataTransfer.dropEffect = 'copy'
           if (fileDrop !== null) setFileDrop(null)
@@ -1099,53 +1172,58 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrop(false)
         }}
-        onDrop={(e) => !drag && isFileDrag(e.dataTransfer) && onFileDrop(e, null)}
+        onDrop={(e) => !isViewer && !drag && isFileDrag(e.dataTransfer) && onFileDrop(e, null)}
       >
         <div ref={win.listRef}>
           <div style={{ height: win.before }} />
           {flat.slice(win.start, win.end).map(renderRow)}
           <div style={{ height: win.after }} />
         </div>
-        {nodes.length === 0 && (
-          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
-            <button
-              type="button"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink shadow-sm transition-colors hover:bg-hover"
-              onClick={() => create(null, 'doc')}
-            >
-              <IconDocPlus width={15} height={15} /> 新建第一篇文档
-            </button>
-            <button
-              type="button"
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-              onClick={() => create(null, 'table')}
-            >
-              <IconTable width={13.5} height={13.5} /> 或新建多维表格
-            </button>
-            <button
-              type="button"
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-accent transition-colors hover:bg-accent-softer"
-              onClick={() => openTemplateDialog({ repoId, parentId: null, repos })}
-            >
-              <IconSparkles width={13} height={13} /> 从模板新建…
-            </button>
-          </div>
-        )}
+        {nodes.length === 0 &&
+          (isViewer ? (
+            <div className="px-3 py-6 text-center text-[12px] text-ink-4">暂无内容</div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
+              <button
+                type="button"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink shadow-sm transition-colors hover:bg-hover"
+                onClick={() => create(null, 'doc')}
+              >
+                <IconDocPlus width={15} height={15} /> 新建第一篇文档
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                onClick={() => create(null, 'table')}
+              >
+                <IconTable width={13.5} height={13.5} /> 或新建多维表格
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-accent transition-colors hover:bg-accent-softer"
+                onClick={() => openTemplateDialog({ repoId, parentId: null, repos: writableRepos })}
+              >
+                <IconSparkles width={13} height={13} /> 从模板新建…
+              </button>
+            </div>
+          ))}
         {nodes.length > 0 && trimmedFilter && flat.length === 0 && (
           <div className="px-3 py-6 text-center text-[12px] text-ink-4">没有匹配的目录项</div>
         )}
         {/* drop zone to move items to the end of root */}
-        <div
-          className="h-10"
-          onDragOver={(e) => drag && e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault()
-            const node = drag && byId.get(drag.id)
-            setDrag(null)
-            const root = kids.get(null) ?? []
-            if (node) move(node, null, (root.at(-1)?.sort ?? 0) + 1)
-          }}
-        />
+        {!isViewer && (
+          <div
+            className="h-10"
+            onDragOver={(e) => drag && e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault()
+              const node = drag && byId.get(drag.id)
+              setDrag(null)
+              const root = kids.get(null) ?? []
+              if (node) move(node, null, (root.at(-1)?.sort ?? 0) + 1)
+            }}
+          />
+        )}
       </div>
     </>
   )

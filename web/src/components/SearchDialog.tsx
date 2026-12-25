@@ -26,6 +26,7 @@ import {
   IconTable,
   IconTag,
   IconTrash,
+  IconUsers,
   NodeIcon,
 } from './icons'
 import { openShortcutsDialog } from './ShortcutsDialog'
@@ -72,7 +73,7 @@ function parseSearchInput(raw: string): { query: string; inlineTag?: string } {
 }
 
 export default function SearchDialog() {
-  const { setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, repos, pinnedIds } = useStore()
+  const { isSysAdmin, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, repos, pinnedIds } = useStore()
   const { searchOpen, sidebarCollapsed } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const activeRepoId = repoMatch?.params.repoId
@@ -159,46 +160,49 @@ export default function SearchDialog() {
   }, [sel])
 
   const targetRepo = activeRepo ?? repos[0]
+  const canWriteTarget = Boolean(targetRepo && targetRepo.role !== 'viewer')
+  const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
 
   const commands = useMemo<Command[]>(() => {
     const nav = (path: string) => () => {
       setSearchOpen(false)
       navigate(path)
     }
-    const contextual: Command[] = targetRepo
-      ? [
-          {
-            id: 'new-doc',
-            label: `在「${targetRepo.name}」新建文档`,
-            icon: <IconDocPlus />,
-            keywords: 'new create doc 新建 文档 笔记',
-            run: async () => {
-              setSearchOpen(false)
-              const n = await api.createNode(targetRepo.id, null, 'doc')
-              await loadTree(targetRepo.id)
-              loadRepos().catch(() => {})
-              navigate(nodePath(n))
+    const contextual: Command[] =
+      targetRepo && canWriteTarget
+        ? [
+            {
+              id: 'new-doc',
+              label: `在「${targetRepo.name}」新建文档`,
+              icon: <IconDocPlus />,
+              keywords: 'new create doc 新建 文档 笔记',
+              run: async () => {
+                setSearchOpen(false)
+                const n = await api.createNode(targetRepo.id, null, 'doc')
+                await loadTree(targetRepo.id)
+                loadRepos().catch(() => {})
+                navigate(nodePath(n))
+              },
             },
-          },
-          {
-            id: 'new-table',
-            label: `在「${targetRepo.name}」新建多维表格`,
-            icon: <IconTable />,
-            keywords: 'new create table bitable 新建 表格 多维表格',
-            run: async () => {
-              setSearchOpen(false)
-              const n = await api.createNode(targetRepo.id, null, 'table', '未命名表格')
-              await loadTree(targetRepo.id)
-              loadRepos().catch(() => {})
-              navigate(nodePath(n))
+            {
+              id: 'new-table',
+              label: `在「${targetRepo.name}」新建多维表格`,
+              icon: <IconTable />,
+              keywords: 'new create table bitable 新建 表格 多维表格',
+              run: async () => {
+                setSearchOpen(false)
+                const n = await api.createNode(targetRepo.id, null, 'table', '未命名表格')
+                await loadTree(targetRepo.id)
+                loadRepos().catch(() => {})
+                navigate(nodePath(n))
+              },
             },
-          },
-        ]
-      : []
+          ]
+        : []
 
     return [
       ...contextual,
-      ...(targetRepo
+      ...(targetRepo && canWriteTarget
         ? [
             {
               id: 'template-center',
@@ -207,7 +211,7 @@ export default function SearchDialog() {
               keywords: 'template muban 模板 模板中心 从模板新建 RFC 会议纪要 周报 读书笔记 表格模板',
               run: () => {
                 setSearchOpen(false)
-                openTemplateDialog({ repoId: targetRepo.id, repos })
+                openTemplateDialog({ repoId: targetRepo.id, repos: writableRepos })
               },
             },
           ]
@@ -257,18 +261,29 @@ export default function SearchDialog() {
       },
       {
         id: 'security-settings',
-        label: '安全与认证',
+        label: '账号与安全',
         icon: <IconShield />,
-        keywords: 'security passkey webauthn totp 2fa session audit 安全 认证 免密 两步验证 会话 审计 密码',
+        keywords: 'security profile passkey webauthn totp 2fa session audit 账号 安全 个人资料 免密 两步验证 会话 密码',
         run: nav('/settings?tab=security'),
       },
-      {
-        id: 'backup-settings',
-        label: '云端备份与恢复',
-        icon: <IconCloudUpload />,
-        keywords: 'backup s3 r2 minio webdav restore snapshot 备份 云端 恢复 快照 加密',
-        run: nav('/settings?tab=backup'),
-      },
+      ...(isSysAdmin
+        ? [
+            {
+              id: 'users-settings',
+              label: '用户管理',
+              icon: <IconUsers />,
+              keywords: 'users admin account register member 用户管理 账号 注册 管理员 权限',
+              run: nav('/settings?tab=users'),
+            },
+            {
+              id: 'backup-settings',
+              label: '云端备份与恢复',
+              icon: <IconCloudUpload />,
+              keywords: 'backup s3 r2 minio webdav restore snapshot 备份 云端 恢复 快照 加密',
+              run: nav('/settings?tab=backup'),
+            },
+          ]
+        : []),
       {
         id: 'mcp',
         label: '接口与密钥（MCP / 网页剪藏）',
@@ -293,7 +308,7 @@ export default function SearchDialog() {
       ...repos.map((r) => ({ id: 'repo:' + r.id, label: `打开知识库：${r.name}`, icon: <IconLibrary />, keywords: 'repo 知识库 ' + r.name, run: nav(`/r/${r.id}`) })),
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repos, targetRepo, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, searchOpen])
+  }, [repos, writableRepos, targetRepo, canWriteTarget, isSysAdmin, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, searchOpen])
 
   if (!searchOpen) return null
   const queryLower = rawSearchTerm.toLowerCase()
@@ -308,7 +323,7 @@ export default function SearchDialog() {
   const docs = effectiveMode === 'cmd' ? [] : hasSearchCriteria ? hits : filteredRecent.slice(0, 8)
 
   const quickCreateCmds: Command[] = []
-  if (rawSearchTerm && !effectiveTag && effectiveMode !== 'cmd' && targetRepo) {
+  if (rawSearchTerm && !effectiveTag && effectiveMode !== 'cmd' && targetRepo && canWriteTarget) {
     const exactMatch = hits.some((h) => !h.record_id && nodeTitle(h).toLowerCase() === queryLower)
     if (!exactMatch) {
       if (effectiveMode !== 'table') {
@@ -565,7 +580,11 @@ export default function SearchDialog() {
           {docs.map((_, i) => row(items[i], i))}
           {hasSearchCriteria && effectiveMode !== 'cmd' && !loading && hits.length === 0 && (
             <div className="px-3 pt-4 pb-2 text-center text-[12.5px] text-ink-3">
-              {effectiveTag ? `没有找到带有标签 #${effectiveTag} 的匹配项` : '没有找到匹配的文档或表格记录，可按回车直接新建：'}
+              {effectiveTag
+                ? `没有找到带有标签 #${effectiveTag} 的匹配项`
+                : canWriteTarget
+                  ? '没有找到匹配的文档或表格记录，可按回车直接新建：'
+                  : '没有找到匹配的文档或表格记录'}
             </div>
           )}
           {cmds.length > 0 && <GroupLabel>{quickCreateCmds.length > 0 && matchedCmds.length === 0 ? '快速新建' : '快捷命令'}</GroupLabel>}

@@ -1,9 +1,12 @@
 import { useId, useRef, useState } from 'react'
 import { api, uploadFile, type Repo } from '../api'
+import { emitAppEvent } from '../events'
+import { getCurrentUserSnapshot } from '../store'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast } from './dialog'
 import { Button, Field, Input, Textarea } from './ui'
-import { IconDownload, IconEdit, IconFolder, IconShare, IconTrash, IconUpload, RepoMark } from './icons'
+import { IconDownload, IconEdit, IconFolder, IconLogout, IconShare, IconTrash, IconUpload, IconUsers, RepoMark } from './icons'
 import { canPickFolder } from './ImportDialog'
+import { openRepoMembersDialog } from './RepoMembersDialog'
 import { openShareDialog } from './ShareDialog'
 import { exportMarkdown } from './ExportDialog'
 import IconPicker from './IconPicker'
@@ -142,10 +145,13 @@ export function editRepoDialog(repo?: Repo): Promise<RepoDetails | null> {
  * show when `onImport` is given; it must open the file picker right away (user gesture).
  */
 export function repoMenu(el: HTMLElement, r: Repo, after: () => void, onDeleted?: () => void, onImport?: (folder: boolean) => void) {
+  const isViewer = r.role === 'viewer'
+  const isCollaborator = Boolean(r.role && r.role !== 'owner')
   openMenu(el, [
     {
       label: '编辑信息',
       icon: <IconEdit />,
+      hidden: isViewer,
       onClick: async () => {
         const v = await editRepoDialog(r)
         if (!v) return
@@ -153,15 +159,43 @@ export function repoMenu(el: HTMLElement, r: Repo, after: () => void, onDeleted?
         after()
       },
     },
-    { label: '分享知识库', icon: <IconShare />, onClick: () => openShareDialog({ target_type: 'repo', target_id: r.id, title: r.name }) },
-    { label: '导入 Markdown / zip', icon: <IconUpload />, divider: true, hidden: !onImport, onClick: () => onImport?.(false) },
-    { label: '导入文件夹', icon: <IconFolder />, hidden: !onImport || !canPickFolder, onClick: () => onImport?.(true) },
-    { label: '导出为 Markdown', icon: <IconDownload />, onClick: () => exportMarkdown('repo', r.id) },
+    {
+      label: '协作成员',
+      icon: <IconUsers />,
+      onClick: () => openRepoMembersDialog(r, after),
+    },
+    {
+      label: '分享知识库',
+      icon: <IconShare />,
+      hidden: isViewer,
+      onClick: () => openShareDialog({ target_type: 'repo', target_id: r.id, title: r.name }),
+    },
+    { label: '导入 Markdown / zip', icon: <IconUpload />, divider: true, hidden: isViewer || !onImport, onClick: () => onImport?.(false) },
+    { label: '导入文件夹', icon: <IconFolder />, hidden: isViewer || !onImport || !canPickFolder, onClick: () => onImport?.(true) },
+    { label: '导出为 Markdown', icon: <IconDownload />, divider: isViewer || !onImport, onClick: () => exportMarkdown('repo', r.id) },
+    {
+      label: '退出协作',
+      icon: <IconLogout />,
+      danger: true,
+      divider: true,
+      hidden: !isCollaborator,
+      onClick: async () => {
+        if (!(await confirmDialog(`确定退出知识库「${r.name}」的协作吗？`, { danger: true, okText: '退出协作' }))) return
+        const uid = getCurrentUserSnapshot()?.id ?? (await api.me()).user?.id
+        if (!uid) return
+        await api.removeRepoMember(r.id, uid)
+        toast('已退出协作')
+        after()
+        if (onDeleted) onDeleted()
+        else emitAppEvent('qj-nav', '/')
+      },
+    },
     {
       label: '删除知识库',
       icon: <IconTrash />,
       danger: true,
       divider: true,
+      hidden: isCollaborator,
       onClick: async () => {
         if (!(await confirmDialog(`确定删除知识库「${r.name}」吗？可在回收站中恢复。`, { danger: true, okText: '删除' }))) return
         await api.deleteRepo(r.id)

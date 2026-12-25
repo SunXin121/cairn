@@ -1,6 +1,6 @@
 // WebAuthn Passkey (FIDO2) browser helpers + Base64URL <-> ArrayBuffer conversion + UA formatter.
 
-import { api } from '../api'
+import { api, type UserInfo } from '../api'
 
 export function bufferToBase64Url(buf: ArrayBuffer | Uint8Array): string {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
@@ -130,11 +130,12 @@ export async function registerPasskey(name: string): Promise<void> {
   })
 }
 
-export async function loginWithPasskey(): Promise<void> {
+export async function loginWithPasskey(username?: string): Promise<UserInfo | undefined> {
   if (!isPasskeySupported()) {
     throw new Error('当前浏览器环境不支持 WebAuthn Passkey')
   }
-  const rawOpts = await api.passkeyLoginBegin()
+  const trimmed = username?.trim()
+  const rawOpts = await api.passkeyLoginBegin(trimmed || undefined)
   const opts = (rawOpts as any)?.publicKey ?? rawOpts
 
   const publicKey: PublicKeyCredentialRequestOptions = {
@@ -159,12 +160,13 @@ export async function loginWithPasskey(): Promise<void> {
   if (!cred) throw new Error('未获取到 Passkey 签名')
 
   const resp = cred.response as AuthenticatorAssertionResponse
-  await api.passkeyLoginFinish({
+  const res = await api.passkeyLoginFinish({
     credential_id: bufferToBase64Url(cred.rawId),
     authenticator_data: bufferToBase64Url(resp.authenticatorData),
     client_data_json: bufferToBase64Url(resp.clientDataJSON),
     signature: bufferToBase64Url(resp.signature),
   })
+  return res?.user
 }
 
 export function defaultDeviceName(): string {

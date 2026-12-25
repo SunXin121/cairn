@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, nodePath, shareApi, shareCopyText, shareURL } from './api'
+import { repoCollabBadge } from './components/RepoMembersDialog'
 import { validateShareSlug } from './components/ShareDialog'
 import { isDrawingKind, onMermaidThemeRefresh, textDiagramLang } from './editor/previews'
 import { highlightCodeToHtml } from './editor/syntaxTheme'
@@ -172,5 +173,213 @@ describe('Golden Trio diagram helpers & universal nested pages', () => {
     ])
     expect(map.get(null)?.map((n) => n.id)).toEqual(['p1'])
     expect(map.get('p1')?.map((n) => n.id)).toEqual(['c1', 'c2'])
+  })
+})
+
+describe('multi-user auth, admin users & knowledge base collaboration API contracts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends username/password on login & register and updates profile', async () => {
+    const requests: { method: string; url: string; body: any }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ method, url, body })
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () =>
+            JSON.stringify({
+              ok: true,
+              user: {
+                id: 'u_alice',
+                username: 'alice',
+                display_name: body?.display_name ?? 'Alice',
+                avatar: '',
+                role: 'user',
+                created_at: 1700000000000,
+              },
+            }),
+        }
+      }),
+    )
+
+    const loginRes = await api.login('alice', 'secret123')
+    expect(loginRes.user?.username).toBe('alice')
+    expect(requests[0]).toEqual({
+      method: 'POST',
+      url: '/api/auth/login',
+      body: { username: 'alice', password: 'secret123' },
+    })
+
+    const regRes = await api.register('alice', 'secret123', 'Alice Wang')
+    expect(regRes.user?.display_name).toBe('Alice Wang')
+    expect(requests[1]).toEqual({
+      method: 'POST',
+      url: '/api/auth/register',
+      body: { username: 'alice', password: 'secret123', display_name: 'Alice Wang' },
+    })
+
+    const profRes = await api.updateProfile({ display_name: 'Alice W.' })
+    expect(profRes.user?.display_name).toBe('Alice W.')
+    expect(requests[2]).toEqual({
+      method: 'PATCH',
+      url: '/api/auth/profile',
+      body: { display_name: 'Alice W.' },
+    })
+  })
+
+  it('calls adminUsers, adminCreateUser, adminUpdateUser, adminDeleteUser, and allow_register settings', async () => {
+    const requests: { method: string; url: string; body: any }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ method, url, body })
+        if (url === '/api/admin/users' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () =>
+              JSON.stringify({
+                users: [
+                  {
+                    id: 'u_admin',
+                    username: 'admin',
+                    display_name: '管理员',
+                    avatar: '',
+                    role: 'admin',
+                    repo_count: 3,
+                    created_at: 1,
+                  },
+                ],
+              }),
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () =>
+            JSON.stringify({
+              id: 'u_bob',
+              username: 'bob',
+              display_name: 'Bob',
+              avatar: '',
+              role: 'user',
+              created_at: 2,
+            }),
+        }
+      }),
+    )
+
+    const users = await api.adminUsers()
+    expect(users).toHaveLength(1)
+    expect(users[0].username).toBe('admin')
+
+    await api.updateSettings({ allow_register: true })
+    await api.adminCreateUser({ username: 'bob', display_name: 'Bob', password: 'password123', role: 'user' })
+    await api.adminUpdateUser('u_bob', { role: 'admin', disabled: false })
+    await api.adminDeleteUser('u_bob')
+
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /api/admin/users',
+      'PATCH /api/settings',
+      'POST /api/admin/users',
+      'PATCH /api/admin/users/u_bob',
+      'DELETE /api/admin/users/u_bob',
+    ])
+    expect(requests[1].body).toEqual({ allow_register: true })
+    expect(requests[3].body).toEqual({ role: 'admin', disabled: false })
+  })
+
+  it('calls lookupUsers and repoMembers CRUD endpoints and computes collaboration badges', async () => {
+    const requests: { method: string; url: string; body: any }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        requests.push({ method, url, body })
+        if (url.startsWith('/api/users/lookup')) {
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () =>
+              JSON.stringify({
+                users: [{ id: 'u2', username: 'carol', display_name: 'Carol', avatar: '' }],
+              }),
+          }
+        }
+        if (url === '/api/repos/repo_1/members' && method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () =>
+              JSON.stringify({
+                members: [
+                  {
+                    user_id: 'u1',
+                    username: 'admin',
+                    display_name: 'Admin',
+                    avatar: '',
+                    role: 'owner',
+                    created_at: 1,
+                  },
+                  {
+                    user_id: 'u2',
+                    username: 'carol',
+                    display_name: 'Carol',
+                    avatar: '',
+                    role: 'viewer',
+                    created_at: 2,
+                  },
+                ],
+              }),
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => JSON.stringify({ ok: true }),
+        }
+      }),
+    )
+
+    const lookedUp = await api.lookupUsers('car')
+    expect(lookedUp[0].username).toBe('carol')
+
+    const members = await api.repoMembers('repo_1')
+    expect(members).toHaveLength(2)
+    expect(members[1].role).toBe('viewer')
+
+    await api.addRepoMember('repo_1', { username: 'carol', role: 'editor' })
+    await api.updateRepoMember('repo_1', 'u2', 'viewer')
+    await api.removeRepoMember('repo_1', 'u2')
+
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /api/users/lookup?q=car',
+      'GET /api/repos/repo_1/members',
+      'POST /api/repos/repo_1/members',
+      'PATCH /api/repos/repo_1/members/u2',
+      'DELETE /api/repos/repo_1/members/u2',
+    ])
+    expect(requests[2].body).toEqual({ username: 'carol', role: 'editor' })
+    expect(requests[3].body).toEqual({ role: 'viewer' })
+
+    expect(repoCollabBadge({ role: 'owner', member_count: 1 })).toBeNull()
+    expect(repoCollabBadge({ role: 'owner', member_count: 2 })).toEqual({ label: '协作', isViewer: false })
+    expect(repoCollabBadge({ role: 'editor', member_count: 2 })).toEqual({ label: '协作', isViewer: false })
+    expect(repoCollabBadge({ role: 'viewer', member_count: 2 })).toEqual({ label: '只读', isViewer: true })
   })
 })

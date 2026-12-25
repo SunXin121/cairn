@@ -27,7 +27,7 @@ import { openDefaultRecordTemplateDialog, openSaveAsTemplateDialog } from '../co
 import { Crumb } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
-import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
+import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { emitAppEvent } from '../events'
 import { setPageMeta } from '../seo'
 import { nodeTitle, useStore } from '../store'
@@ -132,6 +132,7 @@ function TableScreen({
   const [title, setTitle] = useState(table.title)
   const titleRef = useRef(table.title)
   const repo = repos.find((r) => r.id === repoId)
+  const isViewer = repo?.role === 'viewer'
   const backlinks = useBacklinks(table.id)
   const isPinned = pinnedIds.has(table.id)
   const hasChildren = treeRepoId === repoId && tree.some((n) => n.parent_id === table.id)
@@ -160,6 +161,7 @@ function TableScreen({
   }, [])
 
   const refreshShareBadge = useCallback(() => {
+    if (isViewer) return () => {}
     let alive = true
     api
       .shares({ target_type: 'node', target_id: table.id })
@@ -171,7 +173,7 @@ function TableScreen({
     return () => {
       alive = false
     }
-  }, [table.id])
+  }, [table.id, isViewer])
 
   useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
@@ -382,10 +384,11 @@ function TableScreen({
           else emitAppEvent('qj-split-open', target)
         },
       },
-      { label: '分享表格', icon: <IconShare />, onClick: share },
+      { label: '分享表格', icon: <IconShare />, hidden: isViewer, onClick: share },
       {
         label: '创建副本',
         icon: <IconCopyPlus />,
+        hidden: isViewer,
         onClick: async () => {
           await model.flush()
           const copy = await api.duplicateNode(table.id)
@@ -399,6 +402,7 @@ function TableScreen({
         label: '另存为多维表格模板…',
         icon: <IconSparkles />,
         divider: true,
+        hidden: isViewer,
         onClick: async () => {
           await model.flush()
           openSaveAsTemplateDialog({
@@ -412,6 +416,7 @@ function TableScreen({
       {
         label: table.default_template_id ? '设置新建记录默认正文模板（已启用）…' : '设置新建记录默认正文模板…',
         icon: <IconDoc />,
+        hidden: isViewer,
         onClick: () =>
           openDefaultRecordTemplateDialog({
             tableId: table.id,
@@ -433,6 +438,7 @@ function TableScreen({
       {
         label: '导入 Excel / CSV',
         icon: <IconUpload />,
+        hidden: isViewer,
         onClick: async () => {
           const [file] = await pickFiles(false)
           if (!file) return
@@ -446,6 +452,7 @@ function TableScreen({
         icon: <IconTrash />,
         danger: true,
         divider: true,
+        hidden: isViewer,
         onClick: async () => {
           if (hasChildren && !(await confirmDialog('确定删除这个多维表格及其子节点吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
           const deletedTitle = table.title.trim() || '未命名表格'
@@ -501,40 +508,54 @@ function TableScreen({
             {repo?.name}
           </Crumb>
           <AncestorCrumbs repoId={repoId} parentId={table.parent_id} />
-          <button
-            type="button"
-            title="点击更换多维表格图标"
-            aria-label="更换多维表格图标"
-            onClick={(e) => openTableIconPopover(e.currentTarget)}
-            className="grid size-7 shrink-0 place-items-center rounded-md text-accent transition-colors hover:bg-hover"
-          >
-            <NodeIcon icon={table.icon} type="table" size={16} />
-          </button>
-          <input
-            className="h-7.5 max-w-[160px] min-w-[4.5rem] truncate rounded-md border border-transparent bg-transparent px-1.5 text-[14px] font-semibold text-ink transition-[background-color,border-color,box-shadow] [field-sizing:content] outline-none placeholder:text-ink-4 hover:border-line-subtle hover:bg-hover focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_var(--accent-softer)] focus-visible:outline-none @xl:max-w-[260px] @3xl:max-w-[380px]"
-            value={title}
-            title="点击重命名表格"
-            aria-label="表格名称"
-            placeholder="未命名表格"
-            onChange={(e) => setTitle(e.target.value)}
-            onBlur={saveTitle}
-            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
-          />
-          <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={status}>
-            <span
-              className={cn(
-                'size-1.5 rounded-full',
-                sync === 'saving'
-                  ? 'animate-pulse bg-accent'
-                  : sync === 'offline'
-                    ? 'animate-pulse bg-warning'
-                    : sync === 'error'
-                      ? 'bg-danger'
-                      : 'bg-success',
-              )}
-            />
-            <span className={cn('@max-xl:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
-          </span>
+          {isViewer ? (
+            <>
+              <span className="grid size-7 shrink-0 place-items-center rounded-md text-accent">
+                <NodeIcon icon={table.icon} type="table" size={16} />
+              </span>
+              <span className="max-w-[160px] truncate px-1 text-[14px] font-semibold text-ink @xl:max-w-[260px] @3xl:max-w-[380px]">
+                {title.trim() || '未命名表格'}
+              </span>
+              <Badge tone="neutral">只读</Badge>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                title="点击更换多维表格图标"
+                aria-label="更换多维表格图标"
+                onClick={(e) => openTableIconPopover(e.currentTarget)}
+                className="grid size-7 shrink-0 place-items-center rounded-md text-accent transition-colors hover:bg-hover"
+              >
+                <NodeIcon icon={table.icon} type="table" size={16} />
+              </button>
+              <input
+                className="h-7.5 max-w-[160px] min-w-[4.5rem] truncate rounded-md border border-transparent bg-transparent px-1.5 text-[14px] font-semibold text-ink transition-[background-color,border-color,box-shadow] [field-sizing:content] outline-none placeholder:text-ink-4 hover:border-line-subtle hover:bg-hover focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_var(--accent-softer)] focus-visible:outline-none @xl:max-w-[260px] @3xl:max-w-[380px]"
+                value={title}
+                title="点击重命名表格"
+                aria-label="表格名称"
+                placeholder="未命名表格"
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={saveTitle}
+                onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
+              />
+              <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={status}>
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    sync === 'saving'
+                      ? 'animate-pulse bg-accent'
+                      : sync === 'offline'
+                        ? 'animate-pulse bg-warning'
+                        : sync === 'error'
+                          ? 'bg-danger'
+                          : 'bg-success',
+                  )}
+                />
+                <span className={cn('@max-xl:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
+              </span>
+            </>
+          )}
         </Crumbs>
         {canSplitDoc && (
           <Button
@@ -593,22 +614,24 @@ function TableScreen({
             {backlinks.length}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant={isShared ? 'subtle' : 'ghost'}
-          className="@max-xl:hidden"
-          title={isShared ? '已开启公开分享（点击管理链接）' : '分享表格'}
-          icon={
-            isShared ? (
-              <span className="size-2 rounded-full bg-success" aria-hidden />
-            ) : (
-              <IconShare width={14} height={14} />
-            )
-          }
-          onClick={share}
-        >
-          {isShared ? '已分享' : '分享'}
-        </Button>
+        {!isViewer && (
+          <Button
+            size="sm"
+            variant={isShared ? 'subtle' : 'ghost'}
+            className="@max-xl:hidden"
+            title={isShared ? '已开启公开分享（点击管理链接）' : '分享表格'}
+            icon={
+              isShared ? (
+                <span className="size-2 rounded-full bg-success" aria-hidden />
+              ) : (
+                <IconShare width={14} height={14} />
+              )
+            }
+            onClick={share}
+          >
+            {isShared ? '已分享' : '分享'}
+          </Button>
+        )}
         <IconButton label="更多操作" onClick={(e) => more(e.currentTarget)}>
           <IconMore width={16} height={16} />
         </IconButton>
@@ -628,7 +651,7 @@ function TableScreen({
         >
           <TableView
             model={model}
-            readOnly={false}
+            readOnly={isViewer}
             viewId={active?.id}
             openRecordId={recordParam}
             onRecordClosed={clearRecordParam}
@@ -654,6 +677,7 @@ function TableScreen({
             <LinkedRecordDocPane
               model={model}
               repoId={repoId}
+              readOnly={isViewer}
               recordId={selectedRecId}
               recordList={selectedRecList.length ? selectedRecList : orderedRecords.map((r) => r.id)}
               onNavigate={setSelectedRecId}
@@ -670,6 +694,7 @@ function TableScreen({
 function LinkedRecordDocPane({
   model,
   repoId,
+  readOnly = false,
   recordId,
   recordList,
   onNavigate,
@@ -678,6 +703,7 @@ function LinkedRecordDocPane({
 }: {
   model: TableModel
   repoId: string
+  readOnly?: boolean
   recordId: string
   recordList: string[]
   onNavigate: (id: string) => void
@@ -745,11 +771,11 @@ function LinkedRecordDocPane({
       <div className="min-h-0 flex-1 overflow-y-auto py-5 pr-6 pl-8">
         {!rec ? (
           <div className="py-16 text-center text-[13px] text-ink-3">
-            当前表格暂无记录，点击左侧「添加记录」后即可在此处联动撰写正文。
+            {readOnly ? '当前表格暂无记录' : '当前表格暂无记录，点击左侧「添加记录」后即可在此处联动撰写正文。'}
           </div>
         ) : (
           <div className="mx-auto max-w-[720px]">
-            {primary && primary.type === 'text' ? (
+            {!readOnly && primary && primary.type === 'text' ? (
               <input
                 type="text"
                 aria-label="记录标题"
@@ -769,7 +795,7 @@ function LinkedRecordDocPane({
               recordId={rec.id}
               recordTitle={recTitle || '未命名记录'}
               docId={rec.doc_id}
-              readOnly={false}
+              readOnly={readOnly}
               onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
             />
           </div>

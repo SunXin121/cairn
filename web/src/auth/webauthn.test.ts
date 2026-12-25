@@ -52,11 +52,14 @@ describe('WebAuthn Base64URL Helpers, CBOR Attestation Fallback & Auth/Backup AP
   })
 
   it('handles 202 Accepted totp_required login step and backup config target normalization', async () => {
+    const loginPayloads: any[] = []
+    const passkeyPayloads: any[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         if (url === '/api/auth/login') {
           const body = JSON.parse(String(init?.body ?? '{}'))
+          loginPayloads.push(body)
           if (!body.totp_code) {
             return {
               ok: true,
@@ -70,6 +73,15 @@ describe('WebAuthn Base64URL Helpers, CBOR Attestation Fallback & Auth/Backup AP
             status: 200,
             statusText: 'OK',
             text: async () => JSON.stringify({ ok: true }),
+          }
+        }
+        if (url === '/api/auth/passkeys/login/begin') {
+          passkeyPayloads.push(JSON.parse(String(init?.body ?? '{}')))
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () => JSON.stringify({ challenge: 'YWJj' }),
           }
         }
         if (url === '/api/backup/config') {
@@ -90,11 +102,17 @@ describe('WebAuthn Base64URL Helpers, CBOR Attestation Fallback & Auth/Backup AP
       }),
     )
 
-    const step1 = await api.login('correct-pw')
+    const step1 = await api.login('admin', 'correct-pw')
     expect(step1.totp_required).toBe(true)
+    expect(loginPayloads[0]).toEqual({ username: 'admin', password: 'correct-pw' })
 
-    const step2 = await api.login('correct-pw', '123456')
+    const step2 = await api.login('admin', 'correct-pw', '123456')
     expect(step2.ok).toBe(true)
+    expect(loginPayloads[1]).toEqual({ username: 'admin', password: 'correct-pw', totp_code: '123456' })
+
+    await api.passkeyLoginBegin()
+    await api.passkeyLoginBegin('alice')
+    expect(passkeyPayloads).toEqual([{}, { username: 'alice' }])
 
     const bcfg = await api.backupConfig()
     expect(bcfg.target).toBe('off')

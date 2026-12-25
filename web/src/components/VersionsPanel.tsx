@@ -15,11 +15,13 @@ const withTitle = (title: string, md: string) => `# ${title.trim() || '无标题
 export default function VersionsPanel({
   docId,
   current,
+  readOnly = false,
   onClose,
   onRestored,
 }: {
   docId: string
   current: { title: string; markdown: string }
+  readOnly?: boolean
   onClose: () => void
   onRestored: () => void
 }) {
@@ -101,9 +103,11 @@ export default function VersionsPanel({
           ]}
         />
         <span className="flex-1" />
-        <Button variant="primary" disabled={!selected} onClick={restore}>
-          恢复此版本
-        </Button>
+        {!readOnly && (
+          <Button variant="primary" disabled={!selected} onClick={restore}>
+            恢复此版本
+          </Button>
+        )}
         <IconButton label="关闭" onClick={onClose}>
           <IconClose width={17} height={17} />
         </IconButton>

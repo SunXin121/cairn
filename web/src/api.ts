@@ -15,8 +15,15 @@ import type {
   ViewConfig,
 } from './table/types'
 
+export type RepoAccessRole = 'owner' | 'editor' | 'viewer'
+
 export interface Repo {
   id: string
+  owner_id?: string
+  owner_username?: string
+  owner_name?: string
+  role?: RepoAccessRole
+  member_count?: number
   name: string
   description: string
   icon: string
@@ -25,6 +32,22 @@ export interface Repo {
   doc_count: number
   created_at: number
   updated_at: number
+}
+
+export interface RepoMember {
+  user_id: string
+  username: string
+  display_name: string
+  avatar: string
+  role: RepoAccessRole
+  created_at: number
+}
+
+export interface UserBrief {
+  id: string
+  username: string
+  display_name: string
+  avatar: string
 }
 
 export type NodeType = 'doc' | 'table'
@@ -252,13 +275,29 @@ export interface ClientConfig {
   max_upload_mb: number
   trash_days: number
   public_site_index?: boolean
+  allow_register?: boolean
+}
+
+export interface UserInfo {
+  id: string
+  username: string
+  display_name: string
+  avatar: string
+  role: 'admin' | 'user'
+  disabled?: boolean
+  repo_count?: number
+  created_at: number
+  last_login_at?: number | null
 }
 
 export interface AuthStatus {
+  authenticated?: boolean
   admin: boolean
+  allow_register?: boolean
   has_passkey?: boolean
   totp_enabled?: boolean
   password_from_env?: boolean
+  user?: UserInfo | null
 }
 
 export interface SessionInfo {
@@ -447,11 +486,20 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 
 export const api = {
   me: () => request<AuthStatus>('GET', '/api/auth/me'),
-  login: (password: string, totp_code?: string) =>
-    request<{ ok?: boolean; totp_required?: boolean }>('POST', '/api/auth/login', {
+  login: (username: string, password: string, totp_code?: string) =>
+    request<{ ok?: boolean; totp_required?: boolean; user?: UserInfo }>('POST', '/api/auth/login', {
+      username,
       password,
-      ...(totp_code !== undefined && totp_code !== '' ? { totp_code } : {}),
+      ...(totp_code ? { totp_code } : {}),
     }),
+  register: (username: string, password: string, display_name?: string) =>
+    request<{ ok?: boolean; user?: UserInfo }>('POST', '/api/auth/register', {
+      username,
+      password,
+      ...(display_name ? { display_name } : {}),
+    }),
+  updateProfile: (patch: { display_name?: string; avatar?: string }) =>
+    request<{ ok?: boolean; user?: UserInfo }>('PATCH', '/api/auth/profile', patch),
   logout: () => request('POST', '/api/auth/logout'),
   changePassword: (current_password: string, new_password: string) =>
     request<{ ok?: boolean }>('POST', '/api/auth/password', { current_password, new_password }),
@@ -483,23 +531,36 @@ export const api = {
     transports?: string[]
   }) => request<any>('POST', '/api/auth/passkeys/register/finish', body),
   deletePasskey: (id: string) => request('DELETE', `/api/auth/passkeys/${encodeURIComponent(id)}`),
-  passkeyLoginBegin: () => request<any>('POST', '/api/auth/passkeys/login/begin'),
+  passkeyLoginBegin: (username?: string) =>
+    request<any>('POST', '/api/auth/passkeys/login/begin', username ? { username } : {}),
   passkeyLoginFinish: (body: {
     credential_id: string
     authenticator_data: string
     client_data_json: string
     signature: string
-  }) => request<{ ok: boolean }>('POST', '/api/auth/passkeys/login/finish', body),
+  }) => request<{ ok: boolean; user?: UserInfo }>('POST', '/api/auth/passkeys/login/finish', body),
 
   auditLogs: (limit = 100) =>
     request<{ logs: AuditLogEntry[] } | AuditLogEntry[]>('GET', `/api/audit-logs?limit=${limit}`).then((r) =>
       Array.isArray(r) ? r : (r?.logs ?? []),
     ),
-  updateSettings: async (patch: { public_site_index?: boolean }) => {
+  updateSettings: async (patch: { public_site_index?: boolean; allow_register?: boolean }) => {
     const res = await request<any>('PATCH', '/api/settings', patch)
     resetConfig()
     return res
   },
+
+  adminUsers: () =>
+    request<{ users: UserInfo[] } | UserInfo[]>('GET', '/api/admin/users').then((r) =>
+      Array.isArray(r) ? r : (r?.users ?? []),
+    ),
+  adminCreateUser: (body: { username: string; display_name?: string; password: string; role?: 'user' | 'admin' }) =>
+    request<UserInfo>('POST', '/api/admin/users', body),
+  adminUpdateUser: (
+    id: string,
+    patch: { display_name?: string; role?: 'user' | 'admin'; disabled?: boolean; new_password?: string },
+  ) => request<UserInfo>('PATCH', `/api/admin/users/${encodeURIComponent(id)}`, patch),
+  adminDeleteUser: (id: string) => request('DELETE', `/api/admin/users/${encodeURIComponent(id)}`),
 
   backupConfig: () =>
     request<any>('GET', '/api/backup/config').then((r): BackupConfig => {
@@ -551,6 +612,20 @@ export const api = {
     request<Repo>('PATCH', `/api/repos/${id}`, patch),
   deleteRepo: (id: string) => request('DELETE', `/api/repos/${id}`),
   tree: (repoId: string) => request<TreeNode[]>('GET', `/api/repos/${repoId}/tree`),
+  lookupUsers: (q: string) =>
+    request<{ users: UserBrief[] } | UserBrief[]>('GET', `/api/users/lookup?q=${encodeURIComponent(q)}`).then((r) =>
+      Array.isArray(r) ? r : (r?.users ?? []),
+    ),
+  repoMembers: (repoId: string) =>
+    request<{ members: RepoMember[] } | RepoMember[]>('GET', `/api/repos/${encodeURIComponent(repoId)}/members`).then(
+      (r) => (Array.isArray(r) ? r : (r?.members ?? [])),
+    ),
+  addRepoMember: (repoId: string, body: { username: string; role: 'editor' | 'viewer' }) =>
+    request<{ ok: boolean; members?: RepoMember[] }>('POST', `/api/repos/${encodeURIComponent(repoId)}/members`, body),
+  updateRepoMember: (repoId: string, userId: string, role: 'editor' | 'viewer') =>
+    request('PATCH', `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`, { role }),
+  removeRepoMember: (repoId: string, userId: string) =>
+    request('DELETE', `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`),
 
   createNode: async (repo_id: string, parent_id: string | null, type: NodeType, title = '', markdown?: string) => {
     const n = await request<TreeNode>('POST', '/api/nodes', { repo_id, parent_id, type, title, markdown })
