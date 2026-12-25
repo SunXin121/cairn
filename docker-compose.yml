@@ -13,16 +13,9 @@ services:
       QINGJIAN_TRASH_DAYS: ${QINGJIAN_TRASH_DAYS:-30}
       QINGJIAN_DRAWIO_URL: ${QINGJIAN_DRAWIO_URL:-}
       QINGJIAN_DRAWIO_DIR: ${QINGJIAN_DRAWIO_DIR:-}
-      QINGJIAN_PLANTUML_URL: ${QINGJIAN_PLANTUML_URL:-}
     ports:
       - "${QINGJIAN_BIND:-127.0.0.1}:${QINGJIAN_PORT:-8080}:8080"
     volumes:
       - ./data:/data
       # 离线 draw.io（配合 QINGJIAN_DRAWIO_DIR=/drawio）
       # - ./drawio:/drawio:ro
-
-  # PlantUML 渲染服务（可选）：取消注释，并在 .env 中设置 QINGJIAN_PLANTUML_URL=http://plantuml:8080
-  # plantuml:
-  #   image: plantuml/plantuml-server:jetty
-  #   container_name: cairn-plantuml
-  #   restart: unless-stopped

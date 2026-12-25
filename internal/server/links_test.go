@@ -70,7 +70,7 @@ func TestLinkSnippet(t *testing.T) {
 func TestExportRelativeLinks(t *testing.T) {
 	e := newEnv(t)
 	repoID, target := e.repoWithDoc("# 目标")
-	_, g := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "type": "group", "title": "子目录"})
+	_, g := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "type": "doc", "title": "子目录"})
 	gid := g["id"].(string)
 	e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "parent_id": gid, "type": "doc", "title": "来源",
 		"markdown": "见 [目标](/r/" + repoID + "/d/" + target + ") 和 [外部](/r/zzzzzz/d/missing1)"})

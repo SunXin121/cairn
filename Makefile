@@ -20,7 +20,7 @@ test:
 	cd web && npm test
 
 lint:
-	test -z "$$(gofmt -l cmd internal)"
+	test -z "$$(gofmt -l cmd internal web)"
 	go vet ./cmd/... ./internal/... ./web
 	cd web && npm run typecheck && npm run lint
 

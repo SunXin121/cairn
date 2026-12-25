@@ -109,7 +109,7 @@ type Backlink struct {
 // backlinks lists the documents (not in the trash) linking to a node.
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
   CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l
 JOIN nodes n ON n.id = l.src
@@ -195,7 +195,7 @@ type NodeRef struct {
 func (s *Server) findNodes(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, rp.name, n.type, n.title, n.updated_at
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, n.title, n.updated_at
 FROM nodes n JOIN repos rp ON rp.id = n.repo_id
 WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
   AND lower(n.title) LIKE ? ESCAPE '\'

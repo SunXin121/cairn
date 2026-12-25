@@ -93,7 +93,7 @@ func TestImportFolder(t *testing.T) {
 	if code != 201 {
 		t.Fatalf("import: %d %s", code, body)
 	}
-	if res.Docs != 5 || res.Groups != 1 || res.Attachments != 1 {
+	if res.Docs != 6 || res.Groups != 0 || res.Attachments != 1 {
 		t.Fatalf("result: %+v", res)
 	}
 	if len(res.Missing) != 1 || !strings.Contains(res.Missing[0], "nowhere") {
@@ -101,8 +101,11 @@ func TestImportFolder(t *testing.T) {
 	}
 	tree := e.treeByPath(repo)
 	intro, guide := tree["notes/简介"], tree["notes/sub/guide one"]
-	if intro == nil || guide == nil || tree["notes/sub"]["type"] != "doc" || tree["notes"]["type"] != "group" {
+	if intro == nil || guide == nil || tree["notes/sub"]["type"] != "doc" || tree["notes"]["type"] != "doc" {
 		t.Fatalf("tree: %v", tree)
+	}
+	if md := e.docMarkdown(tree["notes"]["id"].(string)); md != "" {
+		t.Fatalf("folder-only doc should have empty markdown, got %q", md)
 	}
 	if tree["notes/2 two"]["sort"].(float64) > tree["notes/10 ten"]["sort"].(float64) {
 		t.Fatal("natural order")
@@ -152,7 +155,7 @@ func TestImportZipRoundTrip(t *testing.T) {
 	_, zipData := e.raw(e.admin, "GET", "/api/repos/"+repo+"/export", nil)
 
 	target := e.newRepo()
-	_, g := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": target, "type": "group", "title": "G"})
+	_, g := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": target, "type": "doc", "title": "G"})
 	code, res, body := e.importFiles(target, g["id"].(string), importPart{"kb.zip", string(zipData)})
 	if code != 201 || res.Docs != 2 || res.Groups != 0 || res.Attachments != 1 {
 		t.Fatalf("import: %d %s", code, body)
@@ -181,7 +184,7 @@ func TestImportEncodingsAndErrors(t *testing.T) {
 	fw.Write([]byte("\xEF\xBB\xBFzip 内容"))
 	zw.Close()
 	code, res, body := e.importFiles(repo, "", importPart{"gbk.md", gbk}, importPart{"z.zip", zbuf.String()})
-	if code != 201 || res.Docs != 2 {
+	if code != 201 || res.Docs != 3 {
 		t.Fatalf("import: %d %s", code, body)
 	}
 	tree := e.treeByPath(repo)

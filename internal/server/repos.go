@@ -30,7 +30,7 @@ type Node struct {
 }
 
 func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`
+	rows, err := s.roDB().Query(`
 SELECT r.id, r.name, r.description, r.icon, r.sort, r.created_at, r.updated_at,
   (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
 FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
@@ -57,7 +57,7 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 
 func (s *Server) loadRepo(id string) (*Repo, error) {
 	var x Repo
-	err := s.db.QueryRow(`SELECT id, name, description, icon, sort, created_at, updated_at FROM repos WHERE id = ? AND deleted_at IS NULL`, id).
+	err := s.roDB().QueryRow(`SELECT id, name, description, icon, sort, created_at, updated_at FROM repos WHERE id = ? AND deleted_at IS NULL`, id).
 		Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.Sort, &x.CreatedAt, &x.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -159,8 +159,8 @@ func (s *Server) repoTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) treeNodes(repoID string) ([]Node, error) {
-	rows, err := s.db.Query(`SELECT id, repo_id, parent_id, type, title, sort, created_at, updated_at FROM nodes
-WHERE repo_id = ? AND deleted_at IS NULL ORDER BY sort, created_at`, repoID)
+	rows, err := s.roDB().Query(`SELECT id, repo_id, parent_id, type, title, sort, created_at, updated_at FROM nodes
+WHERE repo_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL ORDER BY sort, created_at`, repoID)
 	if err != nil {
 		return nil, err
 	}

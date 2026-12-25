@@ -21,7 +21,7 @@ type Doc struct {
 }
 
 func (s *Server) loadDoc(id string) (*Doc, error) {
-	n, err := s.loadNode(s.db, id)
+	n, err := s.loadNode(s.roDB(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +29,7 @@ func (s *Server) loadDoc(id string) (*Doc, error) {
 		return nil, sql.ErrNoRows
 	}
 	d := &Doc{Node: *n}
-	err = s.db.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.ContentUpdatedAt)
+	err = s.roDB().QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.ContentUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -108,10 +108,10 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		n.UpdatedAt = t
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, n.Title, t, id); err != nil {
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, n.Title, t, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, updated_at = ? WHERE node_id = ?`, md, t, id); err != nil {
+		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, md, t, id); err != nil {
 			return err
 		}
 		if err := indexDoc(tx, id, n.Title, md, t); err != nil {
@@ -154,7 +154,7 @@ type Version struct {
 }
 
 func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT id, node_id, title, size, created_at FROM doc_versions WHERE node_id = ? ORDER BY id DESC`, r.PathValue("id"))
+	rows, err := s.roDB().Query(`SELECT id, node_id, title, size, created_at FROM doc_versions WHERE node_id = ? ORDER BY id DESC`, r.PathValue("id"))
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -182,11 +182,11 @@ func (s *Server) loadVersion(r *http.Request) (*Version, error) {
 		return nil, sql.ErrNoRows
 	}
 	var v Version
-	if err := s.db.QueryRow(`SELECT id, node_id, title, created_at FROM doc_versions WHERE id = ?`, vid).
+	if err := s.roDB().QueryRow(`SELECT id, node_id, title, created_at FROM doc_versions WHERE id = ?`, vid).
 		Scan(&v.ID, &v.NodeID, &v.Title, &v.CreatedAt); err != nil {
 		return nil, err
 	}
-	if v.Markdown, err = versionText(s.db, vid); err != nil {
+	if v.Markdown, err = versionText(s.roDB(), vid); err != nil {
 		return nil, err
 	}
 	v.Size = utf8.RuneCountInString(v.Markdown)
@@ -222,13 +222,13 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 		if err := addVersion(tx, d.ID, d.Title, d.Markdown, t-1); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, v.Title, t, d.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, v.Title, t, d.ID); err != nil {
 			return err
 		}
 		if err := renameLinks(tx, d.ID, "doc", d.Title, v.Title); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, updated_at = ? WHERE node_id = ?`, v.Markdown, t, d.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, v.Markdown, t, d.ID); err != nil {
 			return err
 		}
 		if err := indexDoc(tx, d.ID, v.Title, v.Markdown, t); err != nil {
@@ -255,8 +255,7 @@ type RecentDoc struct {
 }
 
 func (s *Server) recentDocs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at,
-  EXISTS(SELECT 1 FROM clipper_memos cm WHERE cm.node_id = n.id)
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at, n.clipped
 FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 30`)
 	if err != nil {
@@ -282,7 +281,7 @@ WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NU
 		serverError(w, r, err)
 		return
 	}
-	paths := nodeParentPaths(s.db, ids)
+	paths := nodeParentPaths(s.roDB(), ids)
 	for i := range out {
 		out[i].Path = paths[out[i].ID]
 	}

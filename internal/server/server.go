@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"database/sql"
 	"io/fs"
 	"log"
@@ -30,13 +31,12 @@ type Config struct {
 	// Excalidraw assets (fonts): either a CDN/base URL or a local directory served from /excalidraw-assets/.
 	ExcalidrawURL string
 	ExcalidrawDir string
-	// PlantUML: base URL of a plantuml-server (e.g. http://plantuml:8080); empty disables it.
-	PlantUMLURL string
 }
 
 type Server struct {
 	cfg           Config
-	db            *sql.DB
+	db            *sql.DB // serialized write pool (MaxOpenConns=1, _txlock=immediate)
+	readDB        *sql.DB // concurrent read-only WAL pool (query_only=1)
 	filesDir      string
 	static        fs.FS
 	secret        []byte
@@ -45,7 +45,6 @@ type Server struct {
 	pwVerified    atomic.Pointer[[]byte] // keyed digest of the stored password once verified
 	limiter       *loginLimiter
 	blobMu        sync.Mutex // serialises blob creation against attachment cleanup
-	puml          pumlCache
 	icons         iconSets
 	stop          chan struct{}  // closed by Close: background workers return
 	workers       sync.WaitGroup // workers that use the database (Close waits for them)
@@ -60,21 +59,34 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 	if err := os.MkdirAll(filepath.Join(filesDir, "tmp"), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := openDB(cfg.DataDir)
+	writeDB, readDB, err := openDualDB(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, db: db, filesDir: filesDir, static: static, limiter: newLoginLimiter(), stop: make(chan struct{}), indexDone: make(chan struct{})}
+	closeBoth := func() {
+		readDB.Close()
+		writeDB.Close()
+	}
+	s := &Server{
+		cfg:       cfg,
+		db:        writeDB,
+		readDB:    readDB,
+		filesDir:  filesDir,
+		static:    static,
+		limiter:   newLoginLimiter(),
+		stop:      make(chan struct{}),
+		indexDone: make(chan struct{}),
+	}
 	if err := s.initAuth(); err != nil {
-		db.Close()
+		closeBoth()
 		return nil, err
 	}
 	if err := s.backfillLinks(); err != nil {
-		db.Close()
+		closeBoth()
 		return nil, err
 	}
 	if err := s.backfillTableIndex(); err != nil {
-		db.Close()
+		closeBoth()
 		return nil, err
 	}
 	s.workers.Add(3)
@@ -96,7 +108,14 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 func (s *Server) Close() error {
 	close(s.stop)
 	s.workers.Wait()
-	return s.db.Close()
+	var err1, err2 error
+	if s.readDB != nil {
+		err1 = s.readDB.Close()
+	}
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	return cmp.Or(err1, err2)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -167,9 +186,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/s/{token}/tree", s.shareTree)
 	mux.HandleFunc("GET /api/s/{token}/docs/{id}", s.shareDoc)
 	mux.HandleFunc("GET /api/s/{token}/tables/{id}", s.shareTable)
-	mux.HandleFunc("POST /api/s/{token}/plantuml", s.sharePlantUML)
-	mux.HandleFunc("GET /api/s/{token}/markdown", s.shareRootMarkdownAPI)
-	mux.HandleFunc("GET /api/s/{token}/docs/{id}/markdown", s.shareNodeMarkdownAPI)
 	mux.HandleFunc("GET /api/s/{token}/llms.txt", s.shareLLMsTxt)
 	mux.HandleFunc("GET /api/s/{token}/llms-full.txt", s.shareLLMsFullTxt)
 
@@ -195,11 +211,7 @@ func (s *Server) Handler() http.Handler {
 	// public share pages: content negotiation (text/markdown / .md / llms.txt) + dynamic SEO/OG HTML
 	mux.HandleFunc("GET /s/{rest...}", s.serveShareRoute)
 
-	mux.Handle("GET /api/imgbed", a(s.getImgbed))
-	mux.Handle("PUT /api/imgbed", a(s.putImgbed))
-	mux.Handle("POST /api/imgbed/forget", a(s.forgetImgbed))
 	mux.Handle("GET /api/config", a(s.clientConfig))
-	mux.Handle("POST /api/plantuml", a(s.plantUML))
 
 	if s.cfg.DrawioDir != "" {
 		mux.Handle("GET /drawio/", http.StripPrefix("/drawio/", http.FileServer(http.Dir(s.cfg.DrawioDir))))
@@ -299,12 +311,11 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 		drawio = "https://embed.diagrams.net/"
 	}
 	out := map[string]any{
-		"version":       s.cfg.Version,
-		"drawio_url":    drawio,
-		"max_upload_mb": s.cfg.MaxUploadMB,
-		"trash_days":    s.cfg.TrashDays,
-		"plantuml":      s.cfg.PlantUMLURL != "",
-		"imgbed":        s.imgbedConfig().enabled(),
+		"version":           s.cfg.Version,
+		"drawio_url":        drawio,
+		"max_upload_mb":     s.cfg.MaxUploadMB,
+		"trash_days":        s.cfg.TrashDays,
+		"public_site_index": s.publicSiteIndexEnabled(),
 	}
 	if s.cfg.ExcalidrawDir != "" {
 		out["excalidraw_url"] = "/excalidraw-assets/"

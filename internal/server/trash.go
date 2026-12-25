@@ -23,7 +23,7 @@ type TrashItem struct {
 func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	out := []TrashItem{}
 	var nodeIDs []string
-	err := scanRows(s.db, func(rows *sql.Rows) error {
+	err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 		it := TrashItem{Kind: "repo", Type: "repo"}
 		if err := rows.Scan(&it.ID, &it.Title, &it.DeletedAt); err != nil {
 			return err
@@ -33,7 +33,7 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}, `SELECT id, name, deleted_at FROM repos WHERE deleted_at IS NOT NULL`)
 	if err == nil {
-		err = scanRows(s.db, func(rows *sql.Rows) error {
+		err = scanRows(s.roDB(), func(rows *sql.Rows) error {
 			it := TrashItem{Kind: "node"}
 			if err := rows.Scan(&it.ID, &it.Type, &it.Title, &it.RepoID, &it.RepoName, &it.DeletedAt); err != nil {
 				return err
@@ -48,7 +48,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 		serverError(w, r, err)
 		return
 	}
-	paths := nodeParentPaths(s.db, nodeIDs)
+	paths := nodeParentPaths(s.roDB(), nodeIDs)
 	for i := range out {
 		if out[i].Kind == "node" {
 			out[i].Path = paths[out[i].ID]
@@ -92,10 +92,40 @@ func restoreNode(tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
+	var revived []string
 	for _, x := range ids {
 		// only revive descendants deleted together with the root
-		if _, err := tx.Exec(`UPDATE nodes SET deleted_at = NULL, trash_root = 0 WHERE id = ? AND deleted_at = ?`, x, deletedAt); err != nil {
+		res, err := tx.Exec(`UPDATE nodes SET deleted_at = NULL, trash_root = 0 WHERE id = ? AND deleted_at = ?`, x, deletedAt)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			revived = append(revived, x)
+		}
+	}
+	t := now()
+	for _, x := range revived {
+		var typ, title string
+		if err := tx.QueryRow(`SELECT type, title FROM nodes WHERE id = ?`, x).Scan(&typ, &title); err != nil {
+			return err
+		}
+		switch typ {
+		case "doc":
+			var md string
+			_ = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, x).Scan(&md)
+			if err := indexDoc(tx, x, title, md, t); err != nil {
+				return err
+			}
+		case "table":
+			if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, title, body) VALUES(?,?,'')`, x, title); err != nil {
+				return err
+			}
+			if err := queueTableIndex(tx, x, t); err != nil {
+				return err
+			}
 		}
 	}
 	// if the original parent is gone, put it back at the root

@@ -101,11 +101,42 @@ func TestShareSEOAndMarkdown(t *testing.T) {
 	if hdr.Get("X-Robots-Tag") != "index, follow" || !strings.Contains(htmlBody, `<meta name="robots" content="index, follow" />`) {
 		t.Fatalf("expected index, follow: hdr=%q body=%s", hdr.Get("X-Robots-Tag"), htmlBody)
 	}
+
+	// Default public_site_index is off: /sitemap.xml returns empty <urlset> and /llms.txt returns 404
+	code, _, sitemapOff := getWithHeaders(t, visitor, e.ts.URL+"/sitemap.xml", nil)
+	if code != 200 || !strings.Contains(sitemapOff, "<urlset") || strings.Contains(sitemapOff, "/s/"+token) {
+		t.Fatalf("expected empty sitemap when public_site_index is off: %d\n%s", code, sitemapOff)
+	}
+	if code, _, _ := getWithHeaders(t, visitor, e.ts.URL+"/llms.txt", nil); code != 404 {
+		t.Fatalf("expected 404 for /llms.txt when public_site_index is off, got %d", code)
+	}
+
+	// Enable public_site_index = "1": /sitemap.xml, /llms.txt, and /api/config reflect it
+	if err := e.srv.setSetting("public_site_index", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cfg := e.do(e.admin, "GET", "/api/config", nil); cfg["public_site_index"] != true {
+		t.Fatalf("expected public_site_index=true in /api/config, got %v", cfg)
+	}
 	_, _, sitemap := getWithHeaders(t, visitor, e.ts.URL+"/sitemap.xml", nil)
 	if !strings.Contains(sitemap, "/s/"+token+"/"+docID) {
 		t.Fatalf("sitemap missing opted-in share:\n%s", sitemap)
 	}
+	code, _, rootLLMs := getWithHeaders(t, visitor, e.ts.URL+"/llms.txt", nil)
+	if code != 200 || !strings.Contains(rootLLMs, "/s/"+token+".md") {
+		t.Fatalf("root /llms.txt missing opted-in share: %d\n%s", code, rootLLMs)
+	}
 
+	// Converged share Markdown endpoints: .md suffix & Accept: text/markdown work; legacy /api/s/{token}/markdown routes are gone
+	for _, removedPath := range []string{"/api/s/" + token + "/markdown", "/api/s/" + token + "/docs/" + docID + "/markdown"} {
+		if c, _, _ := getWithHeaders(t, visitor, e.ts.URL+removedPath, nil); c != 404 {
+			t.Fatalf("removed endpoint %s returned %d", removedPath, c)
+		}
+	}
+	code, hdr, mdDot := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+"/"+docID+".md", nil)
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") || !strings.Contains(mdDot, "## 环境要求") {
+		t.Fatalf(".md share endpoint failed: %d %v\n%s", code, hdr, mdDot)
+	}
 	code, hdr, mdBody := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+"/"+docID, map[string]string{"Accept": "text/markdown"})
 	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") {
 		t.Fatalf("markdown negotiation failed: %d %v", code, hdr)

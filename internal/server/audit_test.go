@@ -30,20 +30,23 @@ func TestClipperRejectsCrossSiteBeforeAuthentication(t *testing.T) {
 		{"opaque origin", "null", "", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "http://notes.example/api/v1/memos", nil)
+			r := httptest.NewRequest(http.MethodPost, "http://notes.example/api/clip/docs", nil)
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
-			r.SetBasicAuth("admin", "pw")
+			r.Header.Set("Authorization", "Bearer pw")
 			w := httptest.NewRecorder()
-			s.requireClipperPassword(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }).ServeHTTP(w, r)
+			s.requireClipperAuth(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }).ServeHTTP(w, r)
 			if w.Code != tc.want || w.Header().Get("WWW-Authenticate") != "" {
 				t.Fatalf("status=%d challenge=%q body=%s", w.Code, w.Header().Get("WWW-Authenticate"), w.Body.String())
 			}
+			if tc.want == http.StatusNoContent && tc.origin != "" && w.Header().Get("Access-Control-Allow-Origin") != tc.origin {
+				t.Fatalf("missing CORS origin header: %v", w.Header())
+			}
 		})
 	}
-	r := httptest.NewRequest(http.MethodGet, "http://notes.example/api/v1/notebooks", nil)
+	r := httptest.NewRequest(http.MethodGet, "http://notes.example/api/clip/targets", nil)
 	w := httptest.NewRecorder()
-	s.requireClipperPassword(func(http.ResponseWriter, *http.Request) { t.Fatal("unauthenticated handler called") }).ServeHTTP(w, r)
+	s.requireClipperAuth(func(http.ResponseWriter, *http.Request) { t.Fatal("unauthenticated handler called") }).ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("unauthorized response: %d %v", w.Code, w.Header())
 	}
@@ -143,7 +146,10 @@ func TestCloseStopsHousekeepingAndWorkers(t *testing.T) {
 		t.Fatal("Close returned before index worker exited")
 	}
 	if err := s.db.Ping(); err == nil {
-		t.Fatal("database remains open after Close")
+		t.Fatal("write database remains open after Close")
+	}
+	if err := s.readDB.Ping(); err == nil {
+		t.Fatal("read database remains open after Close")
 	}
 }
 

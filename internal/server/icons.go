@@ -198,7 +198,7 @@ func formatIconSVG(setW, setH float64, raw json.RawMessage) string {
 
 func (s *Server) serveIcon(w http.ResponseWriter, r *http.Request) {
 	prefix, name := r.PathValue("set"), strings.TrimSuffix(r.PathValue("name"), ".svg")
-	if !reIconPart.MatchString(prefix) || !reIconPart.MatchString(name) || !strings.HasSuffix(r.PathValue("name"), ".svg") {
+	if prefix != "lucide" || !reIconPart.MatchString(name) || !strings.HasSuffix(r.PathValue("name"), ".svg") {
 		http.NotFound(w, r)
 		return
 	}

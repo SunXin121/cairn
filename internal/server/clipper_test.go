@@ -10,15 +10,15 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
 
-func clipTestAuth(pw string) string {
+func clipBasicAuth(pw string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:"+pw))
 }
-func clipTestRequest(t *testing.T, e *testEnv, auth, method, path string, body any, want int) map[string]any {
+
+func clipReq(t *testing.T, e *testEnv, auth, method, path string, body any, want int) map[string]any {
 	t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -35,517 +35,321 @@ func clipTestRequest(t *testing.T, e *testEnv, auth, method, path string, body a
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
 	var m map[string]any
-	err = json.NewDecoder(resp.Body).Decode(&m)
-	if err != nil {
-		t.Fatal(err)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("%s %s decode %q: %v", method, path, raw, err)
+		}
 	}
 	if resp.StatusCode != want {
-		t.Fatalf("%s %s: %d want %d: %v", method, path, resp.StatusCode, want, m)
+		t.Fatalf("%s %s: status=%d want=%d body=%s", method, path, resp.StatusCode, want, raw)
 	}
 	if want >= 400 {
-		v, ok := m["error"].(map[string]any)
-		if !ok || v["code"] == "" || v["message"] == "" {
-			t.Fatalf("bad error envelope: %v", m)
+		if code, _ := m["error"].(string); code == "" {
+			t.Fatalf("expected string error code in %v", m)
 		}
 	}
 	return m
 }
-func clipTestCreate(t *testing.T, e *testEnv, auth, repo, md string) map[string]any {
+
+func clipUploadFile(t *testing.T, e *testEnv, auth, filename string, data []byte, want int) map[string]any {
 	t.Helper()
-	m := clipTestRequest(t, e, auth, "POST", "/api/v1/memos", map[string]any{"notebookId": repo, "title": "Clipped", "contentMarkdown": md, "tags": []string{" web-clip ", "web-clip", "", "平台"}}, 201)
-	return m["memo"].(map[string]any)
-}
-func clipTestSession(t *testing.T, e *testEnv, auth, id string) map[string]any {
-	t.Helper()
-	return clipTestRequest(t, e, auth, "POST", "/api/v1/memos/"+id+"/edit-sessions", nil, 201)["editSession"].(map[string]any)
-}
-func clipTestSave(t *testing.T, e *testEnv, auth, id string, session map[string]any, md string, want int) map[string]any {
-	t.Helper()
-	return clipTestRequest(t, e, auth, "POST", "/api/v1/memos/"+id+"/save", map[string]any{"editSessionId": session["id"], "expectedRevision": session["baseRevision"], "expectedContentHash": session["baseContentHash"], "contentMarkdown": md}, want)
-}
-func clipTestPNG() []byte {
-	b, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZQAAAABJRU5ErkJggg==")
-	return b
-}
-func clipTestMultipart(t *testing.T, e *testEnv, auth, path string, fields map[string]string, data []byte, want int) map[string]any {
-	t.Helper()
-	var b bytes.Buffer
-	mw := multipart.NewWriter(&b)
-	for k, v := range fields {
-		if err := mw.WriteField(k, v); err != nil {
-			t.Fatal(err)
-		}
-	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
 	if data != nil {
-		f, err := mw.CreateFormFile("file", "image name.png")
+		fw, err := mw.CreateFormFile("file", filename)
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Write(data)
+		if _, err := fw.Write(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mw.Close()
-	req, err := http.NewRequest("POST", e.ts.URL+path, &b)
+	req, err := http.NewRequest(http.MethodPost, e.ts.URL+"/api/clip/upload", &buf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Authorization", auth)
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	var m map[string]any
-	if err = json.NewDecoder(resp.Body).Decode(&m); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
 		t.Fatal(err)
 	}
 	if resp.StatusCode != want {
-		t.Fatalf("multipart %s: %d want %d %v", path, resp.StatusCode, want, m)
+		t.Fatalf("POST /api/clip/upload: status=%d want=%d body=%v", resp.StatusCode, want, m)
 	}
 	return m
 }
-func clipTestCount(t *testing.T, e *testEnv, table string) int {
-	t.Helper()
-	var n int
-	if err := e.srv.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
+
+func clipSamplePNG() []byte {
+	b, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZQAAAABJRU5ErkJggg==")
+	return b
 }
 
-func TestClipperWorkflowAndNativeConflict(t *testing.T) {
+func TestClipperCORSPreflightAndExtensionOrigins(t *testing.T) {
 	e := newEnv(t)
-	repo, native := e.repoWithDoc("native secret")
-	auth := clipTestAuth("pw")
-	notebooks := clipTestRequest(t, e, auth, "GET", "/api/v1/notebooks", nil, 200)["notebooks"].([]any)
-	if len(notebooks) != 1 || notebooks[0].(map[string]any)["slug"] != "inbox" {
-		t.Fatalf("no default: %v", notebooks)
-	}
-	_, g := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo, "type": "group", "title": "Clips"})
-	destination := repo + ":" + g["id"].(string)
-	md := "Source ![remote](https://example.com/image.png) [native](/r/" + repo + "/d/" + native + ")"
-	created := clipTestCreate(t, e, auth, destination, md)
-	id := created["id"].(string)
-	if created["contentHash"] != clipHash(md) || created["notebookId"] != destination || len(created["tags"].([]any)) != 2 {
-		t.Fatalf("memo contract: %v", created)
-	}
-	uploaded := clipTestMultipart(t, e, auth, "/api/v1/memos/"+id+"/resources", nil, clipTestPNG(), 201)
-	rid := uploaded["resource"].(map[string]any)["id"].(string)
-	session := clipTestSession(t, e, auth, id)
-	if session["baseRevision"] != created["revision"] || session["baseContentHash"] != created["contentHash"] {
-		t.Fatalf("upload changed edit base: %v %v", created, session)
-	}
-	rewritten := strings.ReplaceAll(md, "https://example.com/image.png", "/api/v1/resources/"+rid+"/blob")
-	saved := clipTestSave(t, e, auth, id, session, rewritten, 200)["memo"].(map[string]any)
-	if saved["contentHash"] != clipHash(rewritten) || saved["revision"].(float64) <= created["revision"].(float64) {
-		t.Fatalf("save contract: %v", saved)
-	}
-	d, err := e.srv.loadDoc(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(d.Markdown, "/files/"+rid+"/image%20name.png") || strings.Contains(d.Markdown, "/api/v1/resources/") {
-		t.Fatalf("noncanonical storage: %s", d.Markdown)
-	}
-	next := clipTestSession(t, e, auth, id)
-	if next["baseContentHash"] != saved["contentHash"] {
-		t.Fatal("native URL changed upstream hash")
-	}
-	// Native editor writes must invalidate an image localization session, even when it writes identical markdown.
-	code, _ := e.do(e.admin, "PUT", "/api/docs/"+id, map[string]any{"markdown": d.Markdown})
-	if code != 200 {
-		t.Fatal(code)
-	}
-	clipTestSave(t, e, auth, id, next, rewritten+" overwrite", 409)
-	current := clipTestSession(t, e, auth, id)
-	if current["baseRevision"] == next["baseRevision"] {
-		t.Fatal("native save did not invalidate revision")
-	}
-	clipTestSave(t, e, auth, id, current, rewritten+" updated", 200)
-	// Consumed sessions cannot be replayed.
-	clipTestSave(t, e, auth, id, current, rewritten, 409)
-	refs, err := e.srv.referencedAttachments()
-	if err != nil || !refs[rid] {
-		t.Fatalf("cleanup cannot see native reference: %v %v", refs, err)
-	}
-	if _, err = e.srv.db.Exec(`UPDATE attachments SET created_at=0 WHERE id=?`, rid); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = e.srv.cleanupAttachments(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.srv.loadAttachment(rid); err != nil {
-		t.Fatal("cleanup removed clipped image", err)
-	}
-	code, raw := e.raw(e.admin, "GET", "/api/docs/"+id+"/export", nil)
-	if code != 200 {
-		t.Fatal(code)
-	}
-	z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hasAsset := false
-	hasMD := false
-	for _, f := range z.File {
-		if strings.HasPrefix(f.Name, "assets/") {
-			hasAsset = true
-		}
-		if strings.HasSuffix(f.Name, ".md") {
-			rc, _ := f.Open()
-			b, _ := io.ReadAll(rc)
-			rc.Close()
-			hasMD = strings.Contains(string(b), "assets/") && !strings.Contains(string(b), "/api/v1/resources/")
-		}
-	}
-	if !hasAsset || !hasMD {
-		t.Fatalf("export omitted image: %+v", z.File)
-	}
-	var count int
-	if err = e.srv.db.QueryRow(`SELECT COUNT(*) FROM doc_links WHERE src=? AND dst=?`, id, native).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("backlink missing: %d %v", count, err)
-	}
-	if clipTestCount(t, e, "doc_versions") < 2 {
-		t.Fatal("history not preserved")
-	}
-	clipTestRequest(t, e, auth, "DELETE", "/api/v1/memos/"+id+"?permanent=1", nil, 200)
-	clipTestRequest(t, e, auth, "GET", "/api/v1/memos/"+id, nil, 404)
-	if clipTestCount(t, e, "clipper_memos") != 0 || clipTestCount(t, e, "clipper_resources") != 0 {
-		t.Fatal("clip metadata did not cascade")
-	}
-	if _, err = e.srv.loadDoc(native); err != nil {
-		t.Fatal("native doc affected", err)
-	}
-}
-
-func TestClipperAdminPasswordAuth(t *testing.T) {
-	e := newEnv(t)
-	e.repoWithDoc("native")
-	for _, auth := range []string{"", clipTestAuth("wrong"), "Bearer obsolete-clipper-credential"} {
-		clipTestRequest(t, e, auth, "GET", "/api/v1/notebooks", nil, 401)
-	}
-	clipTestRequest(t, e, clipTestAuth("pw"), "GET", "/api/v1/notebooks", nil, 200)
-	for _, method := range []string{"GET", "POST", "DELETE"} {
-		if code, _ := e.do(e.admin, method, "/api/clipper/token", nil); code != 404 {
-			t.Fatalf("token route remains: %s %d", method, code)
-		}
-	}
-	// Extension endpoints require Basic authentication even with a native admin cookie.
-	if code, _ := e.do(e.admin, "GET", "/api/v1/notebooks", nil); code != 401 {
-		t.Fatal(code)
-	}
-	for _, tc := range []struct {
-		method, path string
-		want         int
-	}{
-		{"POST", "/api/v1/memos", http.StatusForbidden},
-		{"PUT", "/api/clipper/settings", 404},
+	for _, origin := range []string{
+		"chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+		"moz-extension://12345678-1234-1234-1234-123456789abc",
+		e.ts.URL,
 	} {
-		req, _ := http.NewRequest(tc.method, e.ts.URL+tc.path, strings.NewReader(`{}`))
-		req.Header.Set("Origin", "https://evil.example")
-		resp, err := e.admin.Do(req)
+		req, _ := http.NewRequest(http.MethodOptions, e.ts.URL+"/api/clip/docs/abc123", nil)
+		req.Header.Set("Origin", origin)
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != tc.want {
-			t.Fatalf("cookie authentication: %s %d want %d", tc.path, resp.StatusCode, tc.want)
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("OPTIONS origin=%s: status=%d", origin, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("Allow-Origin=%q want %q", got, origin)
+		}
+		if !strings.Contains(resp.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
+			t.Fatalf("Allow-Headers=%q", resp.Header.Get("Access-Control-Allow-Headers"))
+		}
+		if !strings.Contains(resp.Header.Get("Access-Control-Allow-Methods"), "PATCH") {
+			t.Fatalf("Allow-Methods=%q", resp.Header.Get("Access-Control-Allow-Methods"))
 		}
 	}
-	req, _ := http.NewRequest("GET", e.ts.URL+"/api/v1/notebooks", nil)
-	req.Header.Set("Authorization", "Bearer obsolete")
-	resp, err := e.admin.Do(req)
+
+	// Disallowed web origin is rejected on OPTIONS preflight with 403
+	badReq, _ := http.NewRequest(http.MethodOptions, e.ts.URL+"/api/clip/docs", nil)
+	badReq.Header.Set("Origin", "https://evil.example")
+	badResp, err := http.DefaultClient.Do(badReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 401 {
-		t.Fatal("cookie bypassed explicit bad auth")
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden || badResp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("expected 403 without CORS headers for foreign origin: %d %v", badResp.StatusCode, badResp.Header)
 	}
-	for i := 0; i < maxLoginFails; i++ {
-		clipTestRequest(t, e, clipTestAuth("wrong"), "GET", "/api/v1/notebooks", nil, 401)
-	}
-	clipTestRequest(t, e, clipTestAuth("pw"), "GET", "/api/v1/notebooks", nil, 401)
 }
 
-func TestClipperAtomicImageAndSharedResources(t *testing.T) {
+func TestClipperLifecycleLocalizationConflictAndTrash(t *testing.T) {
 	e := newEnv(t)
-	repo, _ := e.repoWithDoc("native")
-	auth := clipTestAuth("pw")
-	fields := map[string]string{"notebookId": repo, "title": "Screenshot", "tags": "[\"web-clip\"]", "contentMarkdown": "# image\r\n![image](/api/v1/resources/EDGEVERRESOURCEID/blob)"}
-	result := clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 201)
-	m := result["memo"].(map[string]any)
-	id := m["id"].(string)
-	rid := result["resourceId"].(string)
-	want := strings.ReplaceAll(strings.ReplaceAll(fields["contentMarkdown"], "\r\n", "\n"), "EDGEVERRESOURCEID", rid)
-	if m["contentMarkdown"] != want || m["contentHash"] != clipHash(want) {
-		t.Fatalf("placeholder/hash: %v", m)
+	repoID, folderDocID := e.repoWithDoc("Folder intro")
+	_, linkedDoc := e.do(e.admin, "POST", "/api/nodes", map[string]any{
+		"repo_id":  repoID,
+		"type":     "doc",
+		"title":    "RefTarget",
+		"markdown": "target body",
+	})
+	linkedID := linkedDoc["id"].(string)
+
+	// Mint a dedicated clipper:write Bearer key
+	_, keyRes := e.do(e.admin, "POST", "/api/mcp/keys", map[string]any{
+		"name":   "Browser Clipper",
+		"scopes": []string{"clipper:write"},
+	})
+	auth := "Bearer " + keyRes["token"].(string)
+
+	// 1. GET /api/clip/targets lists active repo (is_default: true) and top-level doc nodes
+	targetsRes := clipReq(t, e, auth, "GET", "/api/clip/targets", nil, 200)
+	targets := targetsRes["targets"].([]any)
+	if len(targets) < 2 {
+		t.Fatalf("expected repo + top-level docs in targets, got %v", targets)
 	}
-	d, err := e.srv.loadDoc(id)
+	firstTarget := targets[0].(map[string]any)
+	if firstTarget["id"] != repoID || firstTarget["repo_id"] != repoID || firstTarget["parent_id"] != nil || firstTarget["is_default"] != true {
+		t.Fatalf("unexpected default repo target: %v", firstTarget)
+	}
+
+	// 2. POST /api/clip/docs creates clipped doc under parent doc target, indexes FTS + links + tags + version
+	targetID := repoID + ":" + folderDocID
+	initialMD := "Clipped article ![hero](https://cdn.example.com/hero.png) and [RefTarget](/r/" + repoID + "/d/" + linkedID + ")"
+	createdRes := clipReq(t, e, auth, "POST", "/api/clip/docs", map[string]any{
+		"target_id":  targetID,
+		"title":      "  Deep Dive into SQLite WAL  ",
+		"markdown":   initialMD,
+		"tags":       []string{" sqlite ", "wal", "sqlite", ""},
+		"source_url": "https://blog.example.com/sqlite-wal",
+	}, 201)
+	doc := createdRes["doc"].(map[string]any)
+	docID := doc["id"].(string)
+	if doc["repo_id"] != repoID || doc["parent_id"] != folderDocID || doc["title"] != "Deep Dive into SQLite WAL" {
+		t.Fatalf("created doc metadata mismatch: %v", doc)
+	}
+	if doc["rev"].(float64) != 1 || doc["source_url"] != "https://blog.example.com/sqlite-wal" || doc["url"] != "/r/"+repoID+"/d/"+docID {
+		t.Fatalf("created doc fields mismatch: %v", doc)
+	}
+	if gotTags := doc["tags"].([]any); len(gotTags) != 2 {
+		t.Fatalf("expected 2 deduplicated tags, got %v", gotTags)
+	}
+
+	// Verify recentDocs & pins read nodes.clipped = 1 directly
+	if code, _ := e.do(e.admin, "PUT", "/api/pins/"+docID, nil); code != 200 {
+		t.Fatalf("pin clipped doc: %d", code)
+	}
+	for _, ep := range []string{"/api/recent", "/api/pins"} {
+		_, raw := e.raw(e.admin, "GET", ep, nil)
+		var list []RecentDoc
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatal(err)
+		}
+		foundClipped := false
+		for _, item := range list {
+			if item.ID == docID && item.Clipped {
+				foundClipped = true
+			}
+		}
+		if !foundClipped {
+			t.Fatalf("%s did not mark doc %s as clipped: %s", ep, docID, raw)
+		}
+	}
+
+	// Verify FTS search and doc_links backlink indexing on initial clip
+	_, searchRaw := e.raw(e.admin, "GET", "/api/search?q=SQLite", nil)
+	if !strings.Contains(string(searchRaw), docID) {
+		t.Fatalf("clipped doc not found in search: %s", searchRaw)
+	}
+	_, blRaw := e.raw(e.admin, "GET", "/api/nodes/"+linkedID+"/backlinks", nil)
+	if !strings.Contains(string(blRaw), docID) {
+		t.Fatalf("clipped doc backlink missing: %s", blRaw)
+	}
+
+	// 3. POST /api/clip/upload + PATCH /api/clip/docs/{id} background image localization
+	upRes := clipUploadFile(t, e, auth, "hero image.png", clipSamplePNG(), 201)
+	att := upRes["attachment"].(map[string]any)
+	attID := att["id"].(string)
+	attURL := att["url"].(string)
+	if !strings.HasPrefix(attURL, "/files/"+attID+"/") {
+		t.Fatalf("unexpected attachment URL: %q", attURL)
+	}
+
+	localizedMD := strings.ReplaceAll(initialMD, "https://cdn.example.com/hero.png", attURL)
+	patchedRes := clipReq(t, e, auth, "PATCH", "/api/clip/docs/"+docID, map[string]any{
+		"markdown":        localizedMD,
+		"base_updated_at": int64(doc["updated_at"].(float64)),
+		"base_rev":        int64(doc["rev"].(float64)),
+	}, 200)
+	patchedDoc := patchedRes["doc"].(map[string]any)
+	if patchedDoc["rev"].(float64) != 2 || patchedDoc["markdown"] != localizedMD {
+		t.Fatalf("patched doc mismatch: %v", patchedDoc)
+	}
+
+	// Localized /files/<id>/<name> URL is tracked by attachment_refs and survives orphan cleanup & zip export
+	refs, err := e.srv.referencedAttachments()
+	if err != nil || !refs[attID] {
+		t.Fatalf("attachment tracker missed localized image %s: %v %v", attID, refs, err)
+	}
+	if _, err := e.srv.db.Exec(`UPDATE attachments SET created_at = 0 WHERE id = ?`, attID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.srv.cleanupAttachments(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.loadAttachment(attID); err != nil {
+		t.Fatalf("cleanup removed referenced clipped image: %v", err)
+	}
+	code, zipBytes := e.raw(e.admin, "GET", "/api/docs/"+docID+"/export", nil)
+	if code != 200 {
+		t.Fatalf("export clipped doc: %d", code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(d.Markdown, "EDGEVERRESOURCEID") || !strings.Contains(d.Markdown, "/files/"+rid+"/") {
-		t.Fatal(d.Markdown)
-	}
-	second := clipTestCreate(t, e, auth, repo, "another")
-	secondID := second["id"].(string)
-	session := clipTestSession(t, e, auth, secondID)
-	clipTestSave(t, e, auth, secondID, session, "![](/api/v1/resources/"+rid+"/blob)", 200)
-	clipTestSave(t, e, auth, secondID, clipTestSession(t, e, auth, secondID), d.Markdown, 200)
-	// A session is bound to one document and expires.
-	clipTestSave(t, e, auth, id, session, want, 409)
-	expired := clipTestSession(t, e, auth, id)
-	if _, err = e.srv.db.Exec(`UPDATE clipper_edit_sessions SET expires_at=0 WHERE id=?`, expired["id"]); err != nil {
-		t.Fatal(err)
-	}
-	clipTestSave(t, e, auth, id, expired, want, 409)
-	nodesBefore := clipTestCount(t, e, "nodes")
-	attsBefore := clipTestCount(t, e, "attachments")
-	fields["notebookId"] = "missing"
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 404)
-	fields["notebookId"] = repo
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, []byte("not an image"), 415)
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, nil, 400)
-	fields["tags"] = "invalid"
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 400)
-	fields["tags"] = "[]"
-	// Fail after creating the native node and association: neither note nor upload may survive.
-	if _, err = e.srv.db.Exec(`CREATE TRIGGER clip_test_fail BEFORE INSERT ON doc_contents WHEN NEW.markdown LIKE '%/files/%' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
-		t.Fatal(err)
-	}
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 500)
-	if _, err = e.srv.db.Exec(`DROP TRIGGER clip_test_fail`); err != nil {
-		t.Fatal(err)
-	}
-	if clipTestCount(t, e, "nodes") != nodesBefore || clipTestCount(t, e, "attachments") != attsBefore {
-		t.Fatal("failed image operation left persisted note or attachment")
-	}
-	if _, err = e.srv.loadAttachment(rid); err != nil {
-		t.Fatal("rollback damaged deduplicated attachment", err)
-	}
-	// The generic parent invariant applies to every document.
-	_, child := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo, "parent_id": id, "type": "doc", "title": "Native child"})
-	clipTestRequest(t, e, auth, "DELETE", "/api/v1/memos/"+id+"?permanent=1", nil, 409)
-	if _, err = e.srv.loadDoc(child["id"].(string)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestClipperModelEndpointsRemoved(t *testing.T) {
-	e := newEnv(t)
-	for _, method := range []string{"GET", "PUT"} {
-		if code, _ := e.do(e.admin, method, "/api/clipper/settings", nil); code != 404 {
-			t.Fatalf("model settings route remains: %s %d", method, code)
+	hasAsset := false
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "assets/") {
+			hasAsset = true
 		}
 	}
-	clipTestRequest(t, e, clipTestAuth("pw"), "POST", "/api/v1/ai/video-outline/prepare", map[string]any{}, 404)
-}
+	if !hasAsset {
+		t.Fatalf("exported zip missing localized asset")
+	}
 
-func TestClipperConcurrentSaveAndUploadFailure(t *testing.T) {
-	e := newEnv(t)
-	repo, _ := e.repoWithDoc("native")
-	auth := clipTestAuth("pw")
-	m := clipTestCreate(t, e, auth, repo, "initial")
-	id := m["id"].(string)
-	first := clipTestSession(t, e, auth, id)
-	second := clipTestSession(t, e, auth, id)
+	// 4. Editing the doc inside Cairn increments rev & updated_at, causing stale PATCH to fail with 409 conflict
+	if code, _ := e.do(e.admin, "PUT", "/api/docs/"+docID, map[string]any{"markdown": localizedMD + "\n\nManual Cairn note"}); code != 200 {
+		t.Fatalf("native save failed: %d", code)
+	}
+	conflictRes := clipReq(t, e, auth, "PATCH", "/api/clip/docs/"+docID, map[string]any{
+		"markdown":        "stale background overwrite",
+		"base_updated_at": int64(patchedDoc["updated_at"].(float64)),
+		"base_rev":        int64(patchedDoc["rev"].(float64)),
+	}, 409)
+	if conflictRes["error"] != "conflict" || conflictRes["message"] != "Document modified in Cairn" {
+		t.Fatalf("unexpected 409 payload: %v", conflictRes)
+	}
+	// Verify user's manual edit in Cairn was preserved
+	gotDoc := clipReq(t, e, auth, "GET", "/api/clip/docs/"+docID, nil, 200)["doc"].(map[string]any)
+	if !strings.Contains(gotDoc["markdown"].(string), "Manual Cairn note") || gotDoc["rev"].(float64) != 3 {
+		t.Fatalf("manual Cairn edit not preserved: %v", gotDoc)
+	}
+
+	// 5. Concurrent PATCH with identical base_rev: exactly one wins (200) and one gets 409
+	baseRev := int64(gotDoc["rev"].(float64))
+	baseAt := int64(gotDoc["updated_at"].(float64))
 	statuses := make(chan int, 2)
-	errors := make(chan error, 2)
-	for _, session := range []map[string]any{first, second} {
-		go func(session map[string]any) {
-			body, _ := json.Marshal(map[string]any{"editSessionId": session["id"], "expectedRevision": session["baseRevision"], "expectedContentHash": session["baseContentHash"], "contentMarkdown": "saved by " + session["id"].(string)})
-			req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/memos/"+id+"/save", bytes.NewReader(body))
+	for i := 0; i < 2; i++ {
+		go func(idx int) {
+			b, _ := json.Marshal(map[string]any{
+				"markdown":        fmt.Sprintf("concurrent update %d", idx),
+				"base_rev":        baseRev,
+				"base_updated_at": baseAt,
+			})
+			req, _ := http.NewRequest(http.MethodPatch, e.ts.URL+"/api/clip/docs/"+docID, bytes.NewReader(b))
 			req.Header.Set("Authorization", auth)
+			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
-				errors <- err
 				statuses <- 0
 				return
 			}
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			statuses <- resp.StatusCode
-		}(session)
+		}(i)
 	}
-	a, b := <-statuses, <-statuses
-	if !((a == 200 && b == 409) || (a == 409 && b == 200)) {
-		t.Fatalf("concurrent saves: %d %d", a, b)
-	}
-	select {
-	case err := <-errors:
-		t.Fatal(err)
-	default:
+	s1, s2 := <-statuses, <-statuses
+	if !((s1 == 200 && s2 == 409) || (s1 == 409 && s2 == 200)) {
+		t.Fatalf("expected one 200 and one 409 on concurrent PATCH, got %d and %d", s1, s2)
 	}
 
-	// Attachment INSERT failure must also remove a newly moved, unreferenced blob.
-	if _, err := e.srv.db.Exec(`CREATE TRIGGER clip_test_attachment_fail BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
-		t.Fatal(err)
+	// 6. DELETE /api/clip/docs/{id} soft-deletes into 30-day Trash and removes from docs_fts
+	delRes := clipReq(t, e, auth, "DELETE", "/api/clip/docs/"+docID, nil, 200)
+	if delRes["ok"] != true {
+		t.Fatalf("delete response: %v", delRes)
 	}
-	image := append(clipTestPNG(), []byte("unique blob for failure")...)
-	clipTestMultipart(t, e, auth, "/api/v1/memos/"+id+"/resources", nil, image, 500)
-	if _, err := os.Stat(e.srv.blobPath(clipHash(string(image)))); !os.IsNotExist(err) {
-		t.Fatalf("failed attachment left blob: %v", err)
+	clipReq(t, e, auth, "GET", "/api/clip/docs/"+docID, nil, 404)
+	var ftsCount int
+	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE node_id = ?`, docID).Scan(&ftsCount); err != nil || ftsCount != 0 {
+		t.Fatalf("expected 0 docs_fts rows after soft-delete, got %d (%v)", ftsCount, err)
 	}
-	if clipTestCount(t, e, "attachments") != 0 {
-		t.Fatal("failed attachment left row")
+	_, trashRaw := e.raw(e.admin, "GET", "/api/trash", nil)
+	if !strings.Contains(string(trashRaw), docID) {
+		t.Fatalf("deleted clip missing from trash: %s", trashRaw)
+	}
+	// Restoring from Trash revives the document and re-indexes FTS
+	if code, _ := e.do(e.admin, "POST", "/api/trash/node/"+docID+"/restore", nil); code != 200 {
+		t.Fatalf("restore from trash: %d", code)
+	}
+	clipReq(t, e, auth, "GET", "/api/clip/docs/"+docID, nil, 200)
+	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE node_id = ?`, docID).Scan(&ftsCount); err != nil || ftsCount != 1 {
+		t.Fatalf("expected restored doc to be re-indexed in docs_fts, got %d (%v)", ftsCount, err)
 	}
 }
 
-func TestClipperLiteralResourceExamples(t *testing.T) {
-	e := newEnv(t)
-	repo, _ := e.repoWithDoc("native")
-	auth := clipTestAuth("pw")
-	md := strings.Join([]string{
-		"API example: /api/v1/resources/example/blob and EDGEVERRESOURCEID.",
-		"Native URL example: /files/0123456789abcdefghij/example.png",
-		"Inline `![example](/api/v1/resources/example/blob)` and ``[example](/files/0123456789abcdefghij/code.png)``.",
-		"```markdown", "![example](/api/v1/resources/example/blob)", "<img src=\"/files/0123456789abcdefghij/code.png\">", "EDGEVERRESOURCEID", "```",
-		"> ~~~html", "> <img src='/api/v1/resources/example/blob'>", "> ~~~",
-		"[external](https://elsewhere.example/api/v1/resources/example/blob)",
-		"![external](//elsewhere.example/files/0123456789abcdefghij/image.png)",
-		"[external-ref]: https://elsewhere.example/api/v1/resources/example/blob",
-		"<img src='https://elsewhere.example/api/v1/resources/example/blob'>",
-	}, "\n")
-	m := clipTestCreate(t, e, auth, repo, md)
-	id := m["id"].(string)
-	for _, body := range []string{md, md + "\nUpdated prose /api/v1/resources/unknown/blob"} {
-		if body != md {
-			m = clipTestSave(t, e, auth, id, clipTestSession(t, e, auth, id), body, 200)["memo"].(map[string]any)
-		}
-		doc, err := e.srv.loadDoc(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if doc.Markdown != body || m["contentMarkdown"] != body || m["contentHash"] != clipHash(body) {
-			t.Fatalf("literal examples changed: native=%q memo=%v", doc.Markdown, m)
-		}
-	}
-	for name, body := range map[string]string{
-		"image":            "![unknown](/api/v1/resources/example/blob)",
-		"link":             "[unknown](</api/v1/resources/example/blob>)",
-		"reference":        "[unknown]: /api/v1/resources/example/blob \"title\"",
-		"quoted-reference": "> [unknown]: </api/v1/resources/example/blob>",
-		"html-src":         "<img src='/api/v1/resources/example/blob'>",
-		"html-href":        "<a href=\"/api/v1/resources/example/blob\">unknown</a>",
-		"native":           "![unknown](/files/0123456789abcdefghij/example.png)",
-	} {
-		t.Run(name, func(t *testing.T) {
-			clipTestSave(t, e, auth, id, clipTestSession(t, e, auth, id), body, 400)
-			clipTestRequest(t, e, auth, "POST", "/api/v1/memos", map[string]any{"notebookId": repo, "contentMarkdown": body}, 400)
-		})
-	}
-}
-
-func TestClipperResourceTargetsOnly(t *testing.T) {
-	e := newEnv(t)
-	repo, _ := e.repoWithDoc("native")
-	auth := clipTestAuth("pw")
-	placeholder := "/api/v1/resources/EDGEVERRESOURCEID/blob"
-	literals := "Prose EDGEVERRESOURCEID " + placeholder + "\n`![code](" + placeholder + ")`\n```md\n![code](" + placeholder + ")\n```\n[external](https://elsewhere.example" + placeholder + ")\n"
-	fields := map[string]string{"notebookId": repo, "title": "Reference destinations", "tags": "[]", "contentMarkdown": literals + "![actual](" + placeholder + ")"}
-	result := clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 201)
-	m := result["memo"].(map[string]any)
-	id, rid := m["id"].(string), result["resourceId"].(string)
-	alias := "/api/v1/resources/" + rid + "/blob"
-	want := literals + "![actual](" + alias + ")"
-	if m["contentMarkdown"] != want || m["contentHash"] != clipHash(want) {
-		t.Fatalf("placeholder modified non-reference text: %v", m)
-	}
-	att, err := e.srv.loadAttachment(rid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Projection must likewise leave prose, code, and external paths containing native URLs alone.
-	literals += "Native prose " + att.URL + "\n`![native code](" + att.URL + ")`\n~~~md\n![native code](" + att.URL + ")\n~~~\n[external-native](https://elsewhere.example" + att.URL + ")\n"
-	actual := "[inline](<" + alias + "#preview> \"title\")\n[ref]: <" + alias + "> \"title\"\n![reference][ref]\n<img src='" + alias + "' href=\"" + alias + "\">\n<source src=" + alias + ">"
-	want = literals + actual
-	m = clipTestSave(t, e, auth, id, clipTestSession(t, e, auth, id), want, 200)["memo"].(map[string]any)
-	doc, err := e.srv.loadDoc(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.Markdown != literals+strings.ReplaceAll(actual, alias, att.URL) {
-		t.Fatalf("incorrect native translation: %s", doc.Markdown)
-	}
-	if m["contentMarkdown"] != want || m["contentHash"] != clipHash(want) {
-		t.Fatalf("projection changed literals/hash: %v", m)
-	}
-	got := clipTestRequest(t, e, auth, "GET", "/api/v1/memos/"+id, nil, 200)["memo"].(map[string]any)
-	if got["contentMarkdown"] != want {
-		t.Fatalf("GET projection changed literals: %v", got)
-	}
-	// A literal placeholder alone does not qualify as an atomic image destination.
-	fields["contentMarkdown"] = literals
-	clipTestMultipart(t, e, auth, "/api/v1/memos/with-image", fields, clipTestPNG(), 400)
-}
-
-func TestClipperNativeDocumentsAndAttachments(t *testing.T) {
-	e := newEnv(t)
-	repo, id := e.repoWithDoc("Original native content")
-	auth := clipTestAuth("pw")
-	m := clipTestRequest(t, e, auth, "GET", "/api/v1/memos/"+id, nil, 200)["memo"].(map[string]any)
-	if m["contentMarkdown"] != "Original native content" || len(m["tags"].([]any)) != 0 || clipTestCount(t, e, "clipper_memos") != 0 {
-		t.Fatalf("native fallback: %v", m)
-	}
-	resource := clipTestMultipart(t, e, auth, "/api/v1/memos/"+id+"/resources", nil, clipTestPNG(), 201)["resource"].(map[string]any)["id"].(string)
-	foreign := e.upload("elsewhere.png", string(clipTestPNG()))
-	// Blob aliases are available for attachments uploaded by either native or extension APIs.
-	for _, rid := range []string{resource, foreign} {
-		req, _ := http.NewRequest("GET", e.ts.URL+"/api/v1/resources/"+rid+"/blob", nil)
-		req.Header.Set("Authorization", auth)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != 200 || !bytes.Equal(data, clipTestPNG()) {
-			t.Fatalf("blob %s: %d", rid, resp.StatusCode)
-		}
-	}
-	md := "Native edit ![](/api/v1/resources/" + foreign + "/blob)"
-	stale := clipTestSession(t, e, auth, id)
-	e.do(e.admin, "PUT", "/api/docs/"+id, map[string]any{"markdown": "Changed in native editor"})
-	clipTestSave(t, e, auth, id, stale, md, 409)
-	updated := clipTestSave(t, e, auth, id, clipTestSession(t, e, auth, id), md, 200)["memo"].(map[string]any)
-	if updated["contentHash"] != clipHash(md) || clipTestCount(t, e, "clipper_memos") != 1 {
-		t.Fatalf("native metadata upsert: %v", updated)
-	}
-	doc, err := e.srv.loadDoc(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(doc.Markdown, "/files/"+foreign+"/") {
-		t.Fatal(doc.Markdown)
-	}
-	// New clips may also refer to any existing native attachment.
-	clipTestCreate(t, e, auth, repo, md)
-	_, group := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo, "type": "group", "title": "Group"})
-	clipTestRequest(t, e, auth, "GET", "/api/v1/memos/"+group["id"].(string), nil, 404)
-	clipTestMultipart(t, e, auth, "/api/v1/memos/"+group["id"].(string)+"/resources", nil, clipTestPNG(), 404)
-	clipTestRequest(t, e, auth, "DELETE", "/api/v1/memos/"+id+"?permanent=1", nil, 200)
-	clipTestRequest(t, e, auth, "GET", "/api/v1/memos/"+id, nil, 404)
-	var count int
-	for _, table := range []string{"docs_fts", "fts_pending", "doc_contents", "doc_versions", "clipper_memos", "clipper_resources", "clipper_edit_sessions"} {
-		column := "node_id"
-		if err = e.srv.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE "+column+"=?", id).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("deletion left %s rows: %d %v", table, count, err)
-		}
-	}
-	// Deletion also works on a native document never edited through this adapter.
-	_, untouched := e.repoWithDoc("untouched")
-	clipTestRequest(t, e, auth, "DELETE", "/api/v1/memos/"+untouched+"?permanent=1", nil, 200)
-}
-
-func TestClipperPasswordEncodingAndStoredHash(t *testing.T) {
+func TestClipperAuthModesRateLimitingAndLegacyRemoval(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stored=%v", stored), func(t *testing.T) {
 			pw := " space:密碼 café : end "
@@ -559,7 +363,7 @@ func TestClipperPasswordEncodingAndStoredHash(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('admin_password_hash',?)`, hash)
+				_, err = db.Exec(`INSERT INTO settings(key, value) VALUES('admin_password_hash', ?)`, hash)
 				db.Close()
 				if err != nil {
 					t.Fatal(err)
@@ -573,14 +377,45 @@ func TestClipperPasswordEncodingAndStoredHash(t *testing.T) {
 			defer srv.Close()
 			ts := httptest.NewServer(srv.Handler())
 			defer ts.Close()
-			e := &testEnv{t: t, srv: srv, ts: ts}
-			clipTestRequest(t, e, clipTestAuth(pw), "GET", "/api/v1/notebooks", nil, 200)
-			clipTestRequest(t, e, clipTestAuth(strings.TrimSpace(pw)), "GET", "/api/v1/notebooks", nil, 401)
-			clipTestRequest(t, e, "Bearer "+pw, "GET", "/api/v1/notebooks", nil, 401)
-			var n int
-			if err = srv.db.QueryRow(`SELECT COUNT(*) FROM settings WHERE value=?`, pw).Scan(&n); err != nil || n != 0 {
-				t.Fatal("plaintext credential persisted")
+			e := &testEnv{t: t, srv: srv, ts: ts, admin: newClient()}
+
+			// Basic Auth preserves leading/trailing whitespace; Bearer works for tokens & passwords
+			clipReq(t, e, clipBasicAuth(pw), "GET", "/api/clip/targets", nil, 200)
+			clipReq(t, e, clipBasicAuth(strings.TrimSpace(pw)), "GET", "/api/clip/targets", nil, 401)
+
+			_, keyRes := e.do(newClient(), "GET", "/healthz", nil)
+			_ = keyRes
+			// Also verify Bearer password auth when password has no trailing HTTP-trimmed whitespace
+			pwNoTrail := "密碼:café/secret!#1"
+			srv2, err := New(Config{DataDir: t.TempDir(), AdminPassword: pwNoTrail, MaxUploadMB: 10}, nil)
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer srv2.Close()
+			ts2 := httptest.NewServer(srv2.Handler())
+			defer ts2.Close()
+			e2 := &testEnv{t: t, srv: srv2, ts: ts2, admin: newClient()}
+			clipReq(t, e2, "Bearer "+pwNoTrail, "GET", "/api/clip/targets", nil, 200)
+			clipReq(t, e2, "Bearer wrong", "GET", "/api/clip/targets", nil, 401)
+
+			// Legacy EdgeEver /api/v1/* endpoints are completely removed
+			if code, _ := e.do(newClient(), "GET", "/api/v1/notebooks", nil); code != 404 {
+				t.Fatalf("legacy /api/v1/notebooks returned %d", code)
+			}
+
+			// Session cookie without explicit Authorization header is rejected
+			if code, _ := e.do(e.admin, "POST", "/api/auth/login", map[string]string{"password": pw}); code != 200 {
+				t.Fatalf("admin login: %d", code)
+			}
+			if code, _ := e.do(e.admin, "GET", "/api/clip/targets", nil); code != 401 {
+				t.Fatalf("expected 401 when calling /api/clip/targets with session cookie only, got %d", code)
+			}
+
+			// Rate limiting locks out IP after maxLoginFails failed attempts
+			for i := 0; i < maxLoginFails; i++ {
+				clipReq(t, e, "Bearer wrong-password", "GET", "/api/clip/targets", nil, 401)
+			}
+			clipReq(t, e, "Bearer "+pw, "GET", "/api/clip/targets", nil, 401)
 		})
 	}
 }

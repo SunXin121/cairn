@@ -78,7 +78,6 @@ func main() {
 		DrawioDir:     os.Getenv("QINGJIAN_DRAWIO_DIR"),
 		ExcalidrawURL: os.Getenv("QINGJIAN_EXCALIDRAW_URL"),
 		ExcalidrawDir: os.Getenv("QINGJIAN_EXCALIDRAW_DIR"),
-		PlantUMLURL:   os.Getenv("QINGJIAN_PLANTUML_URL"),
 	}
 
 	static, err := fs.Sub(web.Dist, "dist")

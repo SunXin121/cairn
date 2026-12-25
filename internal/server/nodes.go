@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -15,8 +14,6 @@ func nodeDisplayTitle(title, typ string) string {
 		return t
 	}
 	switch typ {
-	case "group":
-		return "未命名分组"
 	case "table":
 		return "未命名表格"
 	default:
@@ -62,7 +59,7 @@ ORDER BY anc.target_id, anc.depth DESC`, args...)
 	return out
 }
 
-var nodeTypes = map[string]bool{"doc": true, "group": true, "table": true}
+var nodeTypes = map[string]bool{"doc": true, "table": true}
 
 func (s *Server) loadNode(q querier, id string) (*Node, error) {
 	var n Node
@@ -105,7 +102,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	err := s.withTx(func(tx *sql.Tx) error {
 		if in.ParentID != nil {
 			p, err := s.loadNode(tx, *in.ParentID)
-			if err != nil || p.RepoID != in.RepoID {
+			if err != nil || p.RepoID != in.RepoID || !nodeTypes[p.Type] {
 				return errStatus(http.StatusBadRequest, "父节点不存在")
 			}
 		}
@@ -168,7 +165,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		n.Title, n.UpdatedAt = title, now()
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, n.Title, n.UpdatedAt, id); err != nil {
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, n.Title, n.UpdatedAt, id); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE docs_fts SET title = ? WHERE node_id = ?`, n.Title, id)
@@ -215,7 +212,7 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.ParentID != nil {
 			p, err := s.loadNode(tx, *in.ParentID)
-			if err != nil || p.RepoID != targetRepo {
+			if err != nil || p.RepoID != targetRepo || !nodeTypes[p.Type] {
 				return errStatus(http.StatusBadRequest, "目标位置不存在")
 			}
 			// walk up from the new parent; hitting the node itself means a cycle
@@ -312,13 +309,13 @@ func rewriteLinkRepo(tx *sql.Tx, nodeID, oldRepo, newRepo string) error {
 	return nil
 }
 
-// duplicateNode creates a sibling copy of a document, table, or empty group right below it.
+// duplicateNode creates a sibling copy of a document or table right below it.
 func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var copyNode Node
 	err := s.withTx(func(tx *sql.Tx) error {
 		orig, err := s.loadNode(tx, id)
-		if err != nil {
+		if err != nil || !nodeTypes[orig.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
 		t := now()
@@ -421,47 +418,18 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, copyNode)
 }
 
-const pinnedSettingKey = "pinned_nodes"
-
-func (s *Server) readPinIDs() []string {
-	raw, ok := s.getSetting(pinnedSettingKey)
-	if !ok || raw == "" {
-		return nil
-	}
-	var ids []string
-	_ = json.Unmarshal([]byte(raw), &ids)
-	return ids
-}
-
-func (s *Server) writePinIDs(ids []string) error {
-	b, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	return s.setSetting(pinnedSettingKey, string(b))
-}
-
 func (s *Server) listPins(w http.ResponseWriter, r *http.Request) {
-	ids := s.readPinIDs()
-	out := []RecentDoc{}
-	if len(ids) == 0 {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at,
-  EXISTS(SELECT 1 FROM clipper_memos cm WHERE cm.node_id = n.id)
-FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.id IN (`+ph+`) AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, args...)
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type, n.updated_at, n.clipped
+FROM pins p
+JOIN nodes n ON n.id = p.node_id
+JOIN repos r ON r.id = n.repo_id
+WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+ORDER BY p.sort ASC, p.created_at DESC`)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	byID := map[string]RecentDoc{}
+	out := []RecentDoc{}
 	var aliveIDs []string
 	for rows.Next() {
 		var d RecentDoc
@@ -472,7 +440,7 @@ WHERE n.id IN (`+ph+`) AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, args.
 			return
 		}
 		d.Clipped = clipped != 0
-		byID[d.ID] = d
+		out = append(out, d)
 		aliveIDs = append(aliveIDs, d.ID)
 	}
 	rows.Close()
@@ -480,46 +448,47 @@ WHERE n.id IN (`+ph+`) AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, args.
 		serverError(w, r, err)
 		return
 	}
-	paths := nodeParentPaths(s.db, aliveIDs)
-	for _, id := range ids {
-		if d, ok := byID[id]; ok {
-			d.Path = paths[id]
-			out = append(out, d)
-		}
+	paths := nodeParentPaths(s.roDB(), aliveIDs)
+	for i := range out {
+		out[i].Path = paths[out[i].ID]
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) addPin(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.loadNode(s.db, id); err != nil {
-		httpError(w, http.StatusNotFound, "节点不存在")
-		return
-	}
-	ids := s.readPinIDs()
-	ids = slices.DeleteFunc(ids, func(x string) bool { return x == id })
-	ids = append([]string{id}, ids...)
-	if len(ids) > 100 {
-		ids = ids[:100]
-	}
-	if err := s.writePinIDs(ids); err != nil {
-		serverError(w, r, err)
+	err := s.withTx(func(tx *sql.Tx) error {
+		n, err := s.loadNode(tx, id)
+		if err != nil || !nodeTypes[n.Type] {
+			return errStatus(http.StatusNotFound, "节点不存在")
+		}
+		var nextSort float64
+		if err := tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) - 1 FROM pins`).Scan(&nextSort); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO pins(node_id, sort, created_at) VALUES(?, ?, ?)
+ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort, created_at = excluded.created_at`, id, nextSort, now()); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM pins WHERE node_id NOT IN (SELECT node_id FROM pins ORDER BY sort ASC, created_at DESC LIMIT 100)`)
+		return err
+	})
+	if err != nil {
+		writeError(w, err, r)
 		return
 	}
 	ok(w)
 }
 
 func (s *Server) removePin(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	ids := slices.DeleteFunc(s.readPinIDs(), func(x string) bool { return x == id })
-	if err := s.writePinIDs(ids); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM pins WHERE node_id = ?`, r.PathValue("id")); err != nil {
 		serverError(w, r, err)
 		return
 	}
 	ok(w)
 }
 
-// descendantIDs returns id plus all descendants (including already-deleted ones when all=true).
+// descendantIDs returns id plus all descendants (including already-deleted ones when onlyAlive=false).
 func descendantIDs(tx *sql.Tx, id string, onlyAlive bool) ([]string, error) {
 	q := `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id`
 	if onlyAlive {
@@ -542,27 +511,35 @@ func descendantIDs(tx *sql.Tx, id string, onlyAlive bool) ([]string, error) {
 	return ids, rows.Err()
 }
 
+func softDeleteNodeTx(tx *sql.Tx, id string) error {
+	n, err := (&Server{}).loadNode(tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errStatus(http.StatusNotFound, "节点不存在")
+	} else if err != nil {
+		return err
+	}
+	ids, err := descendantIDs(tx, id, true)
+	if err != nil {
+		return err
+	}
+	t := now()
+	for _, x := range ids {
+		if _, err := tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = ? WHERE id = ?`, t, boolInt(x == id), x); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id = ?`, x); err != nil {
+			return err
+		}
+	}
+	return touchRepo(tx, n.RepoID, t)
+}
+
 func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.withTx(func(tx *sql.Tx) error {
-		if _, err := s.loadNode(tx, id); errors.Is(err, sql.ErrNoRows) {
-			return errStatus(http.StatusNotFound, "节点不存在")
-		} else if err != nil {
-			return err
-		}
-		ids, err := descendantIDs(tx, id, true)
-		if err != nil {
-			return err
-		}
-		t := now()
-		for _, x := range ids {
-			if _, err := tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = ? WHERE id = ?`, t, boolInt(x == id), x); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, id) }); err != nil {
 		writeError(w, err, r)
 		return
 	}

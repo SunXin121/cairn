@@ -151,7 +151,7 @@ func (s *Server) storeUpload(src io.Reader, name, contentType string, limit int6
 
 func (s *Server) loadAttachment(id string) (*Attachment, error) {
 	var a Attachment
-	err := s.db.QueryRow(`SELECT id, sha256, name, mime, size, created_at FROM attachments WHERE id = ?`, id).
+	err := s.roDB().QueryRow(`SELECT id, sha256, name, mime, size, created_at FROM attachments WHERE id = ?`, id).
 		Scan(&a.ID, &a.SHA256, &a.Name, &a.Mime, &a.Size, &a.CreatedAt)
 	if err != nil {
 		return nil, err

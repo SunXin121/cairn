@@ -57,6 +57,9 @@ func TestRepoIconAttachmentCleanup(t *testing.T) {
 			if code, _ := e.raw(newClient(), "GET", iconURL, nil); code != http.StatusNotFound {
 				t.Fatalf("cleared icon retained: %d", code)
 			}
+			if code, saved := e.do(e.admin, "PATCH", "/api/repos/"+repoID, map[string]string{"icon": "lucide:book"}); code != http.StatusOK || saved["icon"] != "lucide:book" {
+				t.Fatalf("set lucide icon: %d %v", code, saved)
+			}
 		})
 	}
 }

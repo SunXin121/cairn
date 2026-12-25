@@ -308,7 +308,7 @@ func mcpToolCatalog() []mcpToolDef {
 		},
 		{
 			Name:        "get_repo_tree",
-			Description: "获取指定知识库的目录树（分组文件夹、文档、多维表格）。",
+			Description: "获取指定知识库的目录树（文档与多维表格，支持多级嵌套）。",
 			Scope:       ScopeMCPRead,
 			Annotations: ro,
 			InputSchema: map[string]any{
@@ -392,7 +392,7 @@ func mcpToolCatalog() []mcpToolDef {
 		},
 		{
 			Name:        "create_node",
-			Description: "在知识库中新建文档（doc）、分组文件夹（group）或多维表格（table）。",
+			Description: "在知识库中新建文档（doc）或多维表格（table），可挂载在任意父节点下。",
 			Scope:       ScopeMCPWrite,
 			Annotations: rw,
 			InputSchema: map[string]any{
@@ -400,7 +400,7 @@ func mcpToolCatalog() []mcpToolDef {
 				"properties": map[string]any{
 					"repo_id":   map[string]any{"type": "string", "description": "知识库 ID"},
 					"parent_id": map[string]any{"type": "string", "description": "可选：父节点 ID（为空则在根目录）"},
-					"type":      map[string]any{"type": "string", "enum": []string{"doc", "group", "table"}, "description": "节点类型（默认 doc）"},
+					"type":      map[string]any{"type": "string", "enum": []string{"doc", "table"}, "description": "节点类型（默认 doc）"},
 					"title":     map[string]any{"type": "string", "description": "标题"},
 					"markdown":  map[string]any{"type": "string", "description": "初始 Markdown 内容（仅 doc 有效）"},
 				},
@@ -427,7 +427,7 @@ func mcpToolCatalog() []mcpToolDef {
 		},
 		{
 			Name:        "move_or_rename_node",
-			Description: "重命名节点或将其移动到新的父分组/排序位置。",
+			Description: "重命名节点或将其移动到新的父节点/排序位置。",
 			Scope:       ScopeMCPWrite,
 			Annotations: rw,
 			InputSchema: map[string]any{
@@ -612,12 +612,12 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		if id == "" {
 			return mcpToolError("请提供文档或节点 ID"), 0, ""
 		}
-		n, err := s.loadNode(s.db, id)
-		if err != nil {
+		n, err := s.loadNode(s.roDB(), id)
+		if err != nil || !nodeTypes[n.Type] {
 			return mcpToolError("节点不存在或已被删除"), 0, ""
 		}
 		if n.Type == "table" {
-			t, err := s.loadTableData(s.db, id)
+			t, err := s.loadTableData(s.roDB(), id)
 			if err != nil {
 				return mcpToolError("读取表格失败"), 0, ""
 			}
@@ -662,7 +662,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		}), 0, ""
 
 	case "list_repos":
-		rows, err := s.db.Query(`SELECT r.id, r.name, r.description, r.icon, r.sort, r.created_at, r.updated_at,
+		rows, err := s.roDB().Query(`SELECT r.id, r.name, r.description, r.icon, r.sort, r.created_at, r.updated_at,
   (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
 FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		if err != nil {
@@ -708,7 +708,7 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 			return mcpToolError("请提供 node_id"), 0, ""
 		}
 		backlinks := []Backlink{}
-		err := scanRows(s.db, func(rows *sql.Rows) error {
+		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 			var b Backlink
 			var md string
 			if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
@@ -727,7 +727,7 @@ WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 			return mcpToolError("读取反向链接失败"), 0, ""
 		}
 		outlinks := []NodeRef{}
-		_ = scanRows(s.db, func(rows *sql.Rows) error {
+		_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
 			var n NodeRef
 			if err := rows.Scan(&n.ID, &n.RepoID, &n.RepoName, &n.Type, &n.Title, &n.UpdatedAt); err != nil {
 				return err
@@ -752,7 +752,7 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 			limit = 20
 		}
 		versions := []Version{}
-		err := scanRows(s.db, func(rows *sql.Rows) error {
+		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 			var v Version
 			if err := rows.Scan(&v.ID, &v.NodeID, &v.Title, &v.Size, &v.CreatedAt); err != nil {
 				return err
@@ -779,7 +779,7 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 			limit = 50
 		}
 		offset := max(0, in.Offset)
-		t, total, err := s.loadTableDataPage(s.db, in.TableID, offset, limit)
+		t, total, err := s.loadTableDataPage(s.roDB(), in.TableID, offset, limit)
 		if err != nil {
 			return mcpToolError("多维表格不存在"), 0, ""
 		}
@@ -844,7 +844,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		err := s.withTx(func(tx *sql.Tx) error {
 			if in.ParentID != nil {
 				p, err := s.loadNode(tx, *in.ParentID)
-				if err != nil || p.RepoID != in.RepoID {
+				if err != nil || p.RepoID != in.RepoID || !nodeTypes[p.Type] {
 					return errors.New("父节点不存在")
 				}
 			}
@@ -932,10 +932,10 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			if err := renameLinks(tx, in.DocID, n.Type, oldTitle, n.Title); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, n.Title, updatedAt, in.DocID); err != nil {
+			if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, n.Title, updatedAt, in.DocID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, updated_at = ? WHERE node_id = ?`, md, updatedAt, in.DocID); err != nil {
+			if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, md, updatedAt, in.DocID); err != nil {
 				return err
 			}
 			if err := indexDoc(tx, in.DocID, n.Title, md, updatedAt); err != nil {
@@ -993,7 +993,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 					pStr := strings.TrimSpace(*in.ParentID)
 					targetParent = &pStr
 					p, err := s.loadNode(tx, pStr)
-					if err != nil || p.RepoID != n.RepoID {
+					if err != nil || p.RepoID != n.RepoID || !nodeTypes[p.Type] {
 						return errors.New("目标父节点不存在或不在同一知识库")
 					}
 					for cur := p; cur != nil; {
@@ -1025,7 +1025,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 
 	case "list_trash":
 		items := []TrashItem{}
-		err := scanRows(s.db, func(rows *sql.Rows) error {
+		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 			it := TrashItem{Kind: "repo", Type: "repo"}
 			if err := rows.Scan(&it.ID, &it.Title, &it.DeletedAt); err != nil {
 				return err
@@ -1035,7 +1035,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			return nil
 		}, `SELECT id, name, deleted_at FROM repos WHERE deleted_at IS NOT NULL`)
 		if err == nil {
-			err = scanRows(s.db, func(rows *sql.Rows) error {
+			err = scanRows(s.roDB(), func(rows *sql.Rows) error {
 				it := TrashItem{Kind: "node"}
 				if err := rows.Scan(&it.ID, &it.Type, &it.Title, &it.RepoID, &it.RepoName, &it.DeletedAt); err != nil {
 					return err
@@ -1058,22 +1058,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.NodeID) == "" {
 			return mcpToolError("请提供 node_id"), 0, ""
 		}
-		err := s.withTx(func(tx *sql.Tx) error {
-			if _, err := s.loadNode(tx, in.NodeID); err != nil {
-				return errors.New("节点不存在")
-			}
-			ids, err := descendantIDs(tx, in.NodeID, true)
-			if err != nil {
-				return err
-			}
-			t := now()
-			for _, x := range ids {
-				if _, err := tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = ? WHERE id = ?`, t, boolInt(x == in.NodeID), x); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+		err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, in.NodeID) })
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
@@ -1109,7 +1094,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 
 func (s *Server) mcpListResources() ([]map[string]any, error) {
 	out := []map[string]any{}
-	err := scanRows(s.db, func(rows *sql.Rows) error {
+	err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 		var id, name, desc string
 		if err := rows.Scan(&id, &name, &desc); err != nil {
 			return err
@@ -1125,7 +1110,7 @@ func (s *Server) mcpListResources() ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = scanRows(s.db, func(rows *sql.Rows) error {
+	err = scanRows(s.roDB(), func(rows *sql.Rows) error {
 		var id, title, repoName string
 		if err := rows.Scan(&id, &title, &repoName); err != nil {
 			return err

@@ -484,7 +484,7 @@ func (l *linkSync) unpair(id string, options string) error {
 
 // withLinked attaches the linked tables used to render link / lookup / rollup values.
 func (s *Server) withLinked(t *TableData) *TableData {
-	linked := s.linkedTables(s.db, t)
+	linked := s.linkedTables(s.roDB(), t)
 	all := map[string]*TableData{t.ID: t}
 	for id, lt := range linked {
 		all[id] = lt

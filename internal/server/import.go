@@ -3,9 +3,10 @@ package server
 // Importing markdown (导入): one or many .md files, a folder (each file sent with its
 // relative path), or a zip such as the one exportRepo writes.
 //
-//   - Folders become groups; when a.md sits next to a folder a/, the folder's documents
-//     become children of a.md instead (the layout exportRepo writes). Folders without any
-//     markdown in them (assets/, images/) are not created.
+//   - Folders without a matching .md become parent doc pages with empty markdown; when
+//     a.md sits next to a folder a/, the folder's documents become children of a.md
+//     instead (the layout exportRepo writes). Folders without any markdown in them
+//     (assets/, images/) are not created.
 //   - Relative links between imported files become document links, so backlinks work;
 //     referenced images and other files become attachments. Obsidian [[wikilinks]] and
 //     ![[embeds]] are resolved by file name.
@@ -242,7 +243,7 @@ func decodeText(b []byte) string {
 
 type importNode struct {
 	id       string
-	typ      string // doc | group
+	typ      string // doc
 	title    string
 	name     string // for ordering
 	file     *importFile
@@ -291,7 +292,7 @@ func planImport(set *importSet) ([]*importNode, map[*importFile]*importNode) {
 		}
 		parent := dir(path.Dir(d))
 		base := path.Base(d)
-		n := &importNode{id: newID(), typ: "group", title: importTitle(base), name: base}
+		n := &importNode{id: newID(), typ: "doc", title: importTitle(base), name: base}
 		byKey[d] = n
 		attach(parent, n)
 		return n
@@ -301,9 +302,9 @@ func planImport(set *importSet) ([]*importNode, map[*importFile]*importNode) {
 		stem := path.Base(key)
 		n := byKey[key]
 		switch {
-		case n != nil && n.typ == "group" && n.file == nil:
+		case n != nil && n.file == nil:
 			// a folder named like this file: the folder's documents are its children
-			n.typ, n.file = "doc", f
+			n.file = f
 		default:
 			parent := dir(path.Dir(key))
 			n = &importNode{id: newID(), typ: "doc", title: importTitle(stem), name: stem, file: f}
@@ -730,8 +731,8 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parentID != nil {
-		p, err := s.loadNode(s.db, *parentID)
-		if err != nil || p.RepoID != repoID {
+		p, err := s.loadNode(s.roDB(), *parentID)
+		if err != nil || p.RepoID != repoID || !nodeTypes[p.Type] {
 			httpError(w, http.StatusBadRequest, "导入位置不存在")
 			return
 		}
@@ -757,7 +758,7 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 	t := now()
 	err = s.withTx(func(tx *sql.Tx) error {
 		if parentID != nil {
-			if p, err := s.loadNode(tx, *parentID); err != nil || p.RepoID != repoID {
+			if p, err := s.loadNode(tx, *parentID); err != nil || p.RepoID != repoID || !nodeTypes[p.Type] {
 				return errStatus(http.StatusBadRequest, "导入位置不存在")
 			}
 		}
@@ -768,25 +769,21 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 		var insert func(parent *string, list []*importNode, base float64) error
 		insert = func(parent *string, list []*importNode, base float64) error {
 			for i, in := range list {
-				n := Node{ID: in.id, RepoID: repoID, ParentID: parent, Type: in.typ, Title: in.title, Sort: base + float64(i+1), CreatedAt: t, UpdatedAt: t}
+				n := Node{ID: in.id, RepoID: repoID, ParentID: parent, Type: "doc", Title: in.title, Sort: base + float64(i+1), CreatedAt: t, UpdatedAt: t}
 				if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
 					n.ID, n.RepoID, n.ParentID, n.Type, n.Title, n.Sort, n.CreatedAt, n.UpdatedAt); err != nil {
 					return err
 				}
-				if in.typ == "doc" {
-					md := contents[in]
-					if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`, n.ID, md, t); err != nil {
-						return err
-					}
-					if err := indexDoc(tx, n.ID, n.Title, md, t); err != nil {
-						return err
-					}
-					res.Docs++
-					if res.First == nil {
-						res.First = &n
-					}
-				} else {
-					res.Groups++
+				md := contents[in]
+				if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`, n.ID, md, t); err != nil {
+					return err
+				}
+				if err := indexDoc(tx, n.ID, n.Title, md, t); err != nil {
+					return err
+				}
+				res.Docs++
+				if res.First == nil {
+					res.First = &n
 				}
 				if err := insert(&n.ID, in.children, 0); err != nil {
 					return err

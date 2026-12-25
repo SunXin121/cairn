@@ -22,8 +22,8 @@ const (
 	shareCookieMaxAge = 7 * 24 * time.Hour
 )
 
-// Share is a read-only public link to a single document or table, a folder (group node,
-// with everything below it) or a whole repo.
+// Share is a read-only public link to a single document or table, a parent doc (with its
+// subtree below it), or a whole repo.
 type Share struct {
 	Token         string  `json:"token"`
 	TargetType    string  `json:"target_type"` // node | repo
@@ -47,11 +47,26 @@ type Share struct {
 
 	passwordHash string
 	passwordEnc  string
+	shareSubtree *bool
 }
 
 type shareOptions struct {
 	AllowIndexing bool   `json:"allow_indexing,omitempty"`
 	PasswordEnc   string `json:"password_enc,omitempty"`
+	ShareSubtree  *bool  `json:"share_subtree,omitempty"`
+}
+
+func (sh *Share) subtreeEnabled() bool {
+	return sh.shareSubtree == nil || *sh.shareSubtree
+}
+
+func (s *Server) shareHasChildren(sh *Share) bool {
+	if sh.TargetType != "node" || !sh.subtreeEnabled() {
+		return false
+	}
+	var exists int
+	err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM nodes WHERE parent_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL)`, sh.TargetID).Scan(&exists)
+	return err == nil && exists == 1
 }
 
 func (s *Server) sharePasswordKey() []byte {
@@ -136,6 +151,7 @@ func (s *Server) scanShare(row rowScanner) (*Share, error) {
 	sh.Enabled, sh.TargetAlive, sh.HasPassword = enabled == 1, alive == 1, sh.passwordHash != ""
 	sh.AllowIndexing = opts.AllowIndexing && !sh.HasPassword
 	sh.passwordEnc = opts.PasswordEnc
+	sh.shareSubtree = opts.ShareSubtree
 	if sh.HasPassword && sh.passwordEnc != "" {
 		sh.Password = s.decryptSharePassword(sh.passwordEnc)
 	}
@@ -143,7 +159,7 @@ func (s *Server) scanShare(row rowScanner) (*Share, error) {
 }
 
 func (s *Server) loadShare(token string) (*Share, error) {
-	return s.scanShare(s.db.QueryRow(shareSelect+` WHERE s.token = ?`, token))
+	return s.scanShare(s.roDB().QueryRow(shareSelect+` WHERE s.token = ?`, token))
 }
 
 // ---------- admin API ----------
@@ -155,7 +171,7 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 		q += ` WHERE s.target_type = ? AND s.target_id = ?`
 		args = append(args, tt, tid)
 	}
-	rows, err := s.db.Query(q+` ORDER BY s.created_at DESC`, args...)
+	rows, err := s.roDB().Query(q+` ORDER BY s.created_at DESC`, args...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -183,6 +199,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		TargetID      string  `json:"target_id"`
 		Password      string  `json:"password"`
 		AllowIndexing bool    `json:"allow_indexing"`
+		ShareSubtree  *bool   `json:"share_subtree"`
 		ExpiresAt     *int64  `json:"expires_at"`
 		ViewID        *string `json:"view_id"`
 	}
@@ -192,13 +209,13 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	}
 	switch in.TargetType {
 	case "node":
-		n, err := s.loadNode(s.db, in.TargetID)
+		n, err := s.loadNode(s.roDB(), in.TargetID)
 		if err != nil {
 			httpError(w, http.StatusNotFound, "文档不存在")
 			return
 		}
 		if !nodeTypes[n.Type] {
-			httpError(w, http.StatusBadRequest, "只能分享文档、多维表格、分组或知识库")
+			httpError(w, http.StatusBadRequest, "只能分享文档、多维表格或知识库")
 			return
 		}
 		if in.ViewID != nil && (*in.ViewID == "" || n.Type != "table") {
@@ -229,7 +246,11 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		hash = h
 		pwEnc = enc
 	}
-	optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: in.AllowIndexing && hash == "", PasswordEnc: pwEnc})
+	optsRaw, _ := json.Marshal(shareOptions{
+		AllowIndexing: in.AllowIndexing && hash == "",
+		PasswordEnc:   pwEnc,
+		ShareSubtree:  in.ShareSubtree,
+	})
 	t := now()
 	token := randString(22)
 	if in.TargetType != "node" {
@@ -248,7 +269,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, sh)
 }
 
-// updateShare accepts any subset of {password, expires_at, enabled, view_id, allow_indexing}.
+// updateShare accepts any subset of {password, expires_at, enabled, view_id, allow_indexing, share_subtree}.
 // password "" removes the password; expires_at null makes the link permanent.
 func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
@@ -267,6 +288,7 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	hasPw := cur.HasPassword
 	pwEnc := cur.passwordEnc
 	allowIdx := cur.AllowIndexing
+	shareSub := cur.shareSubtree
 	optsChanged := false
 	if raw, ok := in["password"]; ok {
 		var pw string
@@ -311,8 +333,17 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 		allowIdx = idx && !hasPw
 		optsChanged = true
 	}
+	if raw, ok := in["share_subtree"]; ok {
+		var sub *bool
+		if json.Unmarshal(raw, &sub) != nil {
+			httpError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		shareSub = sub
+		optsChanged = true
+	}
 	if optsChanged {
-		optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: allowIdx, PasswordEnc: pwEnc})
+		optsRaw, _ := json.Marshal(shareOptions{AllowIndexing: allowIdx, PasswordEnc: pwEnc, ShareSubtree: shareSub})
 		sets, args = append(sets, "options = ?"), append(args, string(optsRaw))
 	}
 	if raw, ok := in["expires_at"]; ok {
@@ -508,11 +539,12 @@ func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out["repo"] = map[string]any{"name": repo.Name, "description": repo.Description, "updated_at": repo.UpdatedAt}
-	} else if sh.NodeType == "group" {
-		out["node_type"] = sh.NodeType
 	} else {
 		out["doc_id"] = sh.TargetID
 		out["node_type"] = sh.NodeType
+		if s.shareHasChildren(sh) {
+			out["has_children"] = true
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -522,8 +554,7 @@ func (s *Server) shareTree(w http.ResponseWriter, r *http.Request) {
 	if sh == nil {
 		return
 	}
-	folder := sh.TargetType == "node" && sh.NodeType == "group"
-	if sh.TargetType != "repo" && !folder {
+	if sh.TargetType != "repo" && !sh.subtreeEnabled() {
 		httpError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -532,8 +563,12 @@ func (s *Server) shareTree(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	if folder {
+	if sh.TargetType == "node" {
 		nodes = subtree(nodes, sh.TargetID)
+		if len(nodes) == 0 {
+			httpError(w, http.StatusNotFound, "not found")
+			return
+		}
 	}
 	out := make([]publicNode, 0, len(nodes))
 	for _, n := range nodes {
@@ -543,7 +578,7 @@ func (s *Server) shareTree(w http.ResponseWriter, r *http.Request) {
 }
 
 // subtree keeps the nodes below root (in their order), with root's children made
-// top-level: a shared folder shows as a tree of its own.
+// top-level: a shared parent doc shows its descendants as a clean tree.
 func subtree(nodes []Node, root string) []Node {
 	kids := map[string][]int{}
 	for i, n := range nodes {
@@ -574,15 +609,16 @@ func subtree(nodes []Node, root string) []Node {
 }
 
 // shareScope is an SQL condition on `n` (a nodes row) selecting the nodes the share
-// exposes: the shared node, everything below a shared folder, or a shared repo's nodes.
+// exposes: the shared node (plus its subtree when subtree sharing is enabled), or a shared repo's nodes.
 func shareScope(sh *Share) (string, []any) {
 	switch {
 	case sh.TargetType == "repo":
-		return `n.repo_id = ?`, []any{sh.TargetID}
-	case sh.NodeType == "group":
-		return `n.id IN (WITH RECURSIVE sub(id) AS (
-  SELECT id FROM nodes WHERE parent_id = ? AND deleted_at IS NULL
-  UNION ALL SELECT x.id FROM nodes x JOIN sub ON x.parent_id = sub.id WHERE x.deleted_at IS NULL
+		return `n.repo_id = ? AND n.type IN ('doc', 'table')`, []any{sh.TargetID}
+	case sh.TargetType == "node" && sh.subtreeEnabled():
+		return `n.type IN ('doc', 'table') AND n.id IN (WITH RECURSIVE sub(id) AS (
+  SELECT ?
+  UNION ALL
+  SELECT x.id FROM nodes x JOIN sub ON x.parent_id = sub.id WHERE x.type IN ('doc', 'table') AND x.deleted_at IS NULL
 ) SELECT id FROM sub)`, []any{sh.TargetID}
 	default:
 		return `n.id = ?`, []any{sh.TargetID}
@@ -593,7 +629,7 @@ func shareScope(sh *Share) (string, []any) {
 func (s *Server) shareCovers(sh *Share, id string) bool {
 	cond, args := shareScope(sh)
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes n WHERE n.id = ? AND n.deleted_at IS NULL AND `+cond, append([]any{id}, args...)...).Scan(&n)
+	err := s.roDB().QueryRow(`SELECT COUNT(*) FROM nodes n WHERE n.id = ? AND n.deleted_at IS NULL AND `+cond, append([]any{id}, args...)...).Scan(&n)
 	return err == nil && n > 0
 }
 
@@ -615,14 +651,14 @@ func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 }
 
 // shareTable serves a table visible through the share: the shared table itself, any
-// table of a shared repo or folder, or a table embedded in a shared document.
+// table of a shared repo or parent doc subtree, or a table embedded in a shared document.
 func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 	sh := s.activeShare(w, r, true)
 	if sh == nil {
 		return
 	}
 	id := r.PathValue("id")
-	t, err := s.loadTableData(s.db, id)
+	t, err := s.loadTableData(s.roDB(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
@@ -650,7 +686,7 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"id": t.ID, "title": t.Title, "updated_at": t.UpdatedAt,
 		"fields": t.Fields, "views": t.Views, "records": t.Records}
 	// linked tables: only the fields and records the computed fields read
-	if linked := s.linkedTables(s.db, t); len(linked) > 0 {
+	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
 		if err := s.restrictLinkedShare(sh, linked); err != nil {
 			if errors.Is(err, errShareView) {
 				httpError(w, http.StatusUnprocessableEntity, errShareView.Error())

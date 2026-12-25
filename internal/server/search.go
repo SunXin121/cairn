@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	reDrawingBlock = regexp.MustCompile("(?s)```(?:excalidraw|drawio|mindmap|table)\\n.*?\\n```")
+	reDrawingBlock = regexp.MustCompile("(?s)```(?:excalidraw|drawio|table)\\n.*?\\n```")
 	reMdURL        = regexp.MustCompile(`\]\([^)]*\)`)
 )
 
@@ -55,7 +55,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		for i := range hits {
 			ids[i] = hits[i].ID
 		}
-		paths := nodeParentPaths(s.db, ids)
+		paths := nodeParentPaths(s.roDB(), ids)
 		for i := range hits {
 			hits[i].Path = paths[hits[i].ID]
 		}
@@ -85,7 +85,7 @@ func minTermLen(q string) int {
 }
 
 const searchJoin = ` JOIN nodes n ON n.id = f.node_id JOIN repos r ON r.id = n.repo_id
-WHERE n.deleted_at IS NULL AND r.deleted_at IS NULL`
+WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL`
 
 func (s *Server) searchFTS(q, repoID, nodeType string) ([]SearchHit, error) {
 	var terms []string
@@ -102,7 +102,7 @@ func (s *Server) searchFTS(q, repoID, nodeType string) ([]SearchHit, error) {
 		extra += ` AND n.type = ?`
 		args = append(args, nodeType)
 	}
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
   snippet(docs_fts, 2, char(1), char(2), '…', 24), n.updated_at
 FROM docs_fts f`+searchJoin+` AND docs_fts MATCH ?`+extra+` ORDER BY bm25(docs_fts, 0, 8, 1) LIMIT 50`, args...)
 	if err != nil {
@@ -158,7 +158,7 @@ func (s *Server) searchLike(q, repoID, nodeType string) ([]SearchHit, error) {
 	// instead of transferring 50 multi-megabyte document bodies into Go heap memory!
 	queryArgs := append([]any{terms[0], terms[0]}, args...)
 	queryArgs = append(queryArgs, firstLike)
-	rows, err := s.db.Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.type,
   CASE
     WHEN instr(lower(f.body), lower(?)) > 80 THEN '…' || substr(f.body, instr(lower(f.body), lower(?)) - 60, 220)
     ELSE substr(f.body, 1, 240)

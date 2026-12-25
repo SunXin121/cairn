@@ -252,20 +252,20 @@ func TestShareFolder(t *testing.T) {
 		_, n := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "parent_id": parent, "type": typ, "title": title, "markdown": md})
 		return n["id"].(string)
 	}
-	folder := mk(nil, "group", "F", "")
-	inDoc := mk(folder, "doc", "in", "```plantuml\n@startuml\nA -> B\n@enduml\n```")
-	sub := mk(folder, "group", "S", "")
-	deep := mk(sub, "doc", "deep", "")
+	folder := mk(nil, "doc", "F", "Parent overview")
+	inDoc := mk(folder, "doc", "in", "```mermaid\ngraph TD;\nA-->B;\n```")
+	sub := mk(folder, "doc", "S", "")
+	deep := mk(sub, "doc", "deep", "deep content")
 	table := mk(sub, "table", "T", "")
 
 	_, sh := e.do(e.admin, "POST", "/api/shares", map[string]any{"target_type": "node", "target_id": folder})
 	token, _ := sh["token"].(string)
-	if token == "" || sh["node_type"] != "group" {
-		t.Fatalf("create folder share: %v", sh)
+	if token == "" || sh["node_type"] != "doc" {
+		t.Fatalf("create parent doc share: %v", sh)
 	}
 	v := newClient()
 	code, info := e.do(v, "GET", "/api/s/"+token, nil)
-	if code != 200 || info["node_type"] != "group" || info["title"] != "F" {
+	if code != 200 || info["node_type"] != "doc" || info["doc_id"] != folder || info["has_children"] != true || info["title"] != "F" {
 		t.Fatalf("info: %d %v", code, info)
 	}
 	_, raw := e.raw(v, "GET", "/api/s/"+token+"/tree", nil)
@@ -278,39 +278,38 @@ func TestShareFolder(t *testing.T) {
 	if len(tree) != 4 || parents[inDoc] != nil || parents[sub] != nil || parents[deep] == nil || *parents[deep] != sub {
 		t.Fatalf("tree: %s", raw)
 	}
-	for _, id := range []string{inDoc, deep} {
+	for _, id := range []string{folder, inDoc, sub, deep} {
 		if code, _ := e.do(v, "GET", "/api/s/"+token+"/docs/"+id, nil); code != 200 {
-			t.Fatalf("doc in folder: %d", code)
+			t.Fatalf("doc in parent share (%s): %d", id, code)
 		}
 	}
 	if code, _ := e.do(v, "GET", "/api/s/"+token+"/tables/"+table, nil); code != 200 {
-		t.Fatalf("table in folder: %d", code)
+		t.Fatalf("table in parent share: %d", code)
 	}
 	if code, _ := e.do(v, "GET", "/api/s/"+token+"/docs/"+outside, nil); code != 404 {
-		t.Fatalf("doc outside the folder leaked: %d", code)
+		t.Fatalf("doc outside the parent share leaked: %d", code)
 	}
-	if ok, _ := e.srv.shareHasText(e.srv.mustShare(t, token), "@startuml\nA -> B\n@enduml"); !ok {
-		t.Fatal("plantuml in a folder doc not covered")
-	}
-	// moving a doc out of the folder takes it out of the share
+	// moving a doc out of the parent subtree takes it out of the share
 	e.do(e.admin, "POST", "/api/nodes/"+deep+"/move", map[string]any{"parent_id": nil, "sort": 99})
 	if code, _ := e.do(v, "GET", "/api/s/"+token+"/docs/"+deep, nil); code != 404 {
 		t.Fatalf("moved-out doc still shared: %d", code)
 	}
-	// deleting the folder takes the share down
+	// disabling share_subtree restricts share to the root doc alone
+	e.do(e.admin, "PATCH", "/api/shares/"+token, map[string]any{"share_subtree": false})
+	if code, _ := e.do(v, "GET", "/api/s/"+token+"/tree", nil); code != 404 {
+		t.Fatalf("single-doc mode still exposes tree: %d", code)
+	}
+	if code, _ := e.do(v, "GET", "/api/s/"+token+"/docs/"+inDoc, nil); code != 404 {
+		t.Fatalf("single-doc mode still exposes child doc: %d", code)
+	}
+	if code, _ := e.do(v, "GET", "/api/s/"+token+"/docs/"+folder, nil); code != 200 {
+		t.Fatalf("single-doc mode broke root doc: %d", code)
+	}
+	// deleting the parent doc takes the share down
 	e.do(e.admin, "DELETE", "/api/nodes/"+folder, nil)
 	if code, _ := e.do(v, "GET", "/api/s/"+token, nil); code != 404 {
-		t.Fatalf("share of deleted folder: %d", code)
+		t.Fatalf("share of deleted parent doc: %d", code)
 	}
-}
-
-func (s *Server) mustShare(t *testing.T, token string) *Share {
-	t.Helper()
-	sh, err := s.loadShare(token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sh
 }
 
 func TestAttachmentCleanup(t *testing.T) {
@@ -357,13 +356,13 @@ func TestAttachmentCleanup(t *testing.T) {
 func TestPortableMarkdown(t *testing.T) {
 	e := newEnv(t)
 	svg := e.upload("diagram.svg", "<svg/>")
-	md := "a\n\n```drawio\n{\"scene\":\"x\",\"svg\":\"" + svg + "\"}\n```\n\n```mindmap\n{\"new\":\"1\"}\n```"
+	md := "a\n\n```drawio\n{\"scene\":\"x\",\"svg\":\"" + svg + "\"}\n```\n\n```excalidraw\n{\"new\":\"1\"}\n```"
 	out := e.srv.portableMarkdown(md)
 	if !strings.Contains(out, "![流程图](/files/"+svg+"/diagram.svg)") {
 		t.Fatalf("drawio not converted: %s", out)
 	}
-	if strings.Contains(out, "mindmap") || strings.Contains(out, "\"new\"") {
-		t.Fatalf("empty mindmap should be dropped: %s", out)
+	if strings.Contains(out, "excalidraw") || strings.Contains(out, "\"new\"") {
+		t.Fatalf("empty excalidraw block should be dropped: %s", out)
 	}
 }
 
@@ -433,7 +432,7 @@ func TestExportDocZip(t *testing.T) {
 	md := "```drawio\r\n{\"scene\":\"x\",\"svg\":\"" + svg1 + "\"}\r\n```\n\n" +
 		"```excalidraw \n{\"svg\":\"" + svg2 + "\"}\n```\n\n" +
 		"![p](/files/" + img + "/my%20photo%20(1).png) and [again](http://example.com/files/" + img + "/x.png)\n\n" +
-		"```mindmap\n{\"new\":\"1\"}\n```\n"
+		"```drawio\n{\"new\":\"1\"}\n```\n"
 	_, docID := e.repoWithDoc(md)
 	code, data := e.raw(e.admin, "GET", "/api/docs/"+docID+"/export", nil)
 	if code != 200 {
@@ -454,7 +453,7 @@ func TestExportDocZip(t *testing.T) {
 			t.Fatalf("missing %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "/files/") || strings.Contains(out, "mindmap") {
+	if strings.Contains(out, "/files/") || strings.Contains(out, "\"new\"") {
 		t.Fatalf("server links or editor blocks left:\n%s", out)
 	}
 	if files["assets/diagram.svg"] != "<svg id=\"1\"/>" || files["assets/diagram-2.svg"] != "<svg id=\"2\"/>" || files["assets/my photo (1).png"] != "PNG" {
@@ -480,5 +479,52 @@ func TestExportRepoZip(t *testing.T) {
 	}
 	if files["assets/diagram.svg"] != "<svg/>" {
 		t.Fatalf("asset missing: %v", files)
+	}
+}
+
+func TestDualPoolWALAndBaselineSchema(t *testing.T) {
+	e := newEnv(t)
+	var userVer int
+	if err := e.srv.roDB().QueryRow(`PRAGMA user_version`).Scan(&userVer); err != nil || userVer != 1 {
+		t.Fatalf("expected clean-slate user_version=1, got %d (%v)", userVer, err)
+	}
+	var journalMode string
+	if err := e.srv.roDB().QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil || !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("expected WAL journal_mode, got %q (%v)", journalMode, err)
+	}
+	// readDB must strictly enforce query_only=1
+	if _, err := e.srv.readDB.Exec(`INSERT INTO settings(key, value) VALUES('ro_test', '1')`); err == nil {
+		t.Fatal("readDB permitted a write query despite query_only(1)")
+	}
+	// Verify all required v2 foundation tables exist
+	for _, tbl := range []string{
+		"settings", "sessions", "passkey_credentials", "totp_config", "audit_logs",
+		"repos", "nodes", "node_tags", "pins", "doc_contents", "doc_versions", "doc_links",
+		"bt_fields", "bt_views", "bt_records", "bt_record_history", "bt_forms", "bt_record_search",
+		"applied_batches", "docs_fts", "fts_pending", "attachments", "attachment_refs", "attachment_dirty",
+		"shares", "templates", "mcp_grants", "mcp_oauth_clients", "mcp_oauth_codes", "backup_runs",
+	} {
+		var cnt int
+		if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, tbl).Scan(&cnt); err != nil || cnt == 0 {
+			t.Fatalf("missing required v1 baseline table %q (%v)", tbl, err)
+		}
+	}
+	// Verify pruned legacy tables do NOT exist
+	for _, gone := range []string{"clipper_memos", "clipper_resources", "clipper_edit_sessions", "imgbed_uploads", "backup_blobs"} {
+		var cnt int
+		if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, gone).Scan(&cnt); err != nil || cnt != 0 {
+			t.Fatalf("legacy table %q still present", gone)
+		}
+	}
+
+	// Client config exposes public_site_index (default false) and omits removed legacy keys
+	code, cfg := e.do(e.admin, "GET", "/api/config", nil)
+	if code != 200 || cfg["public_site_index"] != false {
+		t.Fatalf("config: %d %v", code, cfg)
+	}
+	for _, removedKey := range []string{"imgbed", "plantuml"} {
+		if _, exists := cfg[removedKey]; exists {
+			t.Fatalf("removed key %q still in /api/config: %v", removedKey, cfg)
+		}
 	}
 }

@@ -143,7 +143,7 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 		if json.Unmarshal([]byte(strings.TrimSpace(m[1])), &e) != nil || e.Table == "" {
 			return ""
 		}
-		t, err := s.loadTableData(s.db, e.Table)
+		t, err := s.loadTableData(s.roDB(), e.Table)
 		if err != nil {
 			return ""
 		}
@@ -154,7 +154,7 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 		if restricted && restrictShareView(t, viewID) != nil {
 			return ""
 		}
-		if linked := s.linkedTables(s.db, t); len(linked) > 0 {
+		if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
 			if s.restrictLinkedShare(sh, linked) != nil {
 				return ""
 			}
@@ -176,7 +176,7 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 		}
 		return "![" + drawingAlt[m[1]] + "](" + a.URL + ")"
 	})
-	if sh.TargetType == "repo" || sh.NodeType == "group" {
+	if sh.TargetType == "repo" || s.shareHasChildren(sh) {
 		md = reNodeLink.ReplaceAllStringFunc(md, func(link string) string {
 			id := reNodeLink.FindStringSubmatch(link)[1]
 			if !s.shareCovers(sh, id) {
@@ -189,7 +189,7 @@ func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) 
 }
 
 func (s *Server) renderSharedTableMarkdown(sh *Share, tableID string, queryView string) (title string, updatedAt int64, body string, err error) {
-	t, err := s.loadTableData(s.db, tableID)
+	t, err := s.loadTableData(s.roDB(), tableID)
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -202,7 +202,7 @@ func (s *Server) renderSharedTableMarkdown(sh *Share, tableID string, queryView 
 			return "", 0, "", err
 		}
 	}
-	if linked := s.linkedTables(s.db, t); len(linked) > 0 {
+	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
 		if err := s.restrictLinkedShare(sh, linked); err != nil {
 			return "", 0, "", err
 		}
@@ -217,7 +217,7 @@ func (s *Server) shareTreeNodes(sh *Share) ([]publicNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sh.TargetType == "node" && sh.NodeType == "group" {
+	if sh.TargetType == "node" {
 		nodes = subtree(nodes, sh.TargetID)
 	}
 	out := make([]publicNode, 0, len(nodes))
@@ -232,8 +232,6 @@ func shareNodeDisplayTitle(typ, title string) string {
 		return t
 	}
 	switch typ {
-	case "group":
-		return "未命名分组"
 	case "table":
 		return "未命名表格"
 	default:
@@ -243,15 +241,16 @@ func shareNodeDisplayTitle(typ, title string) string {
 
 func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (string, int, string) {
 	origin := s.requestOrigin(r)
-	isCollection := sh.TargetType == "repo" || sh.NodeType == "group"
-	if itemID == "" && !isCollection {
+	hasKids := s.shareHasChildren(sh)
+	isCollection := sh.TargetType == "repo" || hasKids
+	if itemID == "" && sh.TargetType == "node" {
 		itemID = sh.TargetID
 	}
 	if itemID != "" {
 		if !s.shareCovers(sh, itemID) {
 			return "", http.StatusNotFound, "文档不存在"
 		}
-		n, err := s.loadNode(s.db, itemID)
+		n, err := s.loadNode(s.roDB(), itemID)
 		if err != nil {
 			return "", http.StatusNotFound, "文档不存在"
 		}
@@ -263,7 +262,7 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 			}
 			title := shareNodeDisplayTitle("doc", d.Title)
 			canonical := origin + "/s/" + sh.Token
-			if isCollection {
+			if sh.TargetType == "repo" || (sh.TargetType == "node" && d.ID != sh.TargetID) {
 				canonical += "/" + d.ID
 			}
 			body := s.sharePortableMarkdown(sh, d.Markdown, ".md")
@@ -273,10 +272,23 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 			b.WriteString("type: document\n")
 			b.WriteString("updated_at: " + yamlQuote(time.UnixMilli(d.ContentUpdatedAt).UTC().Format(time.RFC3339)) + "\n")
 			b.WriteString("url: " + yamlQuote(canonical) + "\n")
+			if hasKids && d.ID == sh.TargetID {
+				b.WriteString("llms_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms.txt") + "\n")
+				b.WriteString("llms_full_txt: " + yamlQuote(origin+"/s/"+sh.Token+"/llms-full.txt") + "\n")
+			}
 			b.WriteString("---\n\n")
 			b.WriteString("# " + title + "\n\n")
 			if body != "" {
 				b.WriteString(body + "\n")
+			}
+			if hasKids && d.ID == sh.TargetID {
+				if nodes, err := s.shareTreeNodes(sh); err == nil && len(nodes) > 0 {
+					if body != "" {
+						b.WriteString("\n")
+					}
+					b.WriteString("## 子页面\n\n")
+					writeShareTreeMarkdown(&b, nodes, origin+"/s/"+sh.Token)
+				}
 			}
 			return b.String(), http.StatusOK, ""
 		case "table":
@@ -287,7 +299,9 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 				return "", http.StatusNotFound, "表格不存在"
 			}
 			canonical := origin + "/s/" + sh.Token
-			if isCollection {
+			if isCollection && itemID != sh.TargetID {
+				canonical += "/" + itemID
+			} else if sh.TargetType == "repo" {
 				canonical += "/" + itemID
 			}
 			var b strings.Builder
@@ -305,23 +319,17 @@ func (s *Server) buildShareMarkdown(r *http.Request, sh *Share, itemID string) (
 		}
 	}
 
-	// Collection root (repo or group)
+	// Repo root
 	name := sh.Title
 	desc := ""
 	updatedAt := sh.UpdatedAt
-	if sh.TargetType == "repo" {
-		if repo, err := s.loadRepo(sh.TargetID); err == nil {
-			name = repo.Name
-			desc = repo.Description
-			updatedAt = repo.UpdatedAt
-		}
+	if repo, err := s.loadRepo(sh.TargetID); err == nil {
+		name = repo.Name
+		desc = repo.Description
+		updatedAt = repo.UpdatedAt
 	}
 	if strings.TrimSpace(name) == "" {
-		if sh.TargetType == "repo" {
-			name = "未命名知识库"
-		} else {
-			name = "未命名分组"
-		}
+		name = "未命名知识库"
 	}
 	nodes, err := s.shareTreeNodes(sh)
 	if err != nil {
@@ -363,48 +371,18 @@ func writeShareTreeMarkdown(b *strings.Builder, nodes []publicNode, shareBase st
 		indent := strings.Repeat("  ", depth)
 		for _, n := range kids[parent] {
 			title := shareNodeDisplayTitle(n.Type, n.Title)
-			if n.Type == "group" {
-				b.WriteString(fmt.Sprintf("%s- **%s**（分组）\n", indent, title))
-			} else {
-				kind := ""
-				if n.Type == "table" {
-					kind = "（多维表格）"
-				}
-				b.WriteString(fmt.Sprintf("%s- [%s](%s/%s.md)%s\n", indent, title, shareBase, n.ID, kind))
+			kind := ""
+			if n.Type == "table" {
+				kind = "（多维表格）"
 			}
+			b.WriteString(fmt.Sprintf("%s- [%s](%s/%s.md)%s\n", indent, title, shareBase, n.ID, kind))
 			walk(n.ID, depth+1)
 		}
 	}
 	walk("", 0)
 }
 
-func (s *Server) shareRootMarkdownAPI(w http.ResponseWriter, r *http.Request) {
-	sh := s.activeShare(w, r, true)
-	if sh == nil {
-		return
-	}
-	md, status, msg := s.buildShareMarkdown(r, sh, "")
-	if status != http.StatusOK {
-		httpError(w, status, msg)
-		return
-	}
-	writeMarkdown(w, sh, md)
-}
-
-func (s *Server) shareNodeMarkdownAPI(w http.ResponseWriter, r *http.Request) {
-	sh := s.activeShare(w, r, true)
-	if sh == nil {
-		return
-	}
-	md, status, msg := s.buildShareMarkdown(r, sh, r.PathValue("id"))
-	if status != http.StatusOK {
-		httpError(w, status, msg)
-		return
-	}
-	writeMarkdown(w, sh, md)
-}
-
-// shareLLMsTxt implements the llms.txt convention for a shared repo, folder, doc or table.
+// shareLLMsTxt implements the llms.txt convention for a shared repo, parent doc, doc or table.
 func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	sh := s.activeShare(w, r, true)
 	if sh == nil {
@@ -413,7 +391,7 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	origin := s.requestOrigin(r)
 	shareBase := origin + "/s/" + sh.Token
 	var b strings.Builder
-	isCollection := sh.TargetType == "repo" || sh.NodeType == "group"
+	isCollection := sh.TargetType == "repo" || s.shareHasChildren(sh)
 	if isCollection {
 		name := sh.Title
 		desc := "由 Cairn 分享的知识库目录索引。"
@@ -425,12 +403,15 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
-			name = nonEmpty(name, "未命名分组")
+			name = shareNodeDisplayTitle(sh.NodeType, name)
 		}
 		b.WriteString("# " + name + "\n\n")
 		b.WriteString("> " + strings.ReplaceAll(desc, "\n", " ") + "\n\n")
 		b.WriteString("支持在任意文档链接后附加 `.md` 或携带 `Accept: text/markdown` 请求头获取纯 Markdown 原文；完整合并上下文请访问 `" + shareBase + "/llms-full.txt`。\n\n")
 		b.WriteString("## 文档与表格\n\n")
+		if sh.TargetType == "node" {
+			b.WriteString(fmt.Sprintf("- [%s](%s.md)\n", name, shareBase))
+		}
 		nodes, err := s.shareTreeNodes(sh)
 		if err != nil {
 			serverError(w, r, err)
@@ -453,7 +434,7 @@ func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 	if sh == nil {
 		return
 	}
-	if sh.TargetType != "repo" && sh.NodeType != "group" {
+	if sh.TargetType != "repo" && !s.shareHasChildren(sh) {
 		md, status, msg := s.buildShareMarkdown(r, sh, sh.TargetID)
 		if status != http.StatusOK {
 			httpError(w, status, msg)
@@ -474,10 +455,23 @@ func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 		if repo, err := s.loadRepo(sh.TargetID); err == nil {
 			name = nonEmpty(repo.Name, name)
 		}
+	} else {
+		name = shareNodeDisplayTitle(sh.NodeType, sh.Title)
 	}
 	var b strings.Builder
 	b.WriteString("# " + name + "（完整上下文）\n\n")
 	b.WriteString("> 来源：" + shareBase + "\n\n")
+
+	if sh.TargetType == "node" && sh.NodeType == "doc" {
+		if d, err := s.loadDoc(sh.TargetID); err == nil {
+			if body := s.sharePortableMarkdown(sh, d.Markdown, ".md"); body != "" {
+				b.WriteString("\n---\n\n")
+				b.WriteString("## " + name + "\n\n")
+				b.WriteString("URL: " + shareBase + "\n\n")
+				b.WriteString(body + "\n")
+			}
+		}
+	}
 
 	kids := map[string][]publicNode{}
 	for _, n := range nodes {
@@ -619,14 +613,15 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 		robots = "index, follow"
 	}
 
-	isCollection := sh.TargetType == "repo" || sh.NodeType == "group"
+	hasKids := s.shareHasChildren(sh)
+	isCollection := sh.TargetType == "repo" || hasKids
 	targetNodeID := itemID
-	if targetNodeID == "" && !isCollection {
+	if targetNodeID == "" && sh.TargetType == "node" {
 		targetNodeID = sh.TargetID
 	}
 
 	if targetNodeID != "" && s.shareCovers(sh, targetNodeID) {
-		if n, err := s.loadNode(s.db, targetNodeID); err == nil {
+		if n, err := s.loadNode(s.roDB(), targetNodeID); err == nil {
 			switch n.Type {
 			case "doc":
 				if d, err := s.loadDoc(targetNodeID); err == nil {
@@ -641,7 +636,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 					}
 					modISO := time.UnixMilli(d.ContentUpdatedAt).UTC().Format(time.RFC3339)
 					altMD := "/s/" + sh.Token + ".md"
-					if isCollection {
+					if sh.TargetType == "repo" || (sh.TargetType == "node" && d.ID != sh.TargetID) {
 						altMD = "/s/" + sh.Token + "/" + d.ID + ".md"
 					}
 					altLLMs := ""
@@ -685,7 +680,7 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 				desc := title + " — 由 Cairn 知识库分享的多维表格。"
 				modISO := time.UnixMilli(n.UpdatedAt).UTC().Format(time.RFC3339)
 				altMD := "/s/" + sh.Token + ".md"
-				if isCollection {
+				if sh.TargetType == "repo" || (sh.TargetType == "node" && n.ID != sh.TargetID) {
 					altMD = "/s/" + sh.Token + "/" + n.ID + ".md"
 				}
 				ld, _ := json.Marshal(map[string]any{
@@ -718,20 +713,16 @@ func (s *Server) buildShareSEOMeta(r *http.Request, token, itemID string) shareS
 		}
 	}
 
-	if isCollection {
+	if sh.TargetType == "repo" {
 		name := sh.Title
 		desc := ""
 		updatedAt := sh.UpdatedAt
-		if sh.TargetType == "repo" {
-			if repo, err := s.loadRepo(sh.TargetID); err == nil {
-				name = repo.Name
-				desc = strings.TrimSpace(repo.Description)
-				updatedAt = repo.UpdatedAt
-			}
-			name = nonEmpty(name, "未命名知识库")
-		} else {
-			name = nonEmpty(name, "未命名分组")
+		if repo, err := s.loadRepo(sh.TargetID); err == nil {
+			name = repo.Name
+			desc = strings.TrimSpace(repo.Description)
+			updatedAt = repo.UpdatedAt
 		}
+		name = nonEmpty(name, "未命名知识库")
 		nodes, _ := s.shareTreeNodes(sh)
 		docCount := 0
 		var linksHTML strings.Builder
@@ -840,7 +831,7 @@ func (s *Server) serveShareHTML(w http.ResponseWriter, r *http.Request, token, i
 
 // indexableShares returns active, non-expired, passwordless shares that opted into search indexing.
 func (s *Server) indexableShares() ([]*Share, error) {
-	rows, err := s.db.Query(shareSelect + ` WHERE s.enabled = 1 AND s.password_hash = '' ORDER BY s.updated_at DESC`)
+	rows, err := s.roDB().Query(shareSelect + ` WHERE s.enabled = 1 AND s.password_hash = '' ORDER BY s.updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -896,29 +887,31 @@ type sitemapURL struct {
 }
 
 func (s *Server) serveSitemapXML(w http.ResponseWriter, r *http.Request) {
-	origin := s.requestOrigin(r)
-	shares, err := s.indexableShares()
-	if err != nil {
-		serverError(w, r, err)
-		return
-	}
 	var urls []sitemapURL
-	for _, sh := range shares {
-		urls = append(urls, sitemapURL{
-			Loc:     origin + "/s/" + sh.Token,
-			LastMod: time.UnixMilli(sh.UpdatedAt).UTC().Format(time.RFC3339),
-		})
-		if sh.TargetType == "repo" || sh.NodeType == "group" {
-			nodes, err := s.shareTreeNodes(sh)
-			if err != nil {
-				continue
-			}
-			for _, n := range nodes {
-				if n.Type == "doc" || n.Type == "table" {
-					urls = append(urls, sitemapURL{
-						Loc:     origin + "/s/" + sh.Token + "/" + n.ID,
-						LastMod: time.UnixMilli(n.UpdatedAt).UTC().Format(time.RFC3339),
-					})
+	if s.publicSiteIndexEnabled() {
+		origin := s.requestOrigin(r)
+		shares, err := s.indexableShares()
+		if err != nil {
+			serverError(w, r, err)
+			return
+		}
+		for _, sh := range shares {
+			urls = append(urls, sitemapURL{
+				Loc:     origin + "/s/" + sh.Token,
+				LastMod: time.UnixMilli(sh.UpdatedAt).UTC().Format(time.RFC3339),
+			})
+			if sh.TargetType == "repo" || s.shareHasChildren(sh) {
+				nodes, err := s.shareTreeNodes(sh)
+				if err != nil {
+					continue
+				}
+				for _, n := range nodes {
+					if n.Type == "doc" || n.Type == "table" {
+						urls = append(urls, sitemapURL{
+							Loc:     origin + "/s/" + sh.Token + "/" + n.ID,
+							LastMod: time.UnixMilli(n.UpdatedAt).UTC().Format(time.RFC3339),
+						})
+					}
 				}
 			}
 		}
@@ -935,8 +928,12 @@ func (s *Server) serveSitemapXML(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// serveRootLLMsTxt provides site-wide discovery following https://llmstxt.org/.
+// serveRootLLMsTxt provides site-wide discovery following https://llmstxt.org/ when public_site_index == "1".
 func (s *Server) serveRootLLMsTxt(w http.ResponseWriter, r *http.Request) {
+	if !s.publicSiteIndexEnabled() {
+		http.NotFound(w, r)
+		return
+	}
 	origin := s.requestOrigin(r)
 	shares, _ := s.indexableShares()
 

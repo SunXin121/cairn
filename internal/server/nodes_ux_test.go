@@ -13,16 +13,28 @@ func TestPinsDuplicateCrossRepoMoveAndPaths(t *testing.T) {
 	_, r2 := e.do(e.admin, "POST", "/api/repos", map[string]string{"name": "归档库"})
 	repo2 := r2["id"].(string)
 
-	_, g1 := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo1, "type": "group", "title": "系统设计"})
-	groupID := g1["id"].(string)
+	_, p1 := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo1, "type": "doc", "title": "系统设计"})
+	parentID := p1["id"].(string)
 	_, d1 := e.do(e.admin, "POST", "/api/nodes", map[string]any{
 		"repo_id":   repo1,
-		"parent_id": groupID,
+		"parent_id": parentID,
 		"type":      "doc",
 		"title":     "架构方案",
 		"markdown":  "核心数据流架构说明",
 	})
 	docID := d1["id"].(string)
+
+	// Invalid legacy node types are rejected; record_doc stays hidden from sidebar tree
+	if badCode, _ := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo1, "type": "other", "title": "X"}); badCode != 400 {
+		t.Fatalf("expected 400 for unsupported node type, got %d", badCode)
+	}
+	if _, err := e.srv.db.Exec(`INSERT INTO nodes(id, repo_id, type, title, sort, created_at, updated_at) VALUES('recdoc000001', ?, 'record_doc', '行详情', 99, 1, 1)`, repo1); err != nil {
+		t.Fatalf("insert record_doc: %v", err)
+	}
+	_, treeRaw := e.raw(e.admin, "GET", "/api/repos/"+repo1+"/tree", nil)
+	if strings.Contains(string(treeRaw), "recdoc000001") {
+		t.Fatalf("record_doc leaked into sidebar tree: %s", treeRaw)
+	}
 
 	// Linking doc in repo1 pointing to docID
 	_, linker := e.do(e.admin, "POST", "/api/nodes", map[string]any{
@@ -64,7 +76,7 @@ func TestPinsDuplicateCrossRepoMoveAndPaths(t *testing.T) {
 	if code != 201 || !strings.Contains(dupDoc["title"].(string), "(副本)") {
 		t.Fatalf("duplicate doc: %d %v", code, dupDoc)
 	}
-	_, tblNode := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo1, "parent_id": groupID, "type": "table", "title": "里程碑"})
+	_, tblNode := e.do(e.admin, "POST", "/api/nodes", map[string]any{"repo_id": repo1, "parent_id": parentID, "type": "table", "title": "里程碑"})
 	tblID := tblNode["id"].(string)
 	code, dupTbl := e.do(e.admin, "POST", "/api/nodes/"+tblID+"/duplicate", nil)
 	if code != 201 || dupTbl["type"] != "table" {
@@ -72,7 +84,7 @@ func TestPinsDuplicateCrossRepoMoveAndPaths(t *testing.T) {
 	}
 
 	// 4. Cross-repo move updates subtree repo_id and rewrites incoming markdown links
-	code, _ = e.do(e.admin, "POST", "/api/nodes/"+groupID+"/move", map[string]any{"repo_id": repo2, "parent_id": nil})
+	code, _ = e.do(e.admin, "POST", "/api/nodes/"+parentID+"/move", map[string]any{"repo_id": repo2, "parent_id": nil})
 	if code != 200 {
 		t.Fatalf("cross-repo move: %d", code)
 	}
@@ -103,16 +115,16 @@ func TestDedicatedClipperAPIKey(t *testing.T) {
 	// Read-only MCP key must NOT be accepted by clipper endpoints
 	_, roRes := e.do(e.admin, "POST", "/api/mcp/keys", map[string]any{"name": "RO", "scopes": []string{"mcp:read"}})
 	roTok := roRes["token"].(string)
-	clipTestRequest(t, e, clipTestAuth(roTok), "GET", "/api/v1/notebooks", nil, 401)
+	clipReq(t, e, "Bearer "+roTok, "GET", "/api/clip/targets", nil, 401)
 
 	// Dedicated clipper:write key IS accepted by clipper endpoints and rejected once revoked
 	_, clipRes := e.do(e.admin, "POST", "/api/mcp/keys", map[string]any{"name": "Edge Clipper", "scopes": []string{"clipper:write"}})
 	clipTok := clipRes["token"].(string)
 	grantID := clipRes["grant"].(map[string]any)["id"].(string)
-	clipTestRequest(t, e, clipTestAuth(clipTok), "GET", "/api/v1/notebooks", nil, 200)
+	clipReq(t, e, "Bearer "+clipTok, "GET", "/api/clip/targets", nil, 200)
 
 	if code, _ := e.do(e.admin, "DELETE", "/api/mcp/grants/"+grantID, nil); code != 200 {
 		t.Fatalf("revoke clipper key: %d", code)
 	}
-	clipTestRequest(t, e, clipTestAuth(clipTok), "GET", "/api/v1/notebooks", nil, 401)
+	clipReq(t, e, "Bearer "+clipTok, "GET", "/api/clip/targets", nil, 401)
 }

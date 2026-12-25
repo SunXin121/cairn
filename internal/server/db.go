@@ -4,90 +4,135 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"runtime"
 
 	_ "modernc.org/sqlite"
 )
 
-// migrations are applied in order; never edit an existing entry, only append.
+// migrations holds the clean-slate Cairn v2 baseline schema (v1).
+// Future schema evolutions append new entries here in order.
 var migrations = []string{
 	`
 CREATE TABLE settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE sessions (
+  id         TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_agent TEXT NOT NULL DEFAULT '',
+  ip         TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_expires ON sessions(expires_at);
+
+CREATE TABLE passkey_credentials (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL DEFAULT '',
+  credential_id BLOB NOT NULL UNIQUE,
+  public_key    BLOB NOT NULL,
+  sign_count    INTEGER NOT NULL DEFAULT 0,
+  transports    TEXT NOT NULL DEFAULT '[]',
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER
+);
+
+CREATE TABLE totp_config (
+  id              INTEGER PRIMARY KEY CHECK(id = 1),
+  secret_enc      TEXT NOT NULL,
+  recovery_hashes TEXT NOT NULL DEFAULT '[]',
+  enabled_at      INTEGER NOT NULL
+);
+
+CREATE TABLE audit_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor      TEXT NOT NULL DEFAULT '',
+  action     TEXT NOT NULL,
+  target     TEXT NOT NULL DEFAULT '',
+  ip         TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_logs_time ON audit_logs(created_at DESC);
+
 CREATE TABLE repos (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   icon        TEXT NOT NULL DEFAULT '',
+  home_doc_id TEXT,
   sort        REAL NOT NULL DEFAULT 0,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
   deleted_at  INTEGER
 );
+
 CREATE TABLE nodes (
-  id         TEXT PRIMARY KEY,
-  repo_id    TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
-  parent_id  TEXT,
-  type       TEXT NOT NULL,
-  title      TEXT NOT NULL DEFAULT '',
-  sort       REAL NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  deleted_at INTEGER,
-  trash_root INTEGER NOT NULL DEFAULT 0
+  id                  TEXT PRIMARY KEY,
+  repo_id             TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  parent_id           TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+  type                TEXT NOT NULL CHECK(type IN ('doc','table','record_doc')),
+  title               TEXT NOT NULL DEFAULT '',
+  icon                TEXT NOT NULL DEFAULT '',
+  properties          TEXT NOT NULL DEFAULT '{}',
+  default_template_id TEXT,
+  sort                REAL NOT NULL DEFAULT 0,
+  rev                 INTEGER NOT NULL DEFAULT 1,
+  clipped             INTEGER NOT NULL DEFAULT 0,
+  source_url          TEXT NOT NULL DEFAULT '',
+  created_at          INTEGER NOT NULL,
+  updated_at          INTEGER NOT NULL,
+  deleted_at          INTEGER,
+  trash_root          INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX nodes_repo_parent ON nodes(repo_id, parent_id);
-CREATE INDEX nodes_updated ON nodes(updated_at);
+CREATE INDEX nodes_repo_parent ON nodes(repo_id, parent_id, sort);
+CREATE INDEX nodes_updated ON nodes(updated_at DESC);
+CREATE INDEX nodes_trash ON nodes(trash_root, deleted_at) WHERE deleted_at IS NOT NULL;
+
+CREATE TABLE node_tags (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  tag     TEXT NOT NULL,
+  PRIMARY KEY (node_id, tag)
+) WITHOUT ROWID;
+CREATE INDEX node_tags_tag ON node_tags(tag, node_id);
+
+CREATE TABLE pins (
+  node_id    TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  sort       REAL NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE doc_contents (
   node_id    TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
   markdown   TEXT NOT NULL DEFAULT '',
+  rev        INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL
 );
+
 CREATE TABLE doc_versions (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   node_id    TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   title      TEXT NOT NULL DEFAULT '',
   markdown   TEXT NOT NULL,
+  delta      INTEGER NOT NULL DEFAULT 0,
+  size       INTEGER NOT NULL DEFAULT 0,
+  hash       TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX doc_versions_node ON doc_versions(node_id, created_at);
-CREATE TABLE attachments (
-  id         TEXT PRIMARY KEY,
-  sha256     TEXT NOT NULL,
-  name       TEXT NOT NULL,
-  mime       TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX attachments_sha ON attachments(sha256);
-CREATE VIRTUAL TABLE docs_fts USING fts5(node_id UNINDEXED, title, body, tokenize = 'trigram');
-`,
-	// M2: read-only shares and backup bookkeeping
-	`
-CREATE TABLE shares (
-  token         TEXT PRIMARY KEY,
-  target_type   TEXT NOT NULL,
-  target_id     TEXT NOT NULL,
-  view_id       TEXT,
-  password_hash TEXT NOT NULL DEFAULT '',
-  expires_at    INTEGER,
-  enabled       INTEGER NOT NULL DEFAULT 1,
-  options       TEXT NOT NULL DEFAULT '{}',
-  view_count    INTEGER NOT NULL DEFAULT 0,
-  created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
-);
-CREATE INDEX shares_target ON shares(target_type, target_id);
-CREATE TABLE backup_blobs (
-  target TEXT NOT NULL,
-  sha256 TEXT NOT NULL,
-  PRIMARY KEY (target, sha256)
+
+CREATE TABLE doc_links (
+  src     TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  dst     TEXT NOT NULL,
+  anchor  TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (src, dst, anchor)
 ) WITHOUT ROWID;
-`,
-	// M3: bitable (多维表格). Records keep raw values keyed by field id in a JSON object;
-	// seq backs the auto-number field.
-	`
+CREATE INDEX doc_links_dst ON doc_links(dst);
+
 CREATE TABLE bt_fields (
   id            TEXT PRIMARY KEY,
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -97,136 +142,58 @@ CREATE TABLE bt_fields (
   sort          REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX bt_fields_table ON bt_fields(table_node_id, sort);
+
 CREATE TABLE bt_views (
   id            TEXT PRIMARY KEY,
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   name          TEXT NOT NULL,
-  type          TEXT NOT NULL,
+  type          TEXT NOT NULL CHECK(type IN ('grid','kanban','gallery','calendar','gantt','form','chart')),
   config        TEXT NOT NULL DEFAULT '{}',
   sort          REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX bt_views_table ON bt_views(table_node_id, sort);
+
 CREATE TABLE bt_records (
   id            TEXT PRIMARY KEY,
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  doc_id        TEXT UNIQUE REFERENCES nodes(id) ON DELETE SET NULL,
   seq           INTEGER NOT NULL,
   data          TEXT NOT NULL DEFAULT '{}',
   sort          REAL NOT NULL DEFAULT 0,
+  rev           INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX bt_records_table ON bt_records(table_node_id, sort);
-`,
-	// record change history; rows outlive their record so an undone delete keeps its log
-	`
+CREATE INDEX bt_records_table_seq ON bt_records(table_node_id, seq);
+
 CREATE TABLE bt_record_history (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   record_id     TEXT NOT NULL,
+  actor         TEXT NOT NULL DEFAULT 'admin',
   action        TEXT NOT NULL,
   changes       TEXT NOT NULL DEFAULT '[]',
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX bt_record_history_rec ON bt_record_history(record_id, id);
-`,
-	// history as deltas (versions.go) and deferred full-text indexing of long documents
-	`
-ALTER TABLE doc_versions ADD COLUMN delta INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE doc_versions ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE doc_versions ADD COLUMN hash TEXT NOT NULL DEFAULT '';
-UPDATE doc_versions SET size = length(markdown);
-CREATE TABLE fts_pending (
-  node_id TEXT PRIMARY KEY,
-  due_at  INTEGER NOT NULL
-) WITHOUT ROWID;
-`,
-	// links between documents (links.go); filled for existing documents by backfillLinks
-	`
-CREATE TABLE doc_links (
-  src TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  dst TEXT NOT NULL,
-  PRIMARY KEY (src, dst)
-) WITHOUT ROWID;
-CREATE INDEX doc_links_dst ON doc_links(dst);
-`,
-	// scheduled backups were replaced by the image host (imgbed.go): attachments already
-	// uploaded there, so exports don't upload the same file twice
-	`
-DROP TABLE backup_blobs;
-DELETE FROM settings WHERE key = 'backup_last' OR key LIKE 'backup_snapshots:%';
-CREATE TABLE imgbed_uploads (
-  target     TEXT NOT NULL,
-  sha256     TEXT NOT NULL,
-  url        TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (target, sha256)
-) WITHOUT ROWID;
-`,
-	// Browser clipper metadata; native nodes remain the source of document content.
-	`
-CREATE TABLE clipper_memos (
-  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
-  tags TEXT NOT NULL DEFAULT '[]',
-  upstream_hash TEXT NOT NULL,
-  native_hash TEXT NOT NULL,
-  native_revision INTEGER NOT NULL
+CREATE INDEX bt_record_history_table_rec ON bt_record_history(table_node_id, record_id, id);
+
+CREATE TABLE bt_forms (
+  token         TEXT PRIMARY KEY,
+  table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  view_id       TEXT REFERENCES bt_views(id) ON DELETE CASCADE,
+  title         TEXT NOT NULL DEFAULT '',
+  description   TEXT NOT NULL DEFAULT '',
+  config        TEXT NOT NULL DEFAULT '{}',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  submit_count  INTEGER NOT NULL DEFAULT 0,
+  expires_at    INTEGER,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
 );
-CREATE TABLE clipper_resources (
-  resource_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
-  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE
-);
-CREATE INDEX clipper_resources_node ON clipper_resources(node_id);
-CREATE TABLE clipper_edit_sessions (
-  id TEXT PRIMARY KEY,
-  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  revision INTEGER NOT NULL,
-  content_hash TEXT NOT NULL,
-  native_hash TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-`,
-	// Private remote MCP grants (revocable API keys + OAuth 2.1 with PKCE)
-	`
-DELETE FROM settings WHERE key = 'agent_token';
-CREATE TABLE mcp_grants (
-  id           TEXT PRIMARY KEY,
-  kind         TEXT NOT NULL,
-  name         TEXT NOT NULL,
-  client_id    TEXT NOT NULL DEFAULT '',
-  token_hash   TEXT NOT NULL UNIQUE,
-  refresh_hash TEXT NOT NULL DEFAULT '',
-  prefix       TEXT NOT NULL DEFAULT '',
-  scopes       TEXT NOT NULL,
-  created_at   INTEGER NOT NULL,
-  last_used_at INTEGER,
-  expires_at   INTEGER
-);
-CREATE INDEX mcp_grants_refresh ON mcp_grants(refresh_hash);
-CREATE TABLE mcp_oauth_clients (
-  client_id     TEXT PRIMARY KEY,
-  client_name   TEXT NOT NULL,
-  redirect_uris TEXT NOT NULL,
-  created_at    INTEGER NOT NULL
-);
-CREATE TABLE mcp_oauth_codes (
-  code_hash      TEXT PRIMARY KEY,
-  client_id      TEXT NOT NULL,
-  redirect_uri   TEXT NOT NULL,
-  code_challenge TEXT NOT NULL,
-  scopes         TEXT NOT NULL,
-  expires_at     INTEGER NOT NULL
-);
-`,
-	// Performance & footprint indexes:
-	// 1. (table_node_id, seq) index for O(1) autonumber allocation & history pruning index
-	// 2. Pre-stored backlink snippet column on doc_links to avoid scanning full doc_contents
-	// 3. Row-level incremental search text cache for Bitable records (bt_record_search)
-	// 4. Trigger-maintained attachment reference index (attachment_refs + attachment_dirty)
-	`
-CREATE INDEX IF NOT EXISTS bt_records_table_seq ON bt_records(table_node_id, seq);
-CREATE INDEX IF NOT EXISTS bt_record_history_table_rec ON bt_record_history(table_node_id, record_id, id);
-ALTER TABLE doc_links ADD COLUMN snippet TEXT NOT NULL DEFAULT '';
+CREATE INDEX bt_forms_table ON bt_forms(table_node_id);
 
 CREATE TABLE bt_record_search (
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -238,9 +205,6 @@ CREATE TABLE bt_record_search (
   PRIMARY KEY (table_node_id, record_id)
 ) WITHOUT ROWID;
 CREATE INDEX bt_record_search_dirty ON bt_record_search(table_node_id, dirty);
-
-INSERT OR IGNORE INTO bt_record_search(table_node_id, record_id, sort, seq, dirty)
-  SELECT table_node_id, id, sort, seq, 1 FROM bt_records;
 
 CREATE TRIGGER trg_bt_rec_search_ins AFTER INSERT ON bt_records BEGIN
   INSERT INTO bt_record_search(table_node_id, record_id, sort, seq, line, dirty)
@@ -265,6 +229,31 @@ CREATE TRIGGER trg_bt_field_search_del AFTER DELETE ON bt_fields BEGIN
   UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = OLD.table_node_id;
 END;
 
+CREATE TABLE applied_batches (
+  batch_id   TEXT PRIMARY KEY,
+  target_id  TEXT NOT NULL,
+  result_rev INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX applied_batches_created ON applied_batches(created_at);
+
+CREATE VIRTUAL TABLE docs_fts USING fts5(node_id UNINDEXED, title, body, tokenize = 'trigram');
+CREATE VIRTUAL TABLE records_fts USING fts5(record_id UNINDEXED, table_node_id UNINDEXED, body, tokenize = 'trigram');
+CREATE TABLE fts_pending (
+  node_id TEXT PRIMARY KEY,
+  due_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE attachments (
+  id         TEXT PRIMARY KEY,
+  sha256     TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  mime       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX attachments_sha ON attachments(sha256);
+
 CREATE TABLE attachment_refs (
   source_kind TEXT NOT NULL,
   source_id   TEXT NOT NULL,
@@ -278,15 +267,6 @@ CREATE TABLE attachment_dirty (
   source_id   TEXT NOT NULL,
   PRIMARY KEY (source_kind, source_id)
 ) WITHOUT ROWID;
-
-INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
-  SELECT 'repo', id FROM repos WHERE instr(icon, '/files/') > 0;
-INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
-  SELECT 'doc', node_id FROM doc_contents WHERE instr(markdown, '/files/') > 0 OR instr(markdown, '"scene"') > 0 OR instr(markdown, '"svg"') > 0;
-INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
-  SELECT 'ver', CAST(id AS TEXT) FROM doc_versions WHERE instr(markdown, '/files/') > 0 OR instr(markdown, '"scene"') > 0 OR instr(markdown, '"svg"') > 0;
-INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
-  SELECT 'rec', id FROM bt_records WHERE instr(data, '/files/') > 0;
 
 CREATE TRIGGER trg_att_repo_ins AFTER INSERT ON repos
 WHEN instr(NEW.icon, '/files/') > 0 BEGIN
@@ -347,23 +327,122 @@ CREATE TRIGGER trg_att_rec_del AFTER DELETE ON bt_records BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'rec' AND source_id = OLD.id;
   DELETE FROM attachment_dirty WHERE source_kind = 'rec' AND source_id = OLD.id;
 END;
+
+CREATE TABLE shares (
+  token         TEXT PRIMARY KEY,
+  slug          TEXT UNIQUE,
+  target_type   TEXT NOT NULL,
+  target_id     TEXT NOT NULL,
+  view_id       TEXT,
+  password_hash TEXT NOT NULL DEFAULT '',
+  expires_at    INTEGER,
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  options       TEXT NOT NULL DEFAULT '{}',
+  view_count    INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX shares_target ON shares(target_type, target_id);
+
+CREATE TABLE templates (
+  id          TEXT PRIMARY KEY,
+  repo_id     TEXT REFERENCES repos(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  icon        TEXT NOT NULL DEFAULT '',
+  kind        TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('doc','table')),
+  content     TEXT NOT NULL DEFAULT '',
+  properties  TEXT NOT NULL DEFAULT '{}',
+  sort        REAL NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX templates_repo ON templates(repo_id, sort);
+
+CREATE TABLE mcp_grants (
+  id           TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  client_id    TEXT NOT NULL DEFAULT '',
+  token_hash   TEXT NOT NULL UNIQUE,
+  refresh_hash TEXT NOT NULL DEFAULT '',
+  prefix       TEXT NOT NULL DEFAULT '',
+  scopes       TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  expires_at   INTEGER
+);
+CREATE INDEX mcp_grants_refresh ON mcp_grants(refresh_hash);
+
+CREATE TABLE mcp_oauth_clients (
+  client_id     TEXT PRIMARY KEY,
+  client_name   TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE mcp_oauth_codes (
+  code_hash      TEXT PRIMARY KEY,
+  client_id      TEXT NOT NULL,
+  redirect_uri   TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  scopes         TEXT NOT NULL,
+  expires_at     INTEGER NOT NULL
+);
+
+CREATE TABLE backup_runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL DEFAULT 'manual',
+  target      TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL,
+  size_bytes  INTEGER NOT NULL DEFAULT 0,
+  detail      TEXT NOT NULL DEFAULT '',
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX backup_runs_time ON backup_runs(started_at DESC);
 `,
 }
 
+// openDB opens the serialized write pool (MaxOpenConns=1, _txlock=immediate) and runs migrations.
 func openDB(dataDir string) (*sql.DB, error) {
-	path := filepath.Join(dataDir, "qingjian.db")
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)&_txlock=immediate"
+	path := filepath.ToSlash(filepath.Join(dataDir, "qingjian.db"))
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(2)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// openDualDB opens both the serialized write pool and the concurrent query_only WAL read pool.
+func openDualDB(dataDir string) (writeDB, readDB *sql.DB, err error) {
+	writeDB, err = openDB(dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := filepath.ToSlash(filepath.Join(dataDir, "qingjian.db"))
+	readDSN := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=query_only(1)&_pragma=mmap_size(268435456)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)"
+	readDB, err = sql.Open("sqlite", readDSN)
+	if err != nil {
+		writeDB.Close()
+		return nil, nil, err
+	}
+	readConns := max(4, runtime.NumCPU()*2)
+	readDB.SetMaxOpenConns(readConns)
+	readDB.SetMaxIdleConns(readConns)
+	if err := readDB.Ping(); err != nil {
+		readDB.Close()
+		writeDB.Close()
+		return nil, nil, err
+	}
+	return writeDB, readDB, nil
 }
 
 func migrate(db *sql.DB) error {
@@ -391,9 +470,16 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
+func (s *Server) roDB() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
 func (s *Server) getSetting(key string) (string, bool) {
 	var v string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	err := s.roDB().QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
 	if err != nil {
 		return "", false
 	}
@@ -403,4 +489,9 @@ func (s *Server) getSetting(key string) (string, bool) {
 func (s *Server) setSetting(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+func (s *Server) publicSiteIndexEnabled() bool {
+	v, ok := s.getSetting("public_site_index")
+	return ok && v == "1"
 }

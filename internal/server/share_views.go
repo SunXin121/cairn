@@ -39,7 +39,7 @@ func (s *Server) sharedTableView(sh *Share, t *TableData, requested string) (str
 		return "", false, nil
 	}
 	cond, args := shareScope(sh)
-	rows, err := s.db.Query(`SELECT d.markdown FROM doc_contents d JOIN nodes n ON n.id = d.node_id
+	rows, err := s.roDB().Query(`SELECT d.markdown FROM doc_contents d JOIN nodes n ON n.id = d.node_id
 WHERE n.deleted_at IS NULL AND d.markdown LIKE ? AND `+cond+` ORDER BY n.id`, append([]any{"%" + t.ID + "%"}, args...)...)
 	if err != nil {
 		return "", false, err
@@ -87,7 +87,7 @@ WHERE n.deleted_at IS NULL AND d.markdown LIKE ? AND `+cond+` ORDER BY n.id`, ap
 // only through a visible association retain the existing dependency-only projection.
 func (s *Server) restrictLinkedShare(sh *Share, linked map[string]*TableData) error {
 	for _, table := range linked {
-		full, err := s.loadTableData(s.db, table.ID)
+		full, err := s.loadTableData(s.roDB(), table.ID)
 		if err != nil {
 			return err
 		}

@@ -249,7 +249,7 @@ func (s *Server) embedMarkdown(md string) string {
 		if json.Unmarshal([]byte(strings.TrimSpace(m[1])), &e) != nil || e.Table == "" {
 			return block
 		}
-		t, err := s.loadTableData(s.db, e.Table)
+		t, err := s.loadTableData(s.roDB(), e.Table)
 		if err != nil {
 			return ""
 		}

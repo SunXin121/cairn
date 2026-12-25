@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/zip"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,7 +16,7 @@ import (
 
 var (
 	// A drawing block: the fence may carry trailing spaces and CRLF line endings.
-	reDrawing = regexp.MustCompile("(?s)```[ \\t]*(excalidraw|drawio|mindmap)[ \\t]*\\r?\\n(.*?)\\r?\\n[ \\t]*```")
+	reDrawing = regexp.MustCompile("(?s)```[ \\t]*(excalidraw|drawio)[ \\t]*\\r?\\n(.*?)\\r?\\n[ \\t]*```")
 	// Attachment links, relative (/files/id/name) or absolute (https://host/files/id/name).
 	reFileRef = regexp.MustCompile(`(?:https?://[^/\s)"'<>]+)?/files/([0-9a-z]{20})(?:/[^)\s"'<>]*)?`)
 	// Milkdown serializes preserved empty paragraphs as standalone HTML breaks.
@@ -26,7 +25,7 @@ var (
 	reCodeFence      = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 )
 
-var drawingAlt = map[string]string{"excalidraw": "画板", "drawio": "流程图", "mindmap": "思维导图"}
+var drawingAlt = map[string]string{"excalidraw": "画板", "drawio": "流程图"}
 
 // drawingRef is the JSON body of a drawing block: the editable source and its SVG preview,
 // both stored as attachments.
@@ -36,7 +35,7 @@ type drawingRef struct {
 }
 
 // portableMarkdown converts editor-only blocks into standard markdown:
-// ```excalidraw|drawio|mindmap {"scene":..,"svg":..}``` → ![](svg url), and
+// ```excalidraw|drawio {"scene":..,"svg":..}``` → ![](svg url), and
 // ```table {"table":..,"view":..}``` → a markdown table.
 // Blocks without a rendered image (never-drawn drawings) are dropped: their JSON body
 // means nothing outside the editor.
@@ -88,15 +87,13 @@ func stripEmptyParagraphs(md string) string {
 }
 
 // exportBundle collects attachments referenced by exported documents so they can be
-// written into the zip under assets/ with readable, unique file names — or, when
-// exporting to the image host, links them to their uploaded copies instead.
+// written into the zip under assets/ with readable, unique file names.
 type exportBundle struct {
-	s      *Server
-	paths  map[string]string // attachment id → zip path
-	used   map[string]bool   // zip paths taken
-	order  []string          // attachment ids in first-seen order
-	nodes  map[string]string // exported node id → zip path (links between them become relative)
-	remote map[string]string // attachment id → image host URL (set by uploadRemote)
+	s     *Server
+	paths map[string]string // attachment id → zip path
+	used  map[string]bool   // zip paths taken
+	order []string          // attachment ids in first-seen order
+	nodes map[string]string // exported node id → zip path (links between them become relative)
 }
 
 func (s *Server) newExportBundle() *exportBundle {
@@ -128,12 +125,6 @@ func (b *exportBundle) markdown(md string, depth int) string {
 	md = b.s.portableMarkdown(md)
 	md = reFileRef.ReplaceAllStringFunc(md, func(ref string) string {
 		id := reFileRef.FindStringSubmatch(ref)[1]
-		if b.remote != nil {
-			if link, ok := b.remote[id]; ok {
-				return urlEscaper.Replace(link)
-			}
-			return ref
-		}
 		a, err := b.s.loadAttachment(id)
 		if err != nil {
 			return ref
@@ -151,30 +142,6 @@ func (b *exportBundle) markdown(md string, depth int) string {
 		}
 		return "](" + strings.Repeat("../", depth) + mdPathEscape(p) + ")"
 	})
-}
-
-// uploadRemote uploads every attachment the documents reference to the image host;
-// markdown then links to the uploaded copies and nothing is written under assets/.
-func (b *exportBundle) uploadRemote(ctx context.Context, docs []string) error {
-	up, err := b.s.newImgbedUploader()
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	var atts []*Attachment
-	for _, md := range docs {
-		for _, m := range reFileRef.FindAllStringSubmatch(b.s.portableMarkdown(md), -1) {
-			if seen[m[1]] {
-				continue
-			}
-			seen[m[1]] = true
-			if a, err := b.s.loadAttachment(m[1]); err == nil {
-				atts = append(atts, a)
-			}
-		}
-	}
-	b.remote, err = up.uploadAll(ctx, atts)
-	return err
 }
 
 // writeAssets copies every collected attachment into the zip.
@@ -195,9 +162,6 @@ func (b *exportBundle) writeAssets(zw *zip.Writer) {
 	}
 }
 
-// urlEscaper makes an absolute URL safe as a markdown link target.
-var urlEscaper = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
-
 // mdPathEscape escapes only what breaks a markdown link target, keeping CJK names readable.
 func mdPathEscape(p string) string {
 	return strings.NewReplacer("%", "%25", " ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E").Replace(p)
@@ -216,7 +180,6 @@ func attachmentHeader(w http.ResponseWriter, filename string) {
 
 // exportDoc streams a zip holding the document as markdown plus its images and
 // attachments under assets/, linked relatively so it opens in any markdown editor.
-// With ?imgbed=1 the files go to the image host and the response is the bare .md file.
 func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
 	d, err := s.loadDoc(r.PathValue("id"))
 	if err != nil {
@@ -225,16 +188,6 @@ func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	base := sanitizeName(nonEmpty(d.Title, "未命名文档"))
 	b := s.newExportBundle()
-	if r.URL.Query().Get("imgbed") == "1" {
-		if err := b.uploadRemote(r.Context(), []string{d.Markdown}); err != nil {
-			httpError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": base + ".md"}))
-		io.WriteString(w, b.markdown(d.Markdown, 0))
-		return
-	}
 	md := b.markdown(d.Markdown, 0)
 
 	attachmentHeader(w, base+".zip")
@@ -252,7 +205,7 @@ func nonEmpty(s, def string) string {
 }
 
 // exportRepo streams a zip: folders mirror the tree, attachments go to assets/ with
-// links rewritten to relative paths (with ?imgbed=1: to the image host, no assets/).
+// links rewritten to relative paths.
 func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 	repo, err := s.loadRepo(r.PathValue("id"))
 	if err != nil {
@@ -311,40 +264,19 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	walk("", "")
 
-	docs := map[string]string{} // node id → markdown, loaded up front when uploading
-	if r.URL.Query().Get("imgbed") == "1" {
-		var mds []string
-		for _, e := range entries {
-			if e.n.Type == "doc" {
-				if d, err := s.loadDoc(e.n.ID); err == nil {
-					docs[e.n.ID] = d.Markdown
-					mds = append(mds, d.Markdown)
-				}
-			}
-		}
-		if err := b.uploadRemote(r.Context(), mds); err != nil {
-			httpError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-	}
-
 	attachmentHeader(w, sanitizeName(repo.Name)+".zip")
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 	for _, e := range entries {
 		switch e.n.Type {
 		case "doc":
-			md, ok := docs[e.n.ID]
-			if !ok {
-				d, err := s.loadDoc(e.n.ID)
-				if err != nil {
-					continue
-				}
-				md = d.Markdown
+			d, err := s.loadDoc(e.n.ID)
+			if err != nil {
+				continue
 			}
-			writeZipText(zw, e.path, b.markdown(md, strings.Count(e.path, "/")), e.n.UpdatedAt)
+			writeZipText(zw, e.path, b.markdown(d.Markdown, strings.Count(e.path, "/")), e.n.UpdatedAt)
 		case "table":
-			if t, err := s.loadTableData(s.db, e.n.ID); err == nil {
+			if t, err := s.loadTableData(s.roDB(), e.n.ID); err == nil {
 				writeZipText(zw, e.path, s.withLinked(t).csv(), e.n.UpdatedAt)
 			}
 		}

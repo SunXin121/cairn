@@ -258,7 +258,7 @@ func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, historyPageSize+1)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.roDB().Query(q, args...)
 	if err != nil {
 		serverError(w, r, err)
 		return
