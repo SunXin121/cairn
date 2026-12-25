@@ -5,7 +5,7 @@
 # Cairn
 
 **轻量、自托管的 AI 原生知识库与多维表格工作台**  
-双模式 Markdown 编辑器 · 7 视图多维表格与记录即文档 · 25+ 平台网页剪藏 · 私有远程 MCP · 端到端加密云备份
+多用户工作空间隔离与知识库级协同 · 双模式 Markdown 编辑器 · 7 视图多维表格与记录即文档 · 25+ 平台网页剪藏 · 私有远程 MCP · 端到端加密云备份
 
 [![CI](https://github.com/SunXin121/cairn/actions/workflows/ci.yml/badge.svg)](https://github.com/SunXin121/cairn/actions/workflows/ci.yml)
 [![Docker Image](https://github.com/SunXin121/cairn/actions/workflows/docker.yml/badge.svg)](https://github.com/SunXin121/cairn/actions/workflows/docker.yml)
@@ -31,7 +31,8 @@
 | **极致轻量，单文件交付** | 纯 Go 单二进制 + 纯 Go SQLite（读写分离双连接池 WAL 模式）+ 构建期 `gzip -9` 静态预压缩；`FROM scratch` 生产容器镜像约 **19 MB**，零外部 SDK 膨胀，低配 VPS 与家庭 NAS 均可轻松常驻。 |
 | **文档与多维表格深度融合** | 兼顾沉浸式写作（ProseMirror + CodeMirror 6 双模/分栏编辑、黄金三角绘图、左右分屏工作台）与全栈多维表格（20 种字段、7 类视图、同构公式引擎、「记录即文档」与「左表右文」游标联动）。 |
 | **AI 原生与私有远程 MCP** | 内置 `/mcp` Streamable HTTP 服务端（覆盖文档与多维表格全生命周期读写工具），支持 OAuth 2.1 + PKCE 动态授权、细粒度 `qj_...` 密钥与乐观锁防覆盖；公开分享原生支持 `.md`、`/llms.txt` 与作用域全文检索。 |
-| **纵深安全与 100% 数据主权** | 原生支持 **Passkey (WebAuthn)** 免密硬件认证、**TOTP 两步验证**（浏览器本地离线生成二维码）、设备会话管控、**严格作用域附件鉴权**，以及 **S3 / WebDAV / 本地目录 AES-256-GCM 增量热备份与在线恢复**。 |
+| **多用户隔离与站内知识库协同** | 原生支持多账号体系（系统管理员与普通成员）、默认私密的工作空间全链路隔离（覆盖知识库、文档、多维表格、全文检索、标签、模板、剪藏、MCP 与附件），并支持按知识库添加站内协作者（`owner` / `editor` / `viewer` 三级角色与 `/api/events` 实时协同推送）。 |
+| **纵深安全与 100% 数据主权** | 每位用户独立拥有 **Passkey (WebAuthn)** 免密硬件认证、**TOTP 两步验证**（浏览器本地离线生成二维码）与设备会话管控；结合**严格作用域附件鉴权**及 **S3 / WebDAV / 本地目录 AES-256-GCM 增量热备份与在线恢复**。 |
 
 ---
 
@@ -127,10 +128,12 @@ flowchart TB
 - **服务端零信任视图裁剪**：限定视图分享及分享文档内嵌表格均在服务端先执行同构公式/关联过滤与排序，再彻底剥离隐藏列与私有筛选字面量。
 - **按需 SEO 与大模型协议**：默认 `noindex, nofollow` 且根路径 `/sitemap.xml` 与 `/llms.txt` 默认关闭（可在「设置 → 安全与认证」中显式开启公开站点索引汇总）；每个公开分享均支持追加 `.md`、`Accept: text/markdown` 请求头及 `/s/{token}/llms.txt`、`/s/{token}/llms-full.txt`。
 
-### 5. 纵深安全体系与端到端加密云热备份
-- **现代多因素与无密码认证**：支持 **WebAuthn Passkey**（Touch ID / Face ID / Windows Hello / YubiKey，纯 Go 标准库实现 ES256 / EdDSA / RS256 验签与克隆计数器检测）、**RFC 6238 TOTP 两步验证**（纯前端本地生成 SVG 二维码 + 8 个一次性恢复码）、在线修改管理密码、活跃设备会话管理（一键踢出单台或其他全部设备）与安全审计日志。
-- **严格作用域附件鉴权（Scoped Attachment Auth）**：彻底封堵未授权附件直链枚举访问——`GET /files/{id}/{name}` 仅对已登录管理员、有效 MCP/剪藏 Bearer 凭证、活跃表单上传预览凭证或**当前处于启用状态且引用了该附件的公开分享访客**放行；一旦关闭或撤销分享，外部附件直链立即返回 `403 Forbidden`。
-- **S3 / WebDAV / 本地目录 AES-256-GCM 自动增量热备份**：基于 `VACUUM INTO` 在线一致性快照 + SHA-256 附件块级增量去重 + `CAIRNENC1` 流式分块认证加密（PBKDF2-SHA256 20 万次迭代 + 64 KiB AAD 绑定帧 + 防截断 EOF 标签），支持定时自动备份、快照保留数自动清理与**不停机在线校验恢复**。
+### 5. 多用户工作空间隔离、知识库级协同与纵深安全体系
+- **多用户账号体系与按需开放注册**：支持通过环境变量 `QINGJIAN_ADMIN_USER` / `QINGJIAN_ADMIN_PASSWORD` 引导初始系统管理员，默认关闭开放注册（可通过 `QINGJIAN_ALLOW_REGISTER=1` 或管理员在「设置 → 用户管理」中随时开关自助注册，也可直接后台创建、启停、重置用户密码）。禁用用户后，其全部活跃网页会话、远程 MCP 密钥与剪藏凭证**即时失效**。
+- **零越权工作空间隔离与站内知识库协同**：每个用户的知识库、文档、多维表格、全文检索、标签、置顶、双链反链、个人模板、回收站、MCP 密钥、网页剪藏目标及 `/api/events` SSE 推送默认 100% 物理隔离；知识库所有者可随时将站内成员添加为 **`editor`（可读写编辑）** 或 **`viewer`（只读检索与导出）** 协作者，实现轻量高效的团队与家庭共享协同。
+- **每用户独立多因素与无密码认证**：每位用户均可独立绑定 **WebAuthn Passkey**（Touch ID / Face ID / Windows Hello / YubiKey，纯 Go 标准库实现 ES256 / EdDSA / RS256 验签与克隆计数器检测）与 **RFC 6238 TOTP 两步验证**（纯前端本地生成 SVG 二维码 + 8 个一次性恢复码），并独立管理个人资料、密码与活跃设备会话。
+- **严格作用域附件鉴权（Scoped Attachment Auth）**：彻底封堵未授权与跨租户附件直链枚举访问——`GET /files/{id}/{name}` 仅对附件上传者本人、拥有引用该附件知识库 `viewer`+ 权限的协作者（含对应的 MCP/剪藏凭证）、活跃表单上传预览凭证或**当前处于启用状态且引用了该附件的公开分享访客**放行；跨用户未授权访问或关闭分享后外部直链均立即返回 `403 Forbidden`。
+- **S3 / WebDAV / 本地目录 AES-256-GCM 自动增量热备份**：系统管理员专享运维能力，基于 `VACUUM INTO` 在线一致性快照 + SHA-256 附件块级增量去重 + `CAIRNENC1` 流式分块认证加密（PBKDF2-SHA256 20 万次迭代 + 64 KiB AAD 绑定帧 + 防截断 EOF 标签），支持定时自动备份、快照保留数自动清理与**不停机在线校验恢复**。
 
 需求背景与演进规划详见 [docs/PRD.md](docs/PRD.md)。
 
@@ -272,7 +275,9 @@ Cairn 原生内置 `/mcp` **Streamable HTTP** 服务端，可在「设置 → MC
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `QINGJIAN_ADMIN_PASSWORD` | `（空）` | 管理密码。设置后管理密码由环境变量锁定；留空时首次启动会自动生成随机初始密码输出至日志，并支持在「设置 → 安全与认证」中在线修改密码 |
+| `QINGJIAN_ADMIN_USER` | `admin` | 初始系统管理员用户名（需为 2–32 位字母、数字或 `_ . -`） |
+| `QINGJIAN_ADMIN_PASSWORD` | `（空）` | 初始系统管理员密码。设置后该初始管理员密码由环境变量锁定；留空且数据库尚无用户时，首次启动会自动生成 16 位随机密码并与用户名一并输出至启动日志，支持登录后在线修改密码 |
+| `QINGJIAN_ALLOW_REGISTER` | `（空，默认关闭）` | 是否默认开放新用户自助注册（`1` / `true` 开启，`0` / `false` 关闭）；管理员登录后也可在系统设置中动态覆盖此开关 |
 | `QINGJIAN_ADDR` | `:8080` | HTTP 监听地址 |
 | `QINGJIAN_DATA` | `./data` | 持久化数据目录路径 |
 | `QINGJIAN_MAX_UPLOAD_MB` | `100` | 单个上传附件大小上限（MB） |

@@ -1064,20 +1064,19 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadBackupConfig()
 	savedBackupRaw, hasSavedBackup := s.getSetting(backupSettingKey)
 	prevSecretHex, _ := s.getSetting("session_secret")
-	prevFP := slices.Clone(s.pwFingerprint)
 	var savedSession *struct {
-		id, tokenHash, ua, ip string
-		createdAt, lastSeen   int64
-		expiresAt             int64
+		id, userID, tokenHash, ua, ip string
+		createdAt, lastSeen           int64
+		expiresAt                     int64
 	}
 	if sid, ok := s.currentSessionID(r); ok && sid != "" {
 		var sr struct {
-			id, tokenHash, ua, ip string
-			createdAt, lastSeen   int64
-			expiresAt             int64
+			id, userID, tokenHash, ua, ip string
+			createdAt, lastSeen           int64
+			expiresAt                     int64
 		}
-		if s.roDB().QueryRow(`SELECT id, token_hash, user_agent, ip, created_at, last_seen, expires_at FROM sessions WHERE id = ?`, sid).
-			Scan(&sr.id, &sr.tokenHash, &sr.ua, &sr.ip, &sr.createdAt, &sr.lastSeen, &sr.expiresAt) == nil {
+		if s.roDB().QueryRow(`SELECT id, user_id, token_hash, user_agent, ip, created_at, last_seen, expires_at FROM sessions WHERE id = ?`, sid).
+			Scan(&sr.id, &sr.userID, &sr.tokenHash, &sr.ua, &sr.ip, &sr.createdAt, &sr.lastSeen, &sr.expiresAt) == nil {
 			savedSession = &sr
 		}
 	}
@@ -1266,18 +1265,34 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 	_ = s.initAuth()
 
 	newSecretHex, _ := s.getSetting("session_secret")
-	sameAuthKey := newSecretHex == prevSecretHex && bytes.Equal(s.pwFingerprint, prevFP)
-	if sameAuthKey && savedSession != nil {
-		_, _ = s.db.Exec(`INSERT INTO sessions(id, token_hash, user_agent, ip, created_at, last_seen, expires_at)
-VALUES(?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET token_hash = excluded.token_hash, last_seen = excluded.last_seen, expires_at = excluded.expires_at`,
-			savedSession.id, savedSession.tokenHash, savedSession.ua, savedSession.ip,
-			savedSession.createdAt, now(), savedSession.expiresAt)
-	} else {
-		_, _ = s.issueSession(w, r)
+	sameAuthKey := newSecretHex == prevSecretHex
+	restoredExistingSession := false
+	if sameAuthKey && savedSession != nil && savedSession.userID != "" {
+		var activeAdmin int
+		_ = s.roDB().QueryRow(`SELECT COUNT(*) FROM users WHERE id = ? AND role = 'admin' AND disabled = 0`, savedSession.userID).Scan(&activeAdmin)
+		if activeAdmin > 0 {
+			if _, serr := s.db.Exec(`INSERT INTO sessions(id, user_id, token_hash, user_agent, ip, created_at, last_seen, expires_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, last_seen = excluded.last_seen, expires_at = excluded.expires_at`,
+				savedSession.id, savedSession.userID, savedSession.tokenHash, savedSession.ua, savedSession.ip,
+				savedSession.createdAt, now(), savedSession.expiresAt); serr == nil {
+				restoredExistingSession = true
+			}
+		}
+	}
+	if !restoredExistingSession {
+		var fallbackAdminID string
+		_ = s.roDB().QueryRow(`SELECT id FROM users WHERE role = 'admin' AND disabled = 0 ORDER BY created_at ASC LIMIT 1`).Scan(&fallbackAdminID)
+		if fallbackAdminID != "" {
+			_, _ = s.issueSessionForUser(w, r, fallbackAdminID)
+		}
 	}
 
-	s.audit("admin", "backup.restore", meta.ID, s.clientIP(r), map[string]any{
+	actor := "admin"
+	if cur := s.currentUser(r); cur != nil {
+		actor = cur.Username
+	}
+	s.audit(actor, "backup.restore", meta.ID, s.clientIP(r), map[string]any{
 		"restored_blobs": restoredBlobs,
 		"encrypted":      meta.Encrypted,
 	})

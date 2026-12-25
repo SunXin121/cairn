@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -136,32 +138,45 @@ func normalizeRecoveryCode(code string) string {
 	return strings.NewReplacer("-", "", " ", "").Replace(s)
 }
 
-func (s *Server) totpEnabled() bool {
+func (s *Server) userTOTPEnabled(userID string) bool {
+	if s.db == nil || userID == "" {
+		return false
+	}
+	var exists int
+	err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM totp_config WHERE user_id = ?)`, userID).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+func (s *Server) userHasPasskeys(userID string) bool {
+	if s.db == nil || userID == "" {
+		return false
+	}
+	var exists int
+	err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM passkey_credentials WHERE user_id = ?)`, userID).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+func (s *Server) anyActiveUserHasPasskeys() bool {
 	if s.db == nil {
 		return false
 	}
 	var exists int
-	err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM totp_config WHERE id = 1)`).Scan(&exists)
+	err := s.roDB().QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM passkey_credentials pc
+  JOIN users u ON u.id = pc.user_id
+  WHERE u.disabled = 0
+)`).Scan(&exists)
 	return err == nil && exists == 1
 }
 
-func (s *Server) hasPasskeys() bool {
-	if s.db == nil {
-		return false
-	}
-	var exists int
-	err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM passkey_credentials)`).Scan(&exists)
-	return err == nil && exists == 1
-}
-
-// verifyActiveTOTPOrRecovery checks code against active TOTP (±1 window) or consumes a matching recovery code.
-func (s *Server) verifyActiveTOTPOrRecovery(code string) (ok bool, usedRecovery bool) {
+// verifyUserTOTPOrRecovery checks code against userID's active TOTP (±1 window) or consumes a matching recovery code.
+func (s *Server) verifyUserTOTPOrRecovery(userID, code string) (ok bool, usedRecovery bool) {
 	code = strings.TrimSpace(code)
-	if code == "" || s.db == nil {
+	if code == "" || userID == "" || s.db == nil {
 		return false, false
 	}
 	var secretEnc, rawHashes string
-	err := s.roDB().QueryRow(`SELECT secret_enc, recovery_hashes FROM totp_config WHERE id = 1`).Scan(&secretEnc, &rawHashes)
+	err := s.roDB().QueryRow(`SELECT secret_enc, recovery_hashes FROM totp_config WHERE user_id = ?`, userID).Scan(&secretEnc, &rawHashes)
 	if err != nil {
 		return false, false
 	}
@@ -178,7 +193,7 @@ func (s *Server) verifyActiveTOTPOrRecovery(code string) (ok bool, usedRecovery 
 	consumed := false
 	_ = s.withTx(func(tx *sql.Tx) error {
 		var curRaw string
-		if err := tx.QueryRow(`SELECT recovery_hashes FROM totp_config WHERE id = 1`).Scan(&curRaw); err != nil {
+		if err := tx.QueryRow(`SELECT recovery_hashes FROM totp_config WHERE user_id = ?`, userID).Scan(&curRaw); err != nil {
 			return err
 		}
 		var hashes []string
@@ -199,7 +214,7 @@ func (s *Server) verifyActiveTOTPOrRecovery(code string) (ok bool, usedRecovery 
 			}
 		}
 		nextJSON, _ := json.Marshal(next)
-		if _, err := tx.Exec(`UPDATE totp_config SET recovery_hashes = ? WHERE id = 1`, string(nextJSON)); err != nil {
+		if _, err := tx.Exec(`UPDATE totp_config SET recovery_hashes = ? WHERE user_id = ?`, string(nextJSON), userID); err != nil {
 			return err
 		}
 		consumed = true
@@ -208,8 +223,9 @@ func (s *Server) verifyActiveTOTPOrRecovery(code string) (ok bool, usedRecovery 
 	return consumed, consumed
 }
 
-// POST /api/auth/totp/setup
+// POST /api/auth/totp/setup (requireAuth)
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	secret, err := generateTOTPSecret()
 	if err != nil {
 		serverError(w, r, err)
@@ -217,12 +233,13 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"secret":      secret,
-		"otpauth_url": "otpauth://totp/Cairn:admin?secret=" + secret + "&issuer=Cairn",
+		"otpauth_url": "otpauth://totp/Cairn:" + url.PathEscape(cur.Username) + "?secret=" + secret + "&issuer=Cairn",
 	})
 }
 
-// POST /api/auth/totp/enable
+// POST /api/auth/totp/enable (requireAuth)
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		Secret string `json:"secret"`
 		Code   string `json:"code"`
@@ -253,20 +270,21 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	hashesJSON, _ := json.Marshal(hashes)
 	ts := now()
-	if _, err := s.db.Exec(`INSERT INTO totp_config(id, secret_enc, recovery_hashes, enabled_at) VALUES(1, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET secret_enc = excluded.secret_enc, recovery_hashes = excluded.recovery_hashes, enabled_at = excluded.enabled_at`,
-		encSecret, string(hashesJSON), ts); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO totp_config(user_id, secret_enc, recovery_hashes, enabled_at) VALUES(?, ?, ?, ?)
+ON CONFLICT(user_id) DO UPDATE SET secret_enc = excluded.secret_enc, recovery_hashes = excluded.recovery_hashes, enabled_at = excluded.enabled_at`,
+		cur.ID, encSecret, string(hashesJSON), ts); err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "auth.totp.enable", "totp", s.clientIP(r), nil)
+	s.audit(cur.Username, "auth.totp.enable", cur.ID, s.clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_codes": codes,
 	})
 }
 
-// POST /api/auth/totp/disable
+// POST /api/auth/totp/disable (requireAuth)
 func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
@@ -280,24 +298,29 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusTooManyRequests, fmt.Sprintf("尝试次数过多，请 %d 分钟后再试", int(d.Minutes())+1))
 		return
 	}
+	ur, err := s.loadUserByID(s.roDB(), cur.ID)
+	if err != nil {
+		httpError(w, http.StatusUnauthorized, "未登录")
+		return
+	}
 	verified := false
-	if in.Password != "" && s.checkPassword(in.Password) {
+	if in.Password != "" && s.verifyUserPassword(ur, in.Password) {
 		verified = true
 	} else if strings.TrimSpace(in.Code) != "" {
-		verified, _ = s.verifyActiveTOTPOrRecovery(in.Code)
+		verified, _ = s.verifyUserTOTPOrRecovery(cur.ID, in.Code)
 	}
 	if !verified {
 		s.limiter.fail(ip)
-		s.audit("admin", "auth.totp.disable_fail", "totp", ip, nil)
-		httpError(w, http.StatusUnauthorized, "管理密码或两步验证码无效")
+		s.audit(cur.Username, "auth.totp.disable_fail", cur.ID, ip, nil)
+		httpError(w, http.StatusUnauthorized, "账户密码或两步验证码无效")
 		return
 	}
 	s.limiter.reset(ip)
-	if _, err := s.db.Exec(`DELETE FROM totp_config WHERE id = 1`); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM totp_config WHERE user_id = ?`, cur.ID); err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "auth.totp.disable", "totp", ip, nil)
+	s.audit(cur.Username, "auth.totp.disable", cur.ID, ip, nil)
 	ok(w)
 }
 
@@ -349,7 +372,6 @@ func (cs *challengeStore) issue(purpose, rpID, origin string) (string, error) {
 		}
 	}
 	if len(cs.items) >= 2048 {
-		// Drop oldest arbitrary entries if flooded
 		for k := range cs.items {
 			delete(cs.items, k)
 			if len(cs.items) < 1024 {
@@ -507,7 +529,6 @@ func verifyAuthenticatorData(authData []byte, rpID string) (uint32, bool) {
 		return 0, false
 	}
 	flags := authData[32]
-	// Bit 0 (0x01) is User Present (UP)
 	if (flags & 0x01) == 0 {
 		return 0, false
 	}
@@ -515,9 +536,10 @@ func verifyAuthenticatorData(authData []byte, rpID string) (uint32, bool) {
 	return signCount, true
 }
 
-// GET /api/auth/passkeys
+// GET /api/auth/passkeys (requireAuth)
 func (s *Server) listPasskeys(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.roDB().Query(`SELECT id, name, created_at, last_used_at FROM passkey_credentials ORDER BY created_at DESC`)
+	cur := s.currentUser(r)
+	rows, err := s.roDB().Query(`SELECT id, name, created_at, last_used_at FROM passkey_credentials WHERE user_id = ? ORDER BY created_at DESC`, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -539,17 +561,18 @@ func (s *Server) listPasskeys(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"passkeys": out})
 }
 
-// POST /api/auth/passkeys/register/begin
+// POST /api/auth/passkeys/register/begin (requireAuth)
 func (s *Server) beginPasskeyRegister(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	rpID := s.deriveRPID(r)
 	origin := s.requestOrigin(r)
-	challenge, err := s.challenges.issue("register", rpID, origin)
+	challenge, err := s.challenges.issue("register:"+cur.ID, rpID, origin)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
 
-	rows, err := s.roDB().Query(`SELECT credential_id, transports FROM passkey_credentials ORDER BY created_at DESC`)
+	rows, err := s.roDB().Query(`SELECT credential_id, transports FROM passkey_credentials WHERE user_id = ? ORDER BY created_at DESC`, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -586,9 +609,9 @@ func (s *Server) beginPasskeyRegister(w http.ResponseWriter, r *http.Request) {
 			"name": "Cairn",
 		},
 		"user": map[string]string{
-			"id":          base64.RawURLEncoding.EncodeToString([]byte("cairn-admin")),
-			"name":        "admin",
-			"displayName": "Cairn Admin",
+			"id":          base64.RawURLEncoding.EncodeToString([]byte(cur.ID)),
+			"name":        cur.Username,
+			"displayName": nonEmpty(cur.DisplayName, cur.Username),
 		},
 		"pubKeyCredParams": []map[string]any{
 			{"type": "public-key", "alg": -7},
@@ -605,8 +628,9 @@ func (s *Server) beginPasskeyRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// POST /api/auth/passkeys/register/finish
+// POST /api/auth/passkeys/register/finish (requireAuth)
 func (s *Server) finishPasskeyRegister(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		Name              string   `json:"name"`
 		CredentialID      string   `json:"credential_id"`
@@ -641,7 +665,7 @@ func (s *Server) finishPasskeyRegister(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "WebAuthn 来源或类型校验失败")
 		return
 	}
-	if !s.challenges.consume(cd.Challenge, "register", rpID, origin) {
+	if !s.challenges.consume(cd.Challenge, "register:"+cur.ID, rpID, origin) {
 		httpError(w, http.StatusBadRequest, "WebAuthn 挑战已过期或无效")
 		return
 	}
@@ -665,9 +689,9 @@ func (s *Server) finishPasskeyRegister(w http.ResponseWriter, r *http.Request) {
 	transportsJSON, _ := json.Marshal(sanitizeTransports(in.Transports))
 	id := newID()
 	ts := now()
-	if _, err := s.db.Exec(`INSERT INTO passkey_credentials(id, name, credential_id, public_key, sign_count, transports, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		id, name, credID, spkiBytes, int64(signCount), string(transportsJSON), ts); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO passkey_credentials(id, user_id, name, credential_id, public_key, sign_count, transports, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, cur.ID, name, credID, spkiBytes, int64(signCount), string(transportsJSON), ts); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			httpError(w, http.StatusConflict, "该 Passkey 已注册")
 			return
@@ -675,7 +699,7 @@ VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "auth.passkey.register", id, s.clientIP(r), map[string]any{"name": name})
+	s.audit(cur.Username, "auth.passkey.register", id, s.clientIP(r), map[string]any{"name": name})
 	pk := PasskeyInfo{ID: id, Name: name, CreatedAt: ts}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":           true,
@@ -687,10 +711,11 @@ VALUES(?, ?, ?, ?, ?, ?, ?)`,
 	})
 }
 
-// DELETE /api/auth/passkeys/{id}
+// DELETE /api/auth/passkeys/{id} (requireAuth)
 func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
-	res, err := s.db.Exec(`DELETE FROM passkey_credentials WHERE id = ?`, id)
+	res, err := s.db.Exec(`DELETE FROM passkey_credentials WHERE id = ? AND user_id = ?`, id, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -699,7 +724,7 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "Passkey 不存在")
 		return
 	}
-	s.audit("admin", "auth.passkey.delete", id, s.clientIP(r), nil)
+	s.audit(cur.Username, "auth.passkey.delete", id, s.clientIP(r), nil)
 	ok(w)
 }
 
@@ -715,7 +740,34 @@ func (s *Server) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := s.roDB().Query(`SELECT credential_id, transports FROM passkey_credentials ORDER BY created_at DESC`)
+	var in struct {
+		Username string `json:"username"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := readJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
+			httpError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+	}
+
+	username := strings.TrimSpace(in.Username)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if username != "" {
+		rows, err = s.roDB().Query(`SELECT pc.credential_id, pc.transports
+FROM passkey_credentials pc
+JOIN users u ON u.id = pc.user_id
+WHERE u.username = ? AND u.disabled = 0
+ORDER BY pc.created_at DESC`, username)
+	} else {
+		rows, err = s.roDB().Query(`SELECT pc.credential_id, pc.transports
+FROM passkey_credentials pc
+JOIN users u ON u.id = pc.user_id
+WHERE u.disabled = 0
+ORDER BY pc.created_at DESC`)
+	}
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -830,10 +882,17 @@ func (s *Server) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		pkName        string
 		spkiBytes     []byte
 		prevSignCount int64
+		u             User
+		disabledInt   int
 	)
-	err := s.roDB().QueryRow(`SELECT id, name, public_key, sign_count FROM passkey_credentials WHERE credential_id = ?`, credID).
-		Scan(&pkID, &pkName, &spkiBytes, &prevSignCount)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.roDB().QueryRow(`SELECT pc.id, pc.name, pc.public_key, pc.sign_count,
+  u.id, u.username, u.display_name, u.avatar, u.role, u.disabled, u.created_at, u.last_login_at
+FROM passkey_credentials pc
+JOIN users u ON u.id = pc.user_id
+WHERE pc.credential_id = ? AND u.disabled = 0`, credID).
+		Scan(&pkID, &pkName, &spkiBytes, &prevSignCount,
+			&u.ID, &u.Username, &u.DisplayName, &u.Avatar, &u.Role, &disabledInt, &u.CreatedAt, &u.LastLoginAt)
+	if errors.Is(err, sql.ErrNoRows) || disabledInt != 0 {
 		s.limiter.fail(ip)
 		s.audit("anonymous", "auth.passkey.fail", "", ip, map[string]any{"reason": "unknown_credential"})
 		httpError(w, http.StatusUnauthorized, "未找到匹配的 Passkey 凭证")
@@ -845,14 +904,14 @@ func (s *Server) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 
 	if !verifyPasskeySignature(spkiBytes, authData, clientDataBytes, sigBytes) {
 		s.limiter.fail(ip)
-		s.audit("anonymous", "auth.passkey.fail", pkID, ip, map[string]any{"reason": "bad_signature"})
+		s.audit(u.Username, "auth.passkey.fail", pkID, ip, map[string]any{"reason": "bad_signature"})
 		httpError(w, http.StatusUnauthorized, "Passkey 签名验证失败")
 		return
 	}
 
 	if prevSignCount > 0 && int64(newSignCount) <= prevSignCount {
 		s.limiter.fail(ip)
-		s.audit("anonymous", "auth.passkey.clone_detected", pkID, ip, map[string]any{
+		s.audit(u.Username, "auth.passkey.clone_detected", pkID, ip, map[string]any{
 			"prev_sign_count": prevSignCount,
 			"new_sign_count":  newSignCount,
 		})
@@ -869,13 +928,21 @@ func (s *Server) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	if _, err := s.db.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, ts, u.ID); err != nil {
+		serverError(w, r, err)
+		return
+	}
+	u.LastLoginAt = &ts
 
 	s.limiter.reset(ip)
-	sid, err := s.issueSession(w, r)
+	sid, err := s.issueSessionForUser(w, r, u.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "auth.passkey.login", pkID, ip, map[string]any{"name": pkName, "session_id": sid})
-	ok(w)
+	s.audit(u.Username, "auth.passkey.login", pkID, ip, map[string]any{"name": pkName, "session_id": sid})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": u,
+	})
 }

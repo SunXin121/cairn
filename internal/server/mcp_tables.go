@@ -291,7 +291,7 @@ type mcpChoiceMutator struct {
 	linkedIDs    map[string]map[string]bool   // targetTableID -> recordID -> true
 }
 
-func newMCPChoiceMutator(s *Server, t *TableData, autoCreate bool) *mcpChoiceMutator {
+func newMCPChoiceMutator(s *Server, userID string, t *TableData, autoCreate bool) *mcpChoiceMutator {
 	cm := &mcpChoiceMutator{
 		fields:       slices.Clone(t.Fields),
 		autoCreate:   autoCreate,
@@ -310,7 +310,7 @@ func newMCPChoiceMutator(s *Server, t *TableData, autoCreate bool) *mcpChoiceMut
 			_ = json.Unmarshal(f.Options, &o)
 			if o.Table != "" && cm.linkedTitles[o.Table] == nil {
 				lt, err := s.loadTableData(s.roDB(), o.Table)
-				if err == nil {
+				if err == nil && (userID == "" || s.repoRoleAlive(s.roDB(), lt.RepoID, userID).CanRead()) {
 					tMap := map[string]string{}
 					idMap := map[string]bool{}
 					var pf *evalField
@@ -601,10 +601,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			return mcpToolError("请提供有效的 table_id"), true
 		}
 		t, err := s.loadTableData(s.roDB(), strings.TrimSpace(in.TableID))
-		if err != nil {
+		if err != nil || !s.repoRoleAlive(s.roDB(), t.RepoID, grant.UserID).CanRead() {
 			return mcpToolError("多维表格不存在"), true
 		}
-		s.withLinked(t)
+		s.withLinkedForUser(t, grant.UserID)
 		dt := deriveTable(t)
 
 		var whereFn evalNodeFn
@@ -705,10 +705,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			return mcpToolError("请提供有效的 table_id"), true
 		}
 		t, err := s.loadTableData(s.roDB(), strings.TrimSpace(in.TableID))
-		if err != nil {
+		if err != nil || !s.repoRoleAlive(s.roDB(), t.RepoID, grant.UserID).CanRead() {
 			return mcpToolError("多维表格不存在"), true
 		}
-		s.withLinked(t)
+		s.withLinkedForUser(t, grant.UserID)
 		dt := deriveTable(t)
 
 		var whereFn evalNodeFn
@@ -895,7 +895,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError("多维表格不存在"), true
 		}
-		cm := newMCPChoiceMutator(s, tData, autoCreate)
+		if _, err := s.requireRepoEdit(s.roDB(), tData.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+			return mcpToolError(err.Error()), true
+		}
+		cm := newMCPChoiceMutator(s, grant.UserID, tData, autoCreate)
 
 		var maxSeq int64
 		var maxSort float64
@@ -954,9 +957,12 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			if err != nil || n.Type != "table" {
 				return errors.New("多维表格不存在")
 			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+				return err
+			}
 			repoID = n.RepoID
 			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{tx: tx, tableID: tableID, t: ts}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
 			for _, op := range allOps {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
@@ -1024,7 +1030,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError("多维表格不存在"), true
 		}
-		cm := newMCPChoiceMutator(s, tData, autoCreate)
+		if _, err := s.requireRepoEdit(s.roDB(), tData.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+			return mcpToolError(err.Error()), true
+		}
+		cm := newMCPChoiceMutator(s, grant.UserID, tData, autoCreate)
 
 		var recOps []tableOp
 		for idx, item := range in.Updates {
@@ -1054,11 +1063,14 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			if err := tx.QueryRow(`SELECT repo_id, rev FROM nodes WHERE id = ? AND type = 'table' AND deleted_at IS NULL`, tableID).Scan(&repoID, &curRev); err != nil {
 				return errors.New("多维表格不存在")
 			}
+			if _, err := s.requireRepoEdit(tx, repoID, grant.UserID, "多维表格不存在"); err != nil {
+				return err
+			}
 			if in.BaseRev != nil && *in.BaseRev != curRev {
 				return errRevConflict
 			}
 			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{tx: tx, tableID: tableID, t: ts}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
 			for _, op := range allOps {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
@@ -1115,9 +1127,12 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			if err != nil || n.Type != "table" {
 				return errors.New("多维表格不存在")
 			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+				return err
+			}
 			repoID = n.RepoID
 			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{tx: tx, tableID: tableID, t: ts}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
 			for _, op := range ops {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
@@ -1164,6 +1179,9 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		tSchema, err := s.loadTableSchema(s.roDB(), tableID)
 		if err != nil {
 			return mcpToolError("多维表格不存在"), true
+		}
+		if _, err := s.requireRepoEdit(s.roDB(), tSchema.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+			return mcpToolError(err.Error()), true
 		}
 
 		liveFields := slices.Clone(tSchema.Fields)
@@ -1219,7 +1237,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 						var lo evalFieldOpts
 						_ = json.Unmarshal(lf.Options, &lo)
 						if lo.Table != "" {
-							if lt, lerr := s.loadTableSchema(s.roDB(), lo.Table); lerr == nil {
+							if lt, lerr := s.loadTableSchema(s.roDB(), lo.Table); lerr == nil && s.repoRoleAlive(s.roDB(), lt.RepoID, grant.UserID).CanRead() {
 								if _, tf := resolveFieldFromSlice(lt.Fields, targetRef); tf != nil {
 									cp["target"] = tf.ID
 								}
@@ -1443,9 +1461,12 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			if err != nil || n.Type != "table" {
 				return errors.New("多维表格不存在")
 			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "多维表格不存在"); err != nil {
+				return err
+			}
 			repoID = n.RepoID
 			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{tx: tx, tableID: tableID, t: ts}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
 			for _, op := range ops {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
@@ -1486,6 +1507,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			return mcpToolError("请提供 table_id 与 record_id"), true
 		}
 		tableID, recordID := strings.TrimSpace(in.TableID), strings.TrimSpace(in.RecordID)
+		tn, terr := s.loadNode(s.roDB(), tableID)
+		if terr != nil || tn.Type != "table" || !s.repoRoleAlive(s.roDB(), tn.RepoID, grant.UserID).CanRead() {
+			return mcpToolError("表格或记录不存在"), true
+		}
 		var docID, rawData string
 		var seq int64
 		err := s.roDB().QueryRow(`SELECT COALESCE(br.doc_id, ''), br.seq, br.data
@@ -1561,6 +1586,13 @@ WHERE br.table_node_id = ? AND br.id = ? AND tn.type = 'table' AND tn.deleted_at
 		)
 		ts := now()
 		err := s.withTx(func(tx *sql.Tx) error {
+			tn, terr := s.loadNode(tx, tableID)
+			if terr != nil || tn.Type != "table" {
+				return errors.New("多维表格不存在")
+			}
+			if _, perr := s.requireRepoEdit(tx, tn.RepoID, grant.UserID, "多维表格不存在"); perr != nil {
+				return perr
+			}
 			var existingDocID string
 			if err := tx.QueryRow(`SELECT COALESCE(doc_id, '') FROM bt_records WHERE table_node_id = ? AND id = ?`, tableID, recordID).Scan(&existingDocID); err != nil {
 				return errors.New("记录不存在")

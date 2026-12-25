@@ -2949,6 +2949,7 @@ func (dt *derivedTable) sortRecords(list []*evalRecord, rules []sortRuleSpec) []
 
 // POST /api/tables/{id}/query: server-side formula/derived evaluation, filtering, sorting, and pagination.
 func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var in struct {
 		ViewID    string          `json:"view_id"`
@@ -2965,11 +2966,11 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t, err := s.loadTableData(s.roDB(), id)
-	if err != nil {
+	if err != nil || !s.repoRoleAlive(s.roDB(), t.RepoID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
 	}
-	s.withLinked(t)
+	s.withLinkedForUser(t, cur.ID)
 	dt := deriveTable(t)
 
 	var viewMatcher func(*evalRecord) bool

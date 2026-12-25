@@ -146,6 +146,7 @@ func (s *Server) loadNode(q querier, id string) (*Node, error) {
 }
 
 func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		RepoID     string         `json:"repo_id"`
 		ParentID   *string        `json:"parent_id"`
@@ -167,8 +168,8 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "不支持的节点类型")
 		return
 	}
-	if _, err := s.loadRepo(in.RepoID); err != nil {
-		httpError(w, http.StatusNotFound, "知识库不存在")
+	if _, err := s.requireRepoEdit(s.roDB(), in.RepoID, cur.ID, "知识库不存在"); err != nil {
+		writeError(w, err, r)
 		return
 	}
 	tags, err := normalizeNodeTags(in.Tags)
@@ -258,6 +259,7 @@ func touchRepo(tx *sql.Tx, repoID string, t int64) error {
 }
 
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var in struct {
 		Title             *string `json:"title"`
@@ -277,6 +279,9 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if n, err = s.loadNode(tx, id); err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
+		}
+		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+			return err
 		}
 		if in.Title != nil {
 			title := strings.TrimSpace(*in.Title)
@@ -299,8 +304,8 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 				defaultTplPtr = nil
 				n.DefaultTemplateID = ""
 			} else {
-				var tplKind string
-				if qerr := tx.QueryRow(`SELECT kind FROM templates WHERE id = ?`, tid).Scan(&tplKind); qerr != nil || (tplKind != "doc" && tplKind != "record_doc") {
+				tplKind, ok := s.canUserReadTemplateKind(tx, tid, cur.ID)
+				if !ok || (tplKind != "doc" && tplKind != "record_doc") {
 					return errStatus(http.StatusBadRequest, "默认正文模板不存在或类型不支持")
 				}
 				defaultTplPtr = &tid
@@ -331,6 +336,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 // moveNode places a node under parent_id (null = root) with the given sort key,
 // optionally moving the node and its entire subtree into another repository.
 func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var in struct {
 		RepoID   *string  `json:"repo_id"`
@@ -350,6 +356,9 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
+		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+			return err
+		}
 		oldRepoEvt = n.RepoID
 		targetRepo := n.RepoID
 		if in.RepoID != nil && strings.TrimSpace(*in.RepoID) != "" {
@@ -358,9 +367,8 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		targetRepoEvt = targetRepo
 		crossRepo := targetRepo != n.RepoID
 		if crossRepo {
-			var exists string
-			if err := tx.QueryRow(`SELECT id FROM repos WHERE id = ? AND deleted_at IS NULL`, targetRepo).Scan(&exists); err != nil {
-				return errStatus(http.StatusNotFound, "目标知识库不存在")
+			if _, err := s.requireRepoEdit(tx, targetRepo, cur.ID, "目标知识库不存在"); err != nil {
+				return err
 			}
 		}
 		if in.ParentID != nil {
@@ -475,12 +483,16 @@ func rewriteLinkRepo(tx *sql.Tx, nodeID, oldRepo, newRepo string) error {
 
 // duplicateNode creates a sibling copy of a document or table right below it.
 func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var copyNode Node
 	err := s.withTx(func(tx *sql.Tx) error {
 		orig, err := s.loadNode(tx, id)
 		if err != nil || !nodeTypes[orig.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
+		}
+		if _, err := s.requireRepoEdit(tx, orig.RepoID, cur.ID, "节点不存在"); err != nil {
+			return err
 		}
 		var rawProps string
 		if err := tx.QueryRow(`SELECT properties FROM nodes WHERE id = ?`, orig.ID).Scan(&rawProps); err != nil {
@@ -600,12 +612,14 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listPins(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
 FROM pins p
 JOIN nodes n ON n.id = p.node_id
 JOIN repos r ON r.id = n.repo_id
-WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
-ORDER BY p.sort ASC, p.created_at DESC`)
+WHERE p.user_id = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND `+repoReadableSQL("r")+`
+ORDER BY p.sort ASC, p.created_at DESC`, cur.ID, cur.ID, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -639,21 +653,26 @@ ORDER BY p.sort ASC, p.created_at DESC`)
 }
 
 func (s *Server) addPin(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	err := s.withTx(func(tx *sql.Tx) error {
 		n, err := s.loadNode(tx, id)
 		if err != nil || !nodeTypes[n.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
+		if _, err := s.requireRepoRead(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+			return err
+		}
 		var nextSort float64
-		if err := tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) - 1 FROM pins`).Scan(&nextSort); err != nil {
+		if err := tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) - 1 FROM pins WHERE user_id = ?`, cur.ID).Scan(&nextSort); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO pins(node_id, sort, created_at) VALUES(?, ?, ?)
-ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort, created_at = excluded.created_at`, id, nextSort, now()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?, ?, ?, ?)
+ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort, created_at = excluded.created_at`, cur.ID, id, nextSort, now()); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM pins WHERE node_id NOT IN (SELECT node_id FROM pins ORDER BY sort ASC, created_at DESC LIMIT 100)`)
+		_, err = tx.Exec(`DELETE FROM pins WHERE user_id = ? AND node_id NOT IN (SELECT node_id FROM pins WHERE user_id = ? ORDER BY sort ASC, created_at DESC LIMIT 100)`,
+			cur.ID, cur.ID)
 		return err
 	})
 	if err != nil {
@@ -664,7 +683,8 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort, created_at = excluded.c
 }
 
 func (s *Server) removePin(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.db.Exec(`DELETE FROM pins WHERE node_id = ?`, r.PathValue("id")); err != nil {
+	cur := s.currentUser(r)
+	if _, err := s.db.Exec(`DELETE FROM pins WHERE user_id = ? AND node_id = ?`, cur.ID, r.PathValue("id")); err != nil {
 		serverError(w, r, err)
 		return
 	}
@@ -677,13 +697,14 @@ type TagCount struct {
 }
 
 func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
 	q := `SELECT nt.tag, COUNT(*) AS cnt
 FROM node_tags nt
 JOIN nodes n ON n.id = nt.node_id
 JOIN repos rp ON rp.id = n.repo_id
-WHERE n.deleted_at IS NULL AND rp.deleted_at IS NULL`
-	var args []any
+WHERE n.deleted_at IS NULL AND rp.deleted_at IS NULL AND ` + repoReadableSQL("rp")
+	args := []any{cur.ID, cur.ID}
 	if repoID != "" {
 		q += ` AND n.repo_id = ?`
 		args = append(args, repoID)
@@ -764,10 +785,21 @@ func softDeleteNodeTx(tx *sql.Tx, id string) error {
 }
 
 func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var repoID string
-	_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID)
-	if err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, id) }); err != nil {
+	err := s.withTx(func(tx *sql.Tx) error {
+		n, err := s.loadNode(tx, id)
+		if err != nil {
+			return errStatus(http.StatusNotFound, "节点不存在")
+		}
+		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+			return err
+		}
+		repoID = n.RepoID
+		return softDeleteNodeTx(tx, id)
+	})
+	if err != nil {
 		writeError(w, err, r)
 		return
 	}

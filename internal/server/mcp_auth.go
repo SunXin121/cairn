@@ -34,6 +34,7 @@ var (
 
 type MCPGrant struct {
 	ID         string   `json:"id"`
+	UserID     string   `json:"user_id,omitempty"`
 	Kind       string   `json:"kind"` // api_key | oauth
 	Name       string   `json:"name"`
 	ClientID   string   `json:"client_id,omitempty"`
@@ -64,31 +65,34 @@ func normalizeScopes(in []string) []string {
 	return out
 }
 
-// checkClipperToken verifies a revocable qj_... API key for Web Clipper endpoints.
-func (s *Server) checkClipperToken(tok string) bool {
-	if !strings.HasPrefix(tok, "qj_") {
-		return false
+// checkClipperTokenUser verifies a revocable qj_... API key for Web Clipper endpoints and returns its active user_id.
+func (s *Server) checkClipperTokenUser(tok string) (string, bool) {
+	if !strings.HasPrefix(tok, "qj_") || s.db == nil {
+		return "", false
 	}
 	hash := sha256Hex(tok)
-	var id, storedHash, rawScopes string
+	var id, userID, storedHash, rawScopes string
 	var lastUsed, expiresAt *int64
-	err := s.db.QueryRow(`SELECT id, token_hash, scopes, last_used_at, expires_at FROM mcp_grants WHERE kind = 'api_key' AND token_hash = ?`, hash).
-		Scan(&id, &storedHash, &rawScopes, &lastUsed, &expiresAt)
+	err := s.db.QueryRow(`SELECT g.id, g.user_id, g.token_hash, g.scopes, g.last_used_at, g.expires_at
+FROM mcp_grants g
+JOIN users u ON u.id = g.user_id
+WHERE g.kind = 'api_key' AND g.token_hash = ? AND u.disabled = 0`, hash).
+		Scan(&id, &userID, &storedHash, &rawScopes, &lastUsed, &expiresAt)
 	if err != nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) != 1 {
-		return false
+		return "", false
 	}
 	t := now()
 	if expiresAt != nil && *expiresAt <= t {
-		return false
+		return "", false
 	}
 	scopes := normalizeScopes([]string{rawScopes})
 	if !slices.Contains(scopes, ScopeClipper) && !slices.Contains(scopes, ScopeMCPWrite) {
-		return false
+		return "", false
 	}
 	if lastUsed == nil || t-*lastUsed > 30_000 {
 		_, _ = s.db.Exec(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ?`, t, id)
 	}
-	return true
+	return userID, true
 }
 
 func sha256Hex(s string) string {
@@ -114,11 +118,12 @@ func setMCPDiscoveryCORS(w http.ResponseWriter) {
 // ---------- Admin Grant & API Key Management (/api/mcp/*) ----------
 
 func (s *Server) listMCPGrants(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	// Opportunistically prune expired OAuth codes
 	_, _ = s.db.Exec(`DELETE FROM mcp_oauth_codes WHERE expires_at <= ?`, now())
 
-	rows, err := s.db.Query(`SELECT id, kind, name, client_id, prefix, scopes, created_at, last_used_at, expires_at
-FROM mcp_grants ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT id, user_id, kind, name, client_id, prefix, scopes, created_at, last_used_at, expires_at
+FROM mcp_grants WHERE user_id = ? ORDER BY created_at DESC`, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -129,7 +134,7 @@ FROM mcp_grants ORDER BY created_at DESC`)
 	for rows.Next() {
 		var g MCPGrant
 		var rawScopes string
-		if err := rows.Scan(&g.ID, &g.Kind, &g.Name, &g.ClientID, &g.Prefix, &rawScopes, &g.CreatedAt, &g.LastUsedAt, &g.ExpiresAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.UserID, &g.Kind, &g.Name, &g.ClientID, &g.Prefix, &rawScopes, &g.CreatedAt, &g.LastUsedAt, &g.ExpiresAt); err != nil {
 			serverError(w, r, err)
 			return
 		}
@@ -147,6 +152,7 @@ FROM mcp_grants ORDER BY created_at DESC`)
 }
 
 func (s *Server) createMCPKey(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		Name   string   `json:"name"`
 		Scopes []string `json:"scopes"`
@@ -169,18 +175,19 @@ func (s *Server) createMCPKey(w http.ResponseWriter, r *http.Request) {
 	plain := "qj_" + randString(38)
 	g := MCPGrant{
 		ID:        newID(),
+		UserID:    cur.ID,
 		Kind:      "api_key",
 		Name:      name,
 		Prefix:    maskTokenPrefix(plain),
 		Scopes:    scopes,
 		CreatedAt: now(),
 	}
-	if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, kind, name, token_hash, prefix, scopes, created_at) VALUES(?,?,?,?,?,?,?)`,
-		g.ID, g.Kind, g.Name, sha256Hex(plain), g.Prefix, strings.Join(g.Scopes, " "), g.CreatedAt); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, user_id, kind, name, token_hash, prefix, scopes, created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		g.ID, cur.ID, g.Kind, g.Name, sha256Hex(plain), g.Prefix, strings.Join(g.Scopes, " "), g.CreatedAt); err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "mcp.key.create", g.ID, s.clientIP(r), map[string]any{"name": g.Name, "scopes": g.Scopes})
+	s.audit(cur.Username, "mcp.key.create", g.ID, s.clientIP(r), map[string]any{"name": g.Name, "scopes": g.Scopes})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"grant": g,
 		"token": plain,
@@ -188,8 +195,9 @@ func (s *Server) createMCPKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) revokeMCPGrant(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
-	res, err := s.db.Exec(`DELETE FROM mcp_grants WHERE id = ?`, id)
+	res, err := s.db.Exec(`DELETE FROM mcp_grants WHERE id = ? AND user_id = ?`, id, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -198,11 +206,11 @@ func (s *Server) revokeMCPGrant(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "授权不存在")
 		return
 	}
-	s.audit("admin", "mcp.grant.revoke", id, s.clientIP(r), nil)
+	s.audit(cur.Username, "mcp.grant.revoke", id, s.clientIP(r), nil)
 	ok(w)
 }
 
-// authenticateMCP resolves an Authorization: Bearer token against mcp_grants.
+// authenticateMCP resolves an Authorization: Bearer token against mcp_grants and ensures the user is active.
 func (s *Server) authenticateMCP(r *http.Request) (*MCPGrant, int, string) {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, rest, found := strings.Cut(auth, " ")
@@ -217,9 +225,11 @@ func (s *Server) authenticateMCP(r *http.Request) (*MCPGrant, int, string) {
 	hash := sha256Hex(tok)
 	var g MCPGrant
 	var rawScopes, storedHash string
-	err := s.db.QueryRow(`SELECT id, kind, name, client_id, token_hash, prefix, scopes, created_at, last_used_at, expires_at
-FROM mcp_grants WHERE token_hash = ?`, hash).
-		Scan(&g.ID, &g.Kind, &g.Name, &g.ClientID, &storedHash, &g.Prefix, &rawScopes, &g.CreatedAt, &g.LastUsedAt, &g.ExpiresAt)
+	err := s.db.QueryRow(`SELECT g.id, g.user_id, g.kind, g.name, g.client_id, g.token_hash, g.prefix, g.scopes, g.created_at, g.last_used_at, g.expires_at
+FROM mcp_grants g
+JOIN users u ON u.id = g.user_id
+WHERE g.token_hash = ? AND u.disabled = 0`, hash).
+		Scan(&g.ID, &g.UserID, &g.Kind, &g.Name, &g.ClientID, &storedHash, &g.Prefix, &rawScopes, &g.CreatedAt, &g.LastUsedAt, &g.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) != 1 {
 		s.limiter.fail(ip)
 		return nil, http.StatusUnauthorized, "invalid or revoked token"
@@ -407,6 +417,7 @@ func (s *Server) getOAuthAuthorizeInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) approveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		Approve             bool     `json:"approve"`
 		ClientID            string   `json:"client_id"`
@@ -449,12 +460,12 @@ func (s *Server) approveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := "qja_" + randString(36)
 	exp := time.Now().Add(oauthCodeTTL).UnixMilli()
-	if _, err := s.db.Exec(`INSERT INTO mcp_oauth_codes(code_hash, client_id, redirect_uri, code_challenge, scopes, expires_at) VALUES(?,?,?,?,?,?)`,
-		sha256Hex(code), in.ClientID, in.RedirectURI, strings.TrimSpace(in.CodeChallenge), strings.Join(scopes, " "), exp); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO mcp_oauth_codes(code_hash, user_id, client_id, redirect_uri, code_challenge, scopes, expires_at) VALUES(?,?,?,?,?,?,?)`,
+		sha256Hex(code), cur.ID, in.ClientID, in.RedirectURI, strings.TrimSpace(in.CodeChallenge), strings.Join(scopes, " "), exp); err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "mcp.oauth.approve", in.ClientID, s.clientIP(r), map[string]any{"scopes": scopes})
+	s.audit(cur.Username, "mcp.oauth.approve", in.ClientID, s.clientIP(r), map[string]any{"scopes": scopes})
 	qp.Set("code", code)
 	target.RawQuery = qp.Encode()
 	writeJSON(w, http.StatusOK, map[string]string{"redirect_to": target.String()})
@@ -505,18 +516,22 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		codeHash := sha256Hex(code)
-		var storedClient, storedRedirect, challenge, rawScopes string
+		var storedUserID, storedClient, storedRedirect, challenge, rawScopes string
 		var expiresAt int64
+		var userDisabled int
 		err := s.withTx(func(tx *sql.Tx) error {
-			err := tx.QueryRow(`SELECT client_id, redirect_uri, code_challenge, scopes, expires_at FROM mcp_oauth_codes WHERE code_hash = ?`, codeHash).
-				Scan(&storedClient, &storedRedirect, &challenge, &rawScopes, &expiresAt)
+			err := tx.QueryRow(`SELECT c.user_id, c.client_id, c.redirect_uri, c.code_challenge, c.scopes, c.expires_at, u.disabled
+FROM mcp_oauth_codes c
+JOIN users u ON u.id = c.user_id
+WHERE c.code_hash = ?`, codeHash).
+				Scan(&storedUserID, &storedClient, &storedRedirect, &challenge, &rawScopes, &expiresAt, &userDisabled)
 			if err != nil {
 				return err
 			}
 			_, err = tx.Exec(`DELETE FROM mcp_oauth_codes WHERE code_hash = ?`, codeHash)
 			return err
 		})
-		if err != nil || expiresAt <= now() {
+		if err != nil || userDisabled != 0 || expiresAt <= now() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
 			return
 		}
@@ -536,9 +551,9 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		refresh := "qjr_" + randString(38)
 		t := now()
 		exp := time.Now().Add(oauthAccessTTL).UnixMilli()
-		if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, kind, name, client_id, token_hash, refresh_hash, prefix, scopes, created_at, expires_at)
-VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			newID(), "oauth", clientName, storedClient, sha256Hex(access), sha256Hex(refresh), maskTokenPrefix(access), rawScopes, t, exp); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, user_id, kind, name, client_id, token_hash, refresh_hash, prefix, scopes, created_at, expires_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			newID(), storedUserID, "oauth", clientName, storedClient, sha256Hex(access), sha256Hex(refresh), maskTokenPrefix(access), rawScopes, t, exp); err != nil {
 			serverError(w, r, err)
 			return
 		}
@@ -559,7 +574,10 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		rtHash := sha256Hex(rt)
 		var id, rawScopes string
 		var createdAt int64
-		err := s.db.QueryRow(`SELECT id, scopes, created_at FROM mcp_grants WHERE kind = 'oauth' AND refresh_hash = ?`, rtHash).
+		err := s.db.QueryRow(`SELECT g.id, g.scopes, g.created_at
+FROM mcp_grants g
+JOIN users u ON u.id = g.user_id
+WHERE g.kind = 'oauth' AND g.refresh_hash = ? AND u.disabled = 0`, rtHash).
 			Scan(&id, &rawScopes, &createdAt)
 		if err != nil || time.Since(time.UnixMilli(createdAt)) > oauthRefreshTTL {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})

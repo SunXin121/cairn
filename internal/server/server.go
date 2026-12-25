@@ -19,7 +19,9 @@ import (
 type Config struct {
 	Addr          string
 	DataDir       string
+	AdminUser     string
 	AdminPassword string
+	AllowRegister *bool
 	MaxUploadMB   int64
 	TrustProxy    bool
 	TrashDays     int
@@ -34,28 +36,31 @@ type Config struct {
 }
 
 type Server struct {
-	cfg              Config
-	dbMu             sync.RWMutex // guards live SQLite dual-pool access against online hot restore swap
-	db               *sql.DB      // serialized write pool (MaxOpenConns=1, _txlock=immediate)
-	readDB           *sql.DB      // concurrent read-only WAL pool (query_only=1)
-	filesDir         string
-	static           fs.FS
-	authMu           sync.RWMutex
-	secret           []byte
-	pwFingerprint    []byte
-	storedHash       string
-	pwVerified       atomic.Pointer[[]byte] // keyed digest of the stored password once verified
-	limiter          *loginLimiter
-	formLimiter      *formRateLimiter
-	challenges       *challengeStore
-	backupRunMu      sync.Mutex
-	backupHTTPClient *http.Client // optional custom HTTP client for S3/WebDAV tests
-	events           *eventHub
-	blobMu           sync.Mutex // serialises blob creation against attachment cleanup
-	icons            iconSets
-	stop             chan struct{}  // closed by Close: background workers return
-	workers          sync.WaitGroup // workers that use the database (Close waits for them)
-	indexDone        chan struct{}
+	cfg                 Config
+	dbMu                sync.RWMutex // guards live SQLite dual-pool access against online hot restore swap
+	db                  *sql.DB      // serialized write pool (MaxOpenConns=1, _txlock=immediate)
+	readDB              *sql.DB      // concurrent read-only WAL pool (query_only=1)
+	filesDir            string
+	static              fs.FS
+	authMu              sync.RWMutex
+	secret              []byte
+	defaultAdminUser    string
+	bootstrapEnvAdminID string
+	pwCache             sync.Map               // userID -> []byte keyed digest of verified (password_hash|pw)
+	pwFingerprint       []byte                 // kept for bare unit-test Server instances
+	storedHash          string                 // kept for bare unit-test Server instances
+	pwVerified          atomic.Pointer[[]byte] // kept for bare unit-test Server instances
+	limiter             *loginLimiter
+	formLimiter         *formRateLimiter
+	challenges          *challengeStore
+	backupRunMu         sync.Mutex
+	backupHTTPClient    *http.Client // optional custom HTTP client for S3/WebDAV tests
+	events              *eventHub
+	blobMu              sync.Mutex // serialises blob creation against attachment cleanup
+	icons               iconSets
+	stop                chan struct{}  // closed by Close: background workers return
+	workers             sync.WaitGroup // workers that use the database (Close waits for them)
+	indexDone           chan struct{}
 }
 
 func New(cfg Config, static fs.FS) (*Server, error) {
@@ -139,12 +144,12 @@ func (s *Server) Close() error {
 	return cmp.Or(err1, err2)
 }
 
-func (s *Server) requireAdminNoOuterDBLock(h http.HandlerFunc) http.Handler {
+func (s *Server) requireAuthNoOuterDBLock(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.dbMu.RLock()
-		adm := s.isAdmin(r)
+		sid, u, ok := s.currentUserFromSession(r, true)
 		s.dbMu.RUnlock()
-		if !adm {
+		if !ok || u == nil || u.Disabled {
 			httpError(w, http.StatusUnauthorized, "未登录")
 			return
 		}
@@ -152,7 +157,28 @@ func (s *Server) requireAdminNoOuterDBLock(h http.HandlerFunc) http.Handler {
 			httpError(w, http.StatusForbidden, "跨站请求被拒绝")
 			return
 		}
-		h(w, r)
+		h(w, s.withAuthContext(r, u, sid))
+	})
+}
+
+func (s *Server) requireSysAdminNoOuterDBLock(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.dbMu.RLock()
+		sid, u, ok := s.currentUserFromSession(r, true)
+		s.dbMu.RUnlock()
+		if !ok || u == nil || u.Disabled {
+			httpError(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
+			httpError(w, http.StatusForbidden, "跨站请求被拒绝")
+			return
+		}
+		if u.Role != "admin" {
+			httpError(w, http.StatusForbidden, "需要管理员权限")
+			return
+		}
+		h(w, s.withAuthContext(r, u, sid))
 	})
 }
 
@@ -171,13 +197,17 @@ func (s *Server) withDBReadLock(h http.Handler) http.Handler {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	a := s.requireAdmin
-	aNoLock := s.requireAdminNoOuterDBLock
+	a := s.requireAuth
+	aNoLock := s.requireAuthNoOuterDBLock
+	adm := s.requireSysAdmin
+	admNoLock := s.requireSysAdminNoOuterDBLock
 	s.registerClipper(mux)
 
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.handleMe)
+	mux.Handle("PATCH /api/auth/profile", a(s.handleUpdateProfile))
 	mux.Handle("POST /api/auth/password", a(s.handleChangePassword))
 	mux.Handle("GET /api/auth/sessions", a(s.listSessions))
 	mux.Handle("DELETE /api/auth/sessions/{id}", a(s.revokeSession))
@@ -191,8 +221,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/auth/passkeys/{id}", a(s.deletePasskey))
 	mux.HandleFunc("POST /api/auth/passkeys/login/begin", s.beginPasskeyLogin)
 	mux.HandleFunc("POST /api/auth/passkeys/login/finish", s.finishPasskeyLogin)
-	mux.Handle("GET /api/audit-logs", a(s.listAuditLogs))
-	mux.Handle("PATCH /api/settings", a(s.updateSettings))
+
+	mux.Handle("GET /api/admin/users", adm(s.adminListUsers))
+	mux.Handle("POST /api/admin/users", adm(s.adminCreateUser))
+	mux.Handle("PATCH /api/admin/users/{id}", adm(s.adminUpdateUser))
+	mux.Handle("DELETE /api/admin/users/{id}", adm(s.adminDeleteUser))
+	mux.Handle("GET /api/audit-logs", adm(s.listAuditLogs))
+	mux.Handle("PATCH /api/settings", adm(s.updateSettings))
+	mux.Handle("GET /api/users/lookup", a(s.lookupUsers))
 
 	mux.Handle("GET /api/repos", a(s.listRepos))
 	mux.Handle("POST /api/repos", a(s.createRepo))
@@ -202,6 +238,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/repos/{id}/tree", a(s.repoTree))
 	mux.Handle("GET /api/repos/{id}/export", a(s.exportRepo))
 	mux.Handle("POST /api/repos/{id}/import", a(s.importDocs))
+	mux.Handle("GET /api/repos/{id}/members", a(s.listRepoMembers))
+	mux.Handle("POST /api/repos/{id}/members", a(s.addRepoMember))
+	mux.Handle("PATCH /api/repos/{id}/members/{uid}", a(s.updateRepoMember))
+	mux.Handle("DELETE /api/repos/{id}/members/{uid}", a(s.removeRepoMember))
 
 	mux.Handle("POST /api/nodes", a(s.createNode))
 	mux.Handle("PATCH /api/nodes/{id}", a(s.updateNode))
@@ -241,14 +281,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/templates/{id}/apply", a(s.applyTemplate))
 
 	mux.Handle("GET /api/events", aNoLock(s.serveEvents))
-	mux.Handle("GET /api/backup/config", a(s.getBackupConfig))
-	mux.Handle("PUT /api/backup/config", a(s.saveBackupConfig))
-	mux.Handle("POST /api/backup/test", a(s.testBackupTarget))
-	mux.Handle("POST /api/backup/run", aNoLock(s.runBackupHandler))
-	mux.Handle("GET /api/backup/runs", a(s.listBackupRuns))
-	mux.Handle("GET /api/backup/snapshots", a(s.listBackupSnapshots))
-	mux.Handle("POST /api/backup/restore", aNoLock(s.restoreBackupHandler))
-	mux.Handle("GET /api/backup/download-db", a(s.downloadDBSnapshot))
+	mux.Handle("GET /api/backup/config", adm(s.getBackupConfig))
+	mux.Handle("PUT /api/backup/config", adm(s.saveBackupConfig))
+	mux.Handle("POST /api/backup/test", adm(s.testBackupTarget))
+	mux.Handle("POST /api/backup/run", admNoLock(s.runBackupHandler))
+	mux.Handle("GET /api/backup/runs", adm(s.listBackupRuns))
+	mux.Handle("GET /api/backup/snapshots", adm(s.listBackupSnapshots))
+	mux.Handle("POST /api/backup/restore", admNoLock(s.restoreBackupHandler))
+	mux.Handle("GET /api/backup/download-db", adm(s.downloadDBSnapshot))
 	mux.Handle("GET /api/recent", a(s.recentDocs))
 	mux.Handle("GET /api/search", a(s.search))
 
@@ -258,8 +298,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/trash/{kind}/{id}", a(s.purgeTrash))
 
 	mux.Handle("POST /api/files", a(s.uploadFile))
-	mux.Handle("GET /api/files/stats", a(s.storageStats))
-	mux.Handle("POST /api/files/cleanup", a(s.cleanupFiles))
+	mux.Handle("GET /api/files/stats", adm(s.storageStats))
+	mux.Handle("POST /api/files/cleanup", adm(s.cleanupFiles))
 	mux.HandleFunc("GET /files/{id}/{name...}", s.serveFile)
 	mux.HandleFunc("GET /icons/{set}/{name}", s.serveIcon)
 
@@ -413,6 +453,7 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 		"max_upload_mb":     s.cfg.MaxUploadMB,
 		"trash_days":        s.cfg.TrashDays,
 		"public_site_index": s.publicSiteIndexEnabled(),
+		"allow_register":    s.allowRegisterEnabled(),
 	}
 	if s.cfg.ExcalidrawDir != "" {
 		out["excalidraw_url"] = "/excalidraw-assets/"

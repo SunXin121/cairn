@@ -3,7 +3,7 @@ package server
 import (
 	"cmp"
 	"database/sql"
-	"math"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -20,10 +20,10 @@ type TrashItem struct {
 	DeletedAt int64  `json:"deleted_at"`
 }
 
-func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listTrashForUser(q querier, userID string) ([]TrashItem, error) {
 	out := []TrashItem{}
 	var nodeIDs []string
-	err := scanRows(s.roDB(), func(rows *sql.Rows) error {
+	err := scanRows(q, func(rows *sql.Rows) error {
 		it := TrashItem{Kind: "repo", Type: "repo"}
 		if err := rows.Scan(&it.ID, &it.Title, &it.DeletedAt); err != nil {
 			return err
@@ -31,9 +31,9 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 		it.RepoID, it.RepoName = it.ID, it.Title
 		out = append(out, it)
 		return nil
-	}, `SELECT id, name, deleted_at FROM repos WHERE deleted_at IS NOT NULL`)
+	}, `SELECT id, name, deleted_at FROM repos WHERE deleted_at IS NOT NULL AND owner_id = ?`, userID)
 	if err == nil {
-		err = scanRows(s.roDB(), func(rows *sql.Rows) error {
+		err = scanRows(q, func(rows *sql.Rows) error {
 			it := TrashItem{Kind: "node"}
 			if err := rows.Scan(&it.ID, &it.Type, &it.Title, &it.RepoID, &it.RepoName, &it.DeletedAt); err != nil {
 				return err
@@ -41,33 +41,83 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 			out = append(out, it)
 			nodeIDs = append(nodeIDs, it.ID)
 			return nil
-		}, `SELECT n.id, n.type, n.title, n.repo_id, r.name, n.deleted_at FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
+		}, `SELECT n.id, n.type, n.title, n.repo_id, r.name, n.deleted_at
+FROM nodes n JOIN repos r ON r.id = n.repo_id
+WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL
+  AND `+repoEditableSQL("r"), userID, userID)
 	}
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, err
 	}
-	paths := nodeParentPaths(s.roDB(), nodeIDs)
+	paths := nodeParentPaths(q, nodeIDs)
 	for i := range out {
 		if out[i].Kind == "node" {
 			out[i].Path = paths[out[i].ID]
 		}
 	}
-	// newest first
 	slices.SortStableFunc(out, func(a, b TrashItem) int { return cmp.Compare(b.DeletedAt, a.DeletedAt) })
+	return out, nil
+}
+
+func (s *Server) requireTrashAction(q querier, kind, id, userID string) (string, error) {
+	switch kind {
+	case "repo":
+		var ownerID string
+		err := q.QueryRow(`SELECT owner_id FROM repos WHERE id = ? AND deleted_at IS NOT NULL`, id).Scan(&ownerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", errStatus(http.StatusNotFound, "条目不存在")
+		} else if err != nil {
+			return "", err
+		}
+		if ownerID != userID {
+			var memberCnt int
+			_ = q.QueryRow(`SELECT COUNT(*) FROM repo_members WHERE repo_id = ? AND user_id = ?`, id, userID).Scan(&memberCnt)
+			if memberCnt > 0 {
+				return "", errStatus(http.StatusForbidden, "仅知识库所有者可执行此操作")
+			}
+			return "", errStatus(http.StatusNotFound, "条目不存在")
+		}
+		return id, nil
+
+	case "node":
+		var repoID string
+		err := q.QueryRow(`SELECT n.repo_id FROM nodes n JOIN repos r ON r.id = n.repo_id
+WHERE n.id = ? AND n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`, id).Scan(&repoID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", errStatus(http.StatusNotFound, "条目不存在")
+		} else if err != nil {
+			return "", err
+		}
+		if _, err := s.requireRepoEdit(q, repoID, userID, "条目不存在"); err != nil {
+			return "", err
+		}
+		return repoID, nil
+
+	default:
+		return "", errStatus(http.StatusBadRequest, "未知类型")
+	}
+}
+
+func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
+	out, err := s.listTrashForUser(s.roDB(), cur.ID)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	kind, id := r.PathValue("kind"), r.PathValue("id")
 	var repoID string
-	if kind == "repo" {
-		repoID = id
-	} else {
-		_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID)
-	}
 	err := s.withTx(func(tx *sql.Tx) error {
+		var authErr error
+		repoID, authErr = s.requireTrashAction(tx, kind, id, cur.ID)
+		if authErr != nil {
+			return authErr
+		}
 		switch kind {
 		case "repo":
 			_, err := tx.Exec(`UPDATE repos SET deleted_at = NULL WHERE id = ?`, id)
@@ -154,7 +204,14 @@ func restoreNode(tx *sql.Tx, id string) error {
 }
 
 func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request) {
-	err := s.withTx(func(tx *sql.Tx) error { return purgeItem(tx, r.PathValue("kind"), r.PathValue("id")) })
+	cur := s.currentUser(r)
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	err := s.withTx(func(tx *sql.Tx) error {
+		if _, authErr := s.requireTrashAction(tx, kind, id, cur.ID); authErr != nil {
+			return authErr
+		}
+		return purgeItem(tx, kind, id)
+	})
 	if err != nil {
 		writeError(w, err, r)
 		return
@@ -199,12 +256,35 @@ func purgeItem(tx *sql.Tx, kind, id string) error {
 	return nil
 }
 
-// emptyTrash deletes everything in the trash for good.
+// emptyTrash permanently deletes only the trash items owned or editable by currentUser.
 func (s *Server) emptyTrash(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var n int
-	err := s.withTx(func(tx *sql.Tx) (err error) {
-		n, err = purgeTrashedBefore(tx, math.MaxInt64)
-		return err
+	err := s.withTx(func(tx *sql.Tx) error {
+		type item struct{ kind, id string }
+		var items []item
+		err := scanRows(tx, func(rows *sql.Rows) error {
+			var it item
+			if serr := rows.Scan(&it.kind, &it.id); serr != nil {
+				return serr
+			}
+			items = append(items, it)
+			return nil
+		}, `SELECT 'repo', id FROM repos WHERE deleted_at IS NOT NULL AND owner_id = ?
+UNION ALL
+SELECT 'node', n.id FROM nodes n JOIN repos r ON r.id = n.repo_id
+WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL
+  AND `+repoEditableSQL("r"), cur.ID, cur.ID, cur.ID)
+		if err != nil {
+			return err
+		}
+		for _, it := range items {
+			if err := purgeItem(tx, it.kind, it.id); err != nil {
+				return err
+			}
+		}
+		n = len(items)
+		return nil
 	})
 	if err != nil {
 		writeError(w, err, r)

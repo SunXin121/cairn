@@ -283,6 +283,10 @@ func (t *TableData) csv() string {
 
 // embedMarkdown replaces table embeds by a markdown rendering of the referenced view.
 func (s *Server) embedMarkdown(md string) string {
+	return s.embedMarkdownForUser(md, "")
+}
+
+func (s *Server) embedMarkdownForUser(md, userID string) string {
 	return reTableEmbed.ReplaceAllStringFunc(md, func(block string) string {
 		m := reTableEmbed.FindStringSubmatch(block)
 		var e tableEmbed
@@ -290,10 +294,10 @@ func (s *Server) embedMarkdown(md string) string {
 			return block
 		}
 		t, err := s.loadTableData(s.roDB(), e.Table)
-		if err != nil {
+		if err != nil || (userID != "" && !s.repoRoleAlive(s.roDB(), t.RepoID, userID).CanRead()) {
 			return ""
 		}
-		s.withLinked(t)
+		s.withLinkedForUser(t, userID)
 		title := nonEmpty(t.Title, "未命名表格")
 		return "**" + title + "**\n\n" + t.markdown(e.View)
 	})

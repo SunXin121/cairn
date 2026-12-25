@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -55,6 +57,11 @@ func sanitizeName(name string) string {
 }
 
 func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
+	uploaderID := ""
+	if cur != nil {
+		uploaderID = cur.ID
+	}
 	limit := s.cfg.MaxUploadMB << 20
 	r.Body = http.MaxBytesReader(w, r.Body, limit+1<<20)
 	mr, err := r.MultipartReader()
@@ -76,7 +83,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 			part.Close()
 			continue
 		}
-		att, err := s.storeUpload(part, part.FileName(), part.Header.Get("Content-Type"), limit)
+		att, err := s.storeUploadForUser(part, part.FileName(), part.Header.Get("Content-Type"), limit, uploaderID)
 		part.Close()
 		if err != nil {
 			var mbe *http.MaxBytesError
@@ -95,6 +102,10 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 var errTooLarge = errors.New("file too large")
 
 func (s *Server) storeUpload(src io.Reader, name, contentType string, limit int64) (*Attachment, error) {
+	return s.storeUploadForUser(src, name, contentType, limit, "")
+}
+
+func (s *Server) storeUploadForUser(src io.Reader, name, contentType string, limit int64, uploaderID string) (*Attachment, error) {
 	tmp, err := os.CreateTemp(filepath.Join(s.filesDir, "tmp"), "up-*")
 	if err != nil {
 		return nil, err
@@ -143,8 +154,13 @@ func (s *Server) storeUpload(src io.Reader, name, contentType string, limit int6
 	}
 	mt = strings.Split(mt, ";")[0]
 	att := &Attachment{ID: randString(20), SHA256: sum, Name: name, Mime: mt, Size: size, CreatedAt: now()}
-	if _, err := s.db.Exec(`INSERT INTO attachments(id, sha256, name, mime, size, created_at) VALUES(?,?,?,?,?,?)`,
-		att.ID, att.SHA256, att.Name, att.Mime, att.Size, att.CreatedAt); err != nil {
+	var upPtr *string
+	if strings.TrimSpace(uploaderID) != "" {
+		uid := strings.TrimSpace(uploaderID)
+		upPtr = &uid
+	}
+	if _, err := s.db.Exec(`INSERT INTO attachments(id, sha256, name, mime, size, uploader_id, created_at) VALUES(?,?,?,?,?,?,?)`,
+		att.ID, att.SHA256, att.Name, att.Mime, att.Size, upPtr, att.CreatedAt); err != nil {
 		return nil, err
 	}
 	att.URL = fileURL(att.ID, att.Name)
@@ -172,56 +188,143 @@ func inlineType(mt string) bool {
 	return false
 }
 
-// checkGrantTokenForFiles checks if tok is an active MCP/Clipper grant with mcp:read, mcp:write, or clipper:write.
-func (s *Server) checkGrantTokenForFiles(tok string) bool {
+// checkGrantTokenForFilesUser checks if tok is an active MCP/Clipper grant owned by a non-disabled user.
+func (s *Server) checkGrantTokenForFilesUser(tok string) (string, bool) {
 	tok = strings.TrimSpace(tok)
 	if !strings.HasPrefix(tok, "qj_") && !strings.HasPrefix(tok, "qjo_") {
-		return false
+		return "", false
 	}
 	hash := sha256Hex(tok)
-	var id, storedHash, rawScopes string
+	var id, userID, storedHash, rawScopes string
 	var lastUsed, expiresAt *int64
-	err := s.roDB().QueryRow(`SELECT id, token_hash, scopes, last_used_at, expires_at FROM mcp_grants WHERE token_hash = ?`, hash).
-		Scan(&id, &storedHash, &rawScopes, &lastUsed, &expiresAt)
+	err := s.roDB().QueryRow(`SELECT g.id, g.user_id, g.token_hash, g.scopes, g.last_used_at, g.expires_at
+FROM mcp_grants g
+JOIN users u ON u.id = g.user_id
+WHERE g.token_hash = ? AND u.disabled = 0`, hash).
+		Scan(&id, &userID, &storedHash, &rawScopes, &lastUsed, &expiresAt)
 	if err != nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) != 1 {
-		return false
+		return "", false
 	}
 	t := now()
 	if expiresAt != nil && *expiresAt <= t {
-		return false
+		return "", false
 	}
 	scopes := normalizeScopes([]string{rawScopes})
 	if !slices.Contains(scopes, ScopeMCPRead) && !slices.Contains(scopes, ScopeMCPWrite) && !slices.Contains(scopes, ScopeClipper) {
-		return false
+		return "", false
 	}
 	if lastUsed == nil || t-*lastUsed > 30_000 {
 		_, _ = s.db.Exec(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ?`, t, id)
 	}
-	return true
+	return userID, true
 }
 
-// isAuthorizedFileClient checks Path 1: admin session cookie, valid Bearer MCP/Clipper token, or Basic clipper auth.
-func (s *Server) isAuthorizedFileClient(r *http.Request) bool {
-	if s.isAdmin(r) {
-		return true
+// resolveFileRequestUserID resolves an authenticated user ID from session cookie, Bearer grant, or Basic Auth.
+func (s *Server) resolveFileRequestUserID(r *http.Request) string {
+	if u := s.currentUser(r); u != nil {
+		return u.ID
 	}
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		return false
-	}
-	tok, hasCreds := extractClipperToken(r)
-	if !hasCreds {
-		return false
+	authHdr := r.Header.Get("Authorization")
+	if strings.TrimSpace(authHdr) == "" {
+		return ""
 	}
 	ip := "file-auth:" + s.clientIP(r)
 	if blocked, _ := s.limiter.blocked(ip); blocked {
-		return false
+		return ""
 	}
-	if s.checkGrantTokenForFiles(tok) || s.checkPassword(tok) {
-		s.limiter.reset(ip)
-		return true
+
+	// 1. Bearer <token or bootstrap admin password>
+	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		tok := authHdr[7:]
+		if tok == "" {
+			return ""
+		}
+		if uid, ok := s.checkGrantTokenForFilesUser(tok); ok {
+			s.limiter.reset(ip)
+			return uid
+		}
+		if ur, err := s.loadUserByUsername(s.roDB(), s.defaultAdminUsername()); err == nil && !ur.Disabled && s.verifyUserPassword(ur, tok) {
+			s.limiter.reset(ip)
+			return ur.ID
+		}
+		s.limiter.fail(ip)
+		return ""
 	}
-	s.limiter.fail(ip)
-	return false
+
+	// 2. Basic <user:password or user:qj_key>
+	if username, pw, ok := r.BasicAuth(); ok && pw != "" {
+		if uid, gok := s.checkGrantTokenForFilesUser(pw); gok {
+			s.limiter.reset(ip)
+			return uid
+		}
+		uname := strings.TrimSpace(username)
+		if uname == "" {
+			uname = s.defaultAdminUsername()
+		}
+		ur, err := s.loadUserByUsername(s.roDB(), uname)
+		if errors.Is(err, sql.ErrNoRows) && strings.EqualFold(uname, "admin") && !strings.EqualFold(s.defaultAdminUsername(), "admin") {
+			ur, err = s.loadUserByUsername(s.roDB(), s.defaultAdminUsername())
+		}
+		if err == nil && !ur.Disabled && s.verifyUserPassword(ur, pw) {
+			s.limiter.reset(ip)
+			return ur.ID
+		}
+		s.limiter.fail(ip)
+	}
+	return ""
+}
+
+// canUserAccessAttachment checks if attachment attID exists and whether userID uploaded it
+// or has viewer+ access to any repo/node/doc/version/record referencing attID.
+func (s *Server) canUserAccessAttachment(userID, attID string) (exists bool, allowed bool) {
+	if userID == "" || attID == "" {
+		return false, false
+	}
+	var uploaderID sql.NullString
+	err := s.roDB().QueryRow(`SELECT uploader_id FROM attachments WHERE id = ?`, attID).Scan(&uploaderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false
+	} else if err != nil {
+		return true, false
+	}
+	if uploaderID.Valid && uploaderID.String == userID {
+		return true, true
+	}
+
+	s.flushAttachmentRefsIfDirty()
+	rows, err := s.roDB().Query(`SELECT source_kind, source_id FROM attachment_refs WHERE att_id = ?`, attID)
+	if err != nil {
+		return true, false
+	}
+	type refRow struct{ kind, id string }
+	var refs []refRow
+	for rows.Next() {
+		var rr refRow
+		if rows.Scan(&rr.kind, &rr.id) == nil {
+			refs = append(refs, rr)
+		}
+	}
+	rows.Close()
+
+	for _, rr := range refs {
+		var repoID string
+		switch rr.kind {
+		case "repo":
+			repoID = rr.id
+		case "node", "doc":
+			_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, rr.id).Scan(&repoID)
+		case "ver":
+			if vid, perr := strconv.ParseInt(rr.id, 10, 64); perr == nil {
+				_ = s.roDB().QueryRow(`SELECT n.repo_id FROM doc_versions v JOIN nodes n ON n.id = v.node_id WHERE v.id = ?`, vid).Scan(&repoID)
+			}
+		case "rec":
+			_ = s.roDB().QueryRow(`SELECT n.repo_id FROM bt_records br JOIN nodes n ON n.id = br.table_node_id WHERE br.id = ?`, rr.id).Scan(&repoID)
+		}
+		if repoID != "" && s.repoRoleAny(s.roDB(), repoID, userID).CanRead() {
+			return true, true
+		}
+	}
+	return true, false
 }
 
 // verifyFormPreviewAccess checks Path 2: ?ft=<formToken>.<ticket> (or bare ?ft=<ticket>) against active bt_forms.
@@ -421,12 +524,21 @@ func (s *Server) verifyShareFileAccess(r *http.Request, attID string) bool {
 }
 
 // serveFile serves attachments strictly within authorized scope:
-//  1. Admin session or valid Bearer/Basic MCP/Clipper credentials
+//  1. Authenticated user (session cookie, Bearer grant, or Basic Auth) with uploader or repo viewer+ access
 //  2. Form upload preview HMAC ticket (?ft=...)
 //  3. Active, authorized public share referencing the attachment
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	attID := r.PathValue("id")
-	fullAuth := s.isAuthorizedFileClient(r)
+	userID := s.resolveFileRequestUserID(r)
+	fullAuth := false
+	if userID != "" {
+		exists, allowed := s.canUserAccessAttachment(userID, attID)
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		fullAuth = allowed
+	}
 	scopedAuth := false
 	if !fullAuth {
 		if ft := strings.TrimSpace(r.URL.Query().Get("ft")); ft != "" {

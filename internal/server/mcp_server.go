@@ -215,7 +215,7 @@ func (s *Server) dispatchMCPRequest(r *http.Request, grant *MCPGrant, req rpcReq
 		if !grant.hasScope(ScopeMCPRead) {
 			return errResp(-32003, "缺少 mcp:read 权限")
 		}
-		list, err := s.mcpListResources()
+		list, err := s.mcpListResources(grant.UserID)
 		if err != nil {
 			return errResp(-32603, "Internal error")
 		}
@@ -231,7 +231,7 @@ func (s *Server) dispatchMCPRequest(r *http.Request, grant *MCPGrant, req rpcReq
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.URI == "" {
 			return errResp(-32602, "Invalid resource URI")
 		}
-		contents, err := s.mcpReadResource(p.URI)
+		contents, err := s.mcpReadResource(grant.UserID, p.URI)
 		if err != nil {
 			return errResp(-32602, err.Error())
 		}
@@ -565,7 +565,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		if limit <= 0 || limit > 50 {
 			limit = 20
 		}
-		hits, err := s.searchAll(q, strings.TrimSpace(in.RepoID), strings.TrimSpace(in.Type), tag)
+		hits, err := s.searchAllForUser(grant.UserID, q, strings.TrimSpace(in.RepoID), strings.TrimSpace(in.Type), tag)
 		if err != nil {
 			return mcpToolError("搜索失败"), 0, ""
 		}
@@ -633,7 +633,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 			return mcpToolError("请提供文档或节点 ID"), 0, ""
 		}
 		n, err := s.loadNode(s.roDB(), id)
-		if err != nil || (!nodeTypes[n.Type] && n.Type != "record_doc") {
+		if err != nil || (!nodeTypes[n.Type] && n.Type != "record_doc") || !s.repoRoleAlive(s.roDB(), n.RepoID, grant.UserID).CanRead() {
 			return mcpToolError("节点不存在或已被删除"), 0, ""
 		}
 		if n.Type == "table" {
@@ -641,7 +641,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 			if err != nil {
 				return mcpToolError("读取表格失败"), 0, ""
 			}
-			s.withLinked(t)
+			s.withLinkedForUser(t, grant.UserID)
 			md := t.markdown("")
 			chunk, startL, endL, totalL, more, nextOff := sliceBoundedLines(md, in.OffsetLine, in.MaxLines)
 			return mcpToolResult(map[string]any{
@@ -682,20 +682,9 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		}), 0, ""
 
 	case "list_repos":
-		rows, err := s.roDB().Query(`SELECT r.id, r.name, r.description, r.icon, ` + repoHomeDocExpr + `, r.sort, r.created_at, r.updated_at,
-  (SELECT COUNT(*) FROM nodes n WHERE n.repo_id = r.id AND n.type = 'doc' AND n.deleted_at IS NULL)
-FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
+		repos, err := s.listReposForUser(s.roDB(), grant.UserID)
 		if err != nil {
 			return mcpToolError("读取知识库列表失败"), 0, ""
-		}
-		defer rows.Close()
-		repos := []Repo{}
-		for rows.Next() {
-			var x Repo
-			if err := rows.Scan(&x.ID, &x.Name, &x.Description, &x.Icon, &x.HomeDocID, &x.Sort, &x.CreatedAt, &x.UpdatedAt, &x.DocCount); err != nil {
-				return mcpToolError("读取知识库列表失败"), 0, ""
-			}
-			repos = append(repos, x)
 		}
 		return mcpToolResult(map[string]any{"repos": repos}), 0, ""
 
@@ -707,7 +696,7 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.RepoID) == "" {
 			return mcpToolError("请提供 repo_id"), 0, ""
 		}
-		repo, err := s.loadRepo(in.RepoID)
+		repo, err := s.loadRepoForUser(s.roDB(), in.RepoID, grant.UserID)
 		if err != nil {
 			return mcpToolError("知识库不存在"), 0, ""
 		}
@@ -727,8 +716,12 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.NodeID) == "" {
 			return mcpToolError("请提供 node_id"), 0, ""
 		}
+		targetNode, err := s.loadNode(s.roDB(), in.NodeID)
+		if err != nil || !s.repoRoleAlive(s.roDB(), targetNode.RepoID, grant.UserID).CanRead() {
+			return mcpToolError("节点不存在或无访问权限"), 0, ""
+		}
 		backlinks := []Backlink{}
-		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
+		err = scanRows(s.roDB(), func(rows *sql.Rows) error {
 			var b Backlink
 			var md string
 			if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
@@ -742,7 +735,8 @@ FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.sort, r.created_at`)
 		}, `SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
   CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l JOIN nodes n ON n.id = l.src JOIN repos rp ON rp.id = n.repo_id JOIN doc_contents c ON c.node_id = n.id
-WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 100`, in.NodeID)
+WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL AND `+repoReadableSQL("rp")+`
+ORDER BY n.updated_at DESC LIMIT 100`, in.NodeID, grant.UserID, grant.UserID)
 		if err != nil {
 			return mcpToolError("读取反向链接失败"), 0, ""
 		}
@@ -756,7 +750,8 @@ WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 			return nil
 		}, `SELECT n.id, n.repo_id, rp.name, n.type, n.title, n.updated_at
 FROM doc_links l JOIN nodes n ON n.id = l.dst JOIN repos rp ON rp.id = n.repo_id
-WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 100`, in.NodeID)
+WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL AND `+repoReadableSQL("rp")+`
+ORDER BY n.updated_at DESC LIMIT 100`, in.NodeID, grant.UserID, grant.UserID)
 		return mcpToolResult(map[string]any{"backlinks": backlinks, "outlinks": outlinks}), 0, ""
 
 	case "list_doc_versions":
@@ -767,12 +762,16 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.DocID) == "" {
 			return mcpToolError("请提供 doc_id"), 0, ""
 		}
+		docNode, err := s.loadNode(s.roDB(), in.DocID)
+		if err != nil || !isDocLikeType(docNode.Type) || !s.repoRoleAlive(s.roDB(), docNode.RepoID, grant.UserID).CanRead() {
+			return mcpToolError("文档不存在或无访问权限"), 0, ""
+		}
 		limit := in.Limit
 		if limit <= 0 || limit > 100 {
 			limit = 20
 		}
 		versions := []Version{}
-		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
+		err = scanRows(s.roDB(), func(rows *sql.Rows) error {
 			var v Version
 			if err := rows.Scan(&v.ID, &v.NodeID, &v.Title, &v.Size, &v.CreatedAt); err != nil {
 				return err
@@ -800,7 +799,7 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 		}
 		offset := max(0, in.Offset)
 		t, total, err := s.loadTableDataPage(s.roDB(), in.TableID, offset, limit)
-		if err != nil {
+		if err != nil || !s.repoRoleAlive(s.roDB(), t.RepoID, grant.UserID).CanRead() {
 			return mcpToolError("多维表格不存在"), 0, ""
 		}
 		page := t.Records
@@ -827,11 +826,27 @@ WHERE l.src = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL ORDER BY n.up
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.Name) == "" {
 			return mcpToolError("请提供知识库名称 name"), 0, ""
 		}
-		x := Repo{ID: newID(), Name: strings.TrimSpace(in.Name), Description: in.Description, Icon: in.Icon, CreatedAt: now()}
-		x.UpdatedAt = x.CreatedAt
-		if err := s.db.QueryRow(`INSERT INTO repos(id, name, description, icon, sort, created_at, updated_at)
-VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNING sort`,
-			x.ID, x.Name, x.Description, x.Icon, x.CreatedAt, x.UpdatedAt).Scan(&x.Sort); err != nil {
+		ur, uerr := s.loadUserByID(s.roDB(), grant.UserID)
+		if uerr != nil || ur.Disabled {
+			return mcpToolError("用户状态异常"), 0, ""
+		}
+		ts := now()
+		x := Repo{
+			ID:            newID(),
+			OwnerID:       grant.UserID,
+			OwnerUsername: ur.Username,
+			OwnerName:     nonEmpty(ur.DisplayName, ur.Username),
+			Role:          string(RoleOwner),
+			MemberCount:   1,
+			Name:          strings.TrimSpace(in.Name),
+			Description:   in.Description,
+			Icon:          in.Icon,
+			CreatedAt:     ts,
+			UpdatedAt:     ts,
+		}
+		if err := s.db.QueryRow(`INSERT INTO repos(id, owner_id, name, description, icon, sort, created_at, updated_at)
+VALUES(?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos WHERE owner_id = ?), ?, ?) RETURNING sort`,
+			x.ID, grant.UserID, x.Name, x.Description, x.Icon, grant.UserID, x.CreatedAt, x.UpdatedAt).Scan(&x.Sort); err != nil {
 			return mcpToolError("创建知识库失败"), 0, ""
 		}
 		return mcpToolResult(x), 0, ""
@@ -853,8 +868,8 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		if !nodeTypes[in.Type] {
 			return mcpToolError("不支持的节点类型"), 0, ""
 		}
-		if _, err := s.loadRepo(in.RepoID); err != nil {
-			return mcpToolError("知识库不存在"), 0, ""
+		if _, err := s.requireRepoEdit(s.roDB(), in.RepoID, grant.UserID, "知识库不存在"); err != nil {
+			return mcpToolError(err.Error()), 0, ""
 		}
 		if in.ParentID != nil && *in.ParentID == "" {
 			in.ParentID = nil
@@ -925,6 +940,9 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			n, err := s.loadNode(tx, in.DocID)
 			if err != nil || !isDocLikeType(n.Type) {
 				return errors.New("文档不存在")
+			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "文档不存在"); err != nil {
+				return err
 			}
 			repoID, nodeType = n.RepoID, n.Type
 			var md string
@@ -1002,6 +1020,9 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			if err != nil {
 				return errors.New("节点不存在")
 			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "节点不存在"); err != nil {
+				return err
+			}
 			if in.Title != nil {
 				title := strings.TrimSpace(*in.Title)
 				if err := renameLinks(tx, n.ID, n.Type, n.Title, title); err != nil {
@@ -1053,31 +1074,10 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		return mcpToolResult(outNode), 0, ""
 
 	case "list_trash":
-		items := []TrashItem{}
-		err := scanRows(s.roDB(), func(rows *sql.Rows) error {
-			it := TrashItem{Kind: "repo", Type: "repo"}
-			if err := rows.Scan(&it.ID, &it.Title, &it.DeletedAt); err != nil {
-				return err
-			}
-			it.RepoID, it.RepoName = it.ID, it.Title
-			items = append(items, it)
-			return nil
-		}, `SELECT id, name, deleted_at FROM repos WHERE deleted_at IS NOT NULL`)
-		if err == nil {
-			err = scanRows(s.roDB(), func(rows *sql.Rows) error {
-				it := TrashItem{Kind: "node"}
-				if err := rows.Scan(&it.ID, &it.Type, &it.Title, &it.RepoID, &it.RepoName, &it.DeletedAt); err != nil {
-					return err
-				}
-				items = append(items, it)
-				return nil
-			}, `SELECT n.id, n.type, n.title, n.repo_id, r.name, n.deleted_at FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
-		}
+		items, err := s.listTrashForUser(s.roDB(), grant.UserID)
 		if err != nil {
 			return mcpToolError("读取回收站失败"), 0, ""
 		}
-		slices.SortStableFunc(items, func(a, b TrashItem) int { return cmp.Compare(b.DeletedAt, a.DeletedAt) })
 		return mcpToolResult(map[string]any{"items": items}), 0, ""
 
 	case "trash_node":
@@ -1088,8 +1088,17 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 			return mcpToolError("请提供 node_id"), 0, ""
 		}
 		var trashRepoID string
-		_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, in.NodeID).Scan(&trashRepoID)
-		err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, in.NodeID) })
+		err := s.withTx(func(tx *sql.Tx) error {
+			n, err := s.loadNode(tx, in.NodeID)
+			if err != nil {
+				return errors.New("节点不存在")
+			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, grant.UserID, "节点不存在"); err != nil {
+				return err
+			}
+			trashRepoID = n.RepoID
+			return softDeleteNodeTx(tx, in.NodeID)
+		})
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
@@ -1105,12 +1114,12 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 			return mcpToolError("请提供 kind 与 id"), 0, ""
 		}
 		var restoreRepoID string
-		if in.Kind == "repo" {
-			restoreRepoID = in.ID
-		} else {
-			_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, in.ID).Scan(&restoreRepoID)
-		}
 		err := s.withTx(func(tx *sql.Tx) error {
+			var authErr error
+			restoreRepoID, authErr = s.requireTrashAction(tx, in.Kind, in.ID, grant.UserID)
+			if authErr != nil {
+				return authErr
+			}
 			switch in.Kind {
 			case "repo":
 				_, err := tx.Exec(`UPDATE repos SET deleted_at = NULL WHERE id = ?`, in.ID)
@@ -1131,7 +1140,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 	return nil, -32602, "Unknown tool"
 }
 
-func (s *Server) mcpListResources() ([]map[string]any, error) {
+func (s *Server) mcpListResources(userID string) ([]map[string]any, error) {
 	out := []map[string]any{}
 	err := scanRows(s.roDB(), func(rows *sql.Rows) error {
 		var id, name, desc string
@@ -1145,7 +1154,7 @@ func (s *Server) mcpListResources() ([]map[string]any, error) {
 			"mimeType":    "application/json",
 		})
 		return nil
-	}, `SELECT id, name, description FROM repos WHERE deleted_at IS NULL ORDER BY sort, created_at LIMIT 100`)
+	}, `SELECT r.id, r.name, r.description FROM repos r WHERE r.deleted_at IS NULL AND `+repoReadableSQL("r")+` ORDER BY r.sort, r.created_at LIMIT 100`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1162,14 +1171,14 @@ func (s *Server) mcpListResources() ([]map[string]any, error) {
 		})
 		return nil
 	}, `SELECT n.id, n.title, r.name FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.type = 'doc' AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 100`)
+WHERE n.type = 'doc' AND n.deleted_at IS NULL AND r.deleted_at IS NULL AND `+repoReadableSQL("r")+` ORDER BY n.updated_at DESC LIMIT 100`, userID, userID)
 	return out, err
 }
 
-func (s *Server) mcpReadResource(uri string) ([]map[string]any, error) {
+func (s *Server) mcpReadResource(userID, uri string) ([]map[string]any, error) {
 	if id, ok := strings.CutPrefix(uri, "qingjian://doc/"); ok && id != "" {
 		d, err := s.loadDoc(id)
-		if err != nil {
+		if err != nil || !s.repoRoleAlive(s.roDB(), d.RepoID, userID).CanRead() {
 			return nil, errors.New("document not found")
 		}
 		chunk, _, _, _, _, _ := sliceBoundedLines(d.Markdown, 1, defaultMaxLines)
@@ -1182,7 +1191,7 @@ func (s *Server) mcpReadResource(uri string) ([]map[string]any, error) {
 		}, nil
 	}
 	if id, ok := strings.CutPrefix(uri, "qingjian://repo/"); ok && id != "" {
-		repo, err := s.loadRepo(id)
+		repo, err := s.loadRepoForUser(s.roDB(), id, userID)
 		if err != nil {
 			return nil, errors.New("repository not found")
 		}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -69,23 +70,66 @@ func (s *Server) handleClipperOptions(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func extractClipperToken(r *http.Request) (string, bool) {
+func (s *Server) authenticateClipperRequest(r *http.Request) (userID string, hasCreds bool, ok bool) {
 	auth := r.Header.Get("Authorization")
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		tok := auth[7:]
-		if tok != "" {
-			return tok, true
+		if tok == "" {
+			return "", false, false
 		}
-		return "", false
+		trimmed := strings.TrimSpace(tok)
+		if strings.HasPrefix(trimmed, "qj_") {
+			if s.db == nil {
+				return "", true, false
+			}
+			uid, valid := s.checkClipperTokenUser(trimmed)
+			return uid, true, valid
+		}
+		if s.db == nil {
+			return "admin", true, s.checkPassword(tok)
+		}
+		ur, err := s.loadUserByUsername(s.roDB(), s.defaultAdminUsername())
+		if err == nil && !ur.Disabled && s.verifyUserPassword(ur, tok) {
+			return ur.ID, true, true
+		}
+		return "", true, false
 	}
-	if _, pw, ok := r.BasicAuth(); ok && pw != "" {
-		return pw, true
+	if username, pw, hasBasic := r.BasicAuth(); hasBasic && pw != "" {
+		trimmedPW := strings.TrimSpace(pw)
+		if strings.HasPrefix(trimmedPW, "qj_") && s.db != nil {
+			if uid, valid := s.checkClipperTokenUser(trimmedPW); valid {
+				return uid, true, true
+			}
+		}
+		if s.db == nil {
+			return "admin", true, s.checkPassword(pw)
+		}
+		uname := strings.TrimSpace(username)
+		if uname == "" {
+			uname = s.defaultAdminUsername()
+		}
+		ur, err := s.loadUserByUsername(s.roDB(), uname)
+		if errors.Is(err, sql.ErrNoRows) && strings.EqualFold(uname, "admin") && !strings.EqualFold(s.defaultAdminUsername(), "admin") {
+			ur, err = s.loadUserByUsername(s.roDB(), s.defaultAdminUsername())
+		}
+		if err == nil && !ur.Disabled && s.verifyUserPassword(ur, pw) {
+			return ur.ID, true, true
+		}
+		return "", true, false
 	}
-	return "", false
+	return "", false, false
+}
+
+func (s *Server) clipperUserID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	uid, _ := r.Context().Value(ctxKeyClipUserID).(string)
+	return uid
 }
 
 // requireClipperAuth authenticates Bearer (qj_... key with clipper:write/mcp:write scope or admin password)
-// and Basic Auth (admin password or qj_... key) with IP rate limiting and no WWW-Authenticate prompt.
+// and Basic Auth (user:password or qj_... key) with IP rate limiting and no WWW-Authenticate prompt.
 func (s *Server) requireClipperAuth(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.clipperOriginAllowed(r) {
@@ -97,19 +141,23 @@ func (s *Server) requireClipperAuth(h http.HandlerFunc) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		tok, hasCreds := extractClipperToken(r)
 		ip := s.clientIP(r)
 		blocked, _ := s.limiter.blocked(ip)
-		valid := hasCreds && !blocked && (s.checkClipperToken(strings.TrimSpace(tok)) || s.checkPassword(tok))
-		if !valid {
+		var uid string
+		var hasCreds, valid bool
+		if !blocked {
+			uid, hasCreds, valid = s.authenticateClipperRequest(r)
+		}
+		if !valid || uid == "" {
 			if hasCreds && !blocked {
 				s.limiter.fail(ip)
 			}
-			clipError(w, http.StatusUnauthorized, "unauthorized", "The admin password or clipper key is required")
+			clipError(w, http.StatusUnauthorized, "unauthorized", "Valid user credentials or clipper key required")
 			return
 		}
 		s.limiter.reset(ip)
-		h(w, r)
+		ctx := context.WithValue(r.Context(), ctxKeyClipUserID, uid)
+		h(w, r.WithContext(ctx))
 	})
 }
 
@@ -136,7 +184,10 @@ type clipTarget struct {
 }
 
 func (s *Server) clipTargetsHandler(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.roDB().Query(`SELECT id, name FROM repos WHERE deleted_at IS NULL ORDER BY sort, created_at, id`)
+	clipUID := s.clipperUserID(r)
+	rows, err := s.roDB().Query(`SELECT r.id, r.name FROM repos r
+WHERE r.deleted_at IS NULL AND `+repoEditableSQL("r")+`
+ORDER BY (CASE WHEN r.owner_id = ? THEN 0 ELSE 1 END), r.sort, r.created_at, r.id`, clipUID, clipUID, clipUID)
 	if err != nil {
 		writeClipErr(w, err)
 		return
@@ -168,9 +219,10 @@ func (s *Server) clipTargetsHandler(w http.ResponseWriter, r *http.Request) {
 FROM nodes n
 JOIN repos r ON r.id = n.repo_id
 WHERE n.type = 'doc' AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND `+repoEditableSQL("r")+`
   AND ((n.parent_id IS NULL AND n.clipped = 0)
     OR EXISTS(SELECT 1 FROM nodes c WHERE c.parent_id = n.id AND c.type IN ('doc', 'table') AND c.deleted_at IS NULL))
-ORDER BY r.sort, n.sort, n.created_at, n.id`)
+ORDER BY (CASE WHEN r.owner_id = ? THEN 0 ELSE 1 END), r.sort, n.sort, n.created_at, n.id`, clipUID, clipUID, clipUID)
 	if err != nil {
 		writeClipErr(w, err)
 		return
@@ -227,7 +279,7 @@ func (s *Server) clipUploadHandler(w http.ResponseWriter, r *http.Request) {
 			part.Close()
 			continue
 		}
-		att, err := s.storeUpload(part, part.FileName(), part.Header.Get("Content-Type"), limit)
+		att, err := s.storeUploadForUser(part, part.FileName(), part.Header.Get("Content-Type"), limit, s.clipperUserID(r))
 		part.Close()
 		if err != nil {
 			var mbe *http.MaxBytesError
@@ -283,23 +335,24 @@ func normalizeClipTags(raw []string) ([]string, error) {
 	return out, nil
 }
 
-func resolveClipTarget(q querier, targetID string) (string, *string, error) {
+func (s *Server) resolveClipTarget(q querier, targetID, userID string) (string, *string, error) {
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {
 		return "", nil, clipErr(http.StatusBadRequest, "invalid_request", "target_id is required")
 	}
 	repoID, parentPart, hasParent := strings.Cut(targetID, ":")
-	var exists string
-	if err := q.QueryRow(`SELECT id FROM repos WHERE id = ? AND deleted_at IS NULL`, repoID).Scan(&exists); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil, clipErr(http.StatusNotFound, "not_found", "Target repository not found")
-		}
-		return "", nil, err
+	role := s.repoRoleAlive(q, repoID, userID)
+	if !role.CanRead() {
+		return "", nil, clipErr(http.StatusNotFound, "not_found", "Target repository not found")
+	}
+	if !role.CanEdit() {
+		return "", nil, clipErr(http.StatusForbidden, "forbidden", "Read-only access to target repository")
 	}
 	if hasParent {
 		if parentPart == "" {
 			return "", nil, clipErr(http.StatusBadRequest, "invalid_request", "Invalid target_id")
 		}
+		var exists string
 		if err := q.QueryRow(`SELECT id FROM nodes WHERE id = ? AND repo_id = ? AND type = 'doc' AND deleted_at IS NULL`, parentPart, repoID).Scan(&exists); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return "", nil, clipErr(http.StatusNotFound, "not_found", "Target parent document not found")
@@ -367,9 +420,10 @@ func (s *Server) clipCreateDocHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clipUID := s.clipperUserID(r)
 	var out *clipDoc
 	err = s.withTx(func(tx *sql.Tx) error {
-		repoID, parentID, err := resolveClipTarget(tx, in.TargetID)
+		repoID, parentID, err := s.resolveClipTarget(tx, in.TargetID, clipUID)
 		if err != nil {
 			return err
 		}
@@ -424,15 +478,21 @@ VALUES(?, ?, ?, 'doc', ?, ?, 1, 1, ?, ?, ?)`,
 }
 
 func (s *Server) clipGetDocHandler(w http.ResponseWriter, r *http.Request) {
+	clipUID := s.clipperUserID(r)
 	d, err := loadClipDoc(s.roDB(), r.PathValue("id"))
 	if err != nil {
 		writeClipErr(w, err)
+		return
+	}
+	if !s.repoRoleAlive(s.roDB(), d.RepoID, clipUID).CanRead() {
+		clipError(w, http.StatusNotFound, "not_found", "Document or target not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"doc": d})
 }
 
 func (s *Server) clipUpdateDocHandler(w http.ResponseWriter, r *http.Request) {
+	clipUID := s.clipperUserID(r)
 	id := r.PathValue("id")
 	var in struct {
 		Title         *string   `json:"title"`
@@ -468,6 +528,13 @@ func (s *Server) clipUpdateDocHandler(w http.ResponseWriter, r *http.Request) {
 		cur, err := loadClipDoc(tx, id)
 		if err != nil {
 			return err
+		}
+		role := s.repoRoleAlive(tx, cur.RepoID, clipUID)
+		if !role.CanRead() {
+			return clipErr(http.StatusNotFound, "not_found", "Document or target not found")
+		}
+		if !role.CanEdit() {
+			return clipErr(http.StatusForbidden, "forbidden", "Read-only access to target repository")
 		}
 		if (in.BaseUpdatedAt > 0 && in.BaseUpdatedAt != cur.UpdatedAt) || (in.BaseRev > 0 && in.BaseRev != cur.Rev) {
 			return clipErr(http.StatusConflict, "conflict", "Document modified in Cairn")
@@ -548,6 +615,7 @@ func (s *Server) clipUpdateDocHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clipDeleteDocHandler(w http.ResponseWriter, r *http.Request) {
+	clipUID := s.clipperUserID(r)
 	id := r.PathValue("id")
 	var repoID string
 	err := s.withTx(func(tx *sql.Tx) error {
@@ -555,14 +623,14 @@ func (s *Server) clipDeleteDocHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil || n.Type != "doc" {
 			return clipErr(http.StatusNotFound, "not_found", "Document not found")
 		}
-		repoID = n.RepoID
-		var repoAlive int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM repos WHERE id = ? AND deleted_at IS NULL`, n.RepoID).Scan(&repoAlive); err != nil {
-			return err
-		}
-		if repoAlive == 0 {
+		role := s.repoRoleAlive(tx, n.RepoID, clipUID)
+		if !role.CanRead() {
 			return clipErr(http.StatusNotFound, "not_found", "Document not found")
 		}
+		if !role.CanEdit() {
+			return clipErr(http.StatusForbidden, "forbidden", "Read-only access to target repository")
+		}
+		repoID = n.RepoID
 		return softDeleteNodeTx(tx, id)
 	})
 	if err != nil {

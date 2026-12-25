@@ -3,7 +3,9 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -56,8 +58,13 @@ func (t *TableData) field(id string) *Field {
 	return nil
 }
 
-// linkedTables loads every table reachable from t through link fields.
+// linkedTables loads every table reachable from t through link fields (for public share views restricted via restrictLinkedShare).
 func (s *Server) linkedTables(q querier, t *TableData) map[string]*TableData {
+	return s.linkedTablesForUser(q, t, "")
+}
+
+// linkedTablesForUser loads tables reachable from t through link fields, filtering to repos readable by userID when userID != "".
+func (s *Server) linkedTablesForUser(q querier, t *TableData, userID string) map[string]*TableData {
 	out := map[string]*TableData{}
 	queue := []*TableData{t}
 	for len(queue) > 0 && len(out) < maxLinkedTables {
@@ -73,6 +80,9 @@ func (s *Server) linkedTables(q querier, t *TableData) map[string]*TableData {
 			}
 			lt, err := s.loadTableData(q, id)
 			if err != nil {
+				continue
+			}
+			if userID != "" && !s.repoRoleAlive(q, lt.RepoID, userID).CanRead() {
 				continue
 			}
 			lt.Views = []View{}
@@ -193,11 +203,39 @@ type pairInfo struct{ table, pair string }
 
 // linkSync mirrors changes of two-way link fields into the paired fields.
 type linkSync struct {
+	s       *Server
+	userID  string
 	tx      *sql.Tx
 	tableID string
 	t       int64
 	pairs   map[string]pairInfo // field id -> pair; nil: reload
 	touched map[string]bool     // other tables changed
+}
+
+func (l *linkSync) validateLinkTarget(options json.RawMessage) error {
+	if l.s == nil || l.userID == "" {
+		return nil
+	}
+	o := parseOpts(options)
+	if o.Table == "" || o.Table == l.tableID {
+		return nil
+	}
+	var targetRepoID, targetType string
+	err := l.tx.QueryRow(`SELECT repo_id, type FROM nodes WHERE id = ? AND deleted_at IS NULL`, o.Table).Scan(&targetRepoID, &targetType)
+	if errors.Is(err, sql.ErrNoRows) || targetType != "table" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	role := l.s.repoRoleAlive(l.tx, targetRepoID, l.userID)
+	if !role.CanRead() {
+		return errStatus(http.StatusForbidden, "无权关联该知识库中的表格")
+	}
+	if o.Pair != "" && !role.CanEdit() {
+		return errStatus(http.StatusForbidden, "目标表格所在知识库为只读权限，无法创建双向关联字段")
+	}
+	return nil
 }
 
 func (l *linkSync) invalidate() { l.pairs = nil }
@@ -484,7 +522,11 @@ func (l *linkSync) unpair(id string, options string) error {
 
 // withLinked attaches the linked tables used to render link / lookup / rollup values.
 func (s *Server) withLinked(t *TableData) *TableData {
-	linked := s.linkedTables(s.roDB(), t)
+	return s.withLinkedForUser(t, "")
+}
+
+func (s *Server) withLinkedForUser(t *TableData, userID string) *TableData {
+	linked := s.linkedTablesForUser(s.roDB(), t, userID)
 	all := map[string]*TableData{t.ID: t}
 	for id, lt := range linked {
 		all[id] = lt
