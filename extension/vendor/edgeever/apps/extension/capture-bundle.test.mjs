@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -92,10 +92,10 @@ test('Substack article capture retains sections and images on custom domains wit
   const unrelated=createDocument(html),schema=unrelated.querySelector('script'),data=JSON.parse(schema.textContent);data.url='https://www.oneusefulthing.org/p/other';schema.textContent=JSON.stringify(data);expect(capture(unrelated.documentElement.outerHTML,url).author).toBeUndefined();
   for(const content of ['Benefitting from the Bitter Lesson','Nope.','# Dots and Muse','# Swarms','# A Not-Entirely-Bitter Lesson','very cool pre-order bonus'])expect(page.markdown).toContain(content);
   expect(page.markdown.match(/!\[/g)).toHaveLength(3);
-  const uploaded=pageImageRefs(page.markdown,url).map((image,index)=>({...image,resourceId:`substack-${index}`}));
+  const uploaded=pageImageRefs(page.markdown,url).map((image,index)=>({...image,url:`/files/substack-${index}/image.png`}));
   const stored=markdownToDoc(replacePageImageUrls(page.markdown,uploaded)),nodes=[];
   const walk=node=>{nodes.push(node);(node.content || []).forEach(walk);};walk(stored);
-  expect(nodes.filter(node=>node.type==='image').map(node=>node.attrs.src)).toEqual(uploaded.map(image=>`/api/v1/resources/${image.resourceId}/blob`));
+  expect(nodes.filter(node=>node.type==='image').map(node=>node.attrs.src)).toEqual(uploaded.map(image=>image.url));
   const text=nodes.filter(node=>node.type==='text').map(node=>node.text).join('');
   expect(text).not.toContain('substackcdn.com/image/');
   expect(nodes.some(node=>node.type==='text' && node.text==='[')).toBe(false);

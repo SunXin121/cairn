@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import {
   canonicalNoteUrl,
   cleanXhsText,
@@ -80,12 +80,12 @@ describe("xiaohongshu note content", () => {
       datetime: resolved.datetime,
       location: resolved.location,
       noteUrl: resolved.noteUrl,
-      images: [{ resourceId: "res_1", alt: "封面]图" }],
+      images: [{ attachmentId: "res_1", url: "/files/res_1/cover.jpg", alt: "封面]图" }],
     });
     expect(markdown.startsWith("王小猫")).toBe(true);
     expect(markdown).toContain("世赛现场，会贴瓷砖的女生帅爆了");
     expect(markdown).toContain("#瓷砖铺贴");
-    expect(markdown).toContain("![封面 图](/api/v1/resources/res_1/blob)");
+    expect(markdown).toContain("![封面 图](/files/res_1/cover.jpg)");
     expect(markdown).toContain(`(https://www.xiaohongshu.com/explore/${noteId}?xsec_token=CBjuq-token&xsec_source=app_share)`);
     expect(markdown).toContain("地点: 上海");
     expect(markdown).not.toContain("xhscdn.com");
@@ -161,33 +161,25 @@ describe("saveCapturedXhsNote", () => {
       order,
       calls,
       api: {
-        listNotebooks: async () => {
+        listTargets: async () => {
           order.push("list");
-          return { notebooks: [{ id: "nb_first" }] };
+          return { targets: [{ id: "nb_first", is_default: true }] };
         },
-        createMemo: async (body) => {
+        createDoc: async (body) => {
           order.push("create");
           calls.created = body;
-          return { memo: { id: "memo_1" } };
+          return { doc: { id: "doc_1", rev: 1, updated_at: 200 } };
         },
-        uploadImage: async () => {
+        uploadImage: async (file) => {
           order.push("upload");
-          return { id: "res_1" };
+          return { id: "res_1", url: `/files/res_1/${file.filename}` };
         },
-        createEditSession: async () => {
-          order.push("session");
-          return { editSession: { id: "edit_1", baseRevision: 0, baseContentHash: "a".repeat(64) } };
-        },
-        saveMemo: async (_memoId, body) => {
-          order.push("save");
+        updateDoc: async (_docId, body) => {
+          order.push("update");
           calls.saved = body;
         },
-        deleteMemo: async () => {
+        deleteDoc: async () => {
           order.push("delete");
-        },
-        createWithImage: async () => {
-          order.push("with-image");
-          return { memoId: "memo_1", resourceId: "res_1" };
         },
         ...overrides,
       },
@@ -214,16 +206,16 @@ describe("saveCapturedXhsNote", () => {
   test("creates a text note when the post has no photo", async () => {
     const fixture = client();
     const saved = await saveCapturedXhsNote(fixture.api, { ...input, images: [] });
-    expect(saved).toEqual({ memoId: "memo_1", resourceIds: [] });
+    expect(saved).toEqual({ docId: "doc_1", attachmentIds: [] });
     expect(fixture.order).toEqual(["create"]);
     expect(fixture.calls.created.tags).toEqual(["web-clip"]);
-    expect(fixture.calls.created.contentMarkdown).toContain("谁说贴瓷砖是男生的主场");
+    expect(fixture.calls.created.markdown).toContain("谁说贴瓷砖是男生的主场");
   });
 
   test("keeps the text note when a photo cannot be uploaded", async () => {
     const fixture = client({
       uploadImage: async () => {
-        throw new Error("Missing required scope: write:resources");
+        throw new Error("Image exceeds upload limit");
       },
     });
     const saved = await saveCapturedXhsNote(fixture.api, {
@@ -231,8 +223,8 @@ describe("saveCapturedXhsNote", () => {
       notebookId: "",
       images: [{ bytes: Uint8Array.of(1), mimeType: "image/jpeg", filename: "cover.jpg", alt: "封面" }],
     });
-    expect(saved.memoId).toBe("memo_1");
-    expect(saved.resourceIds).toEqual([]);
+    expect(saved.docId).toBe("doc_1");
+    expect(saved.attachmentIds).toEqual([]);
     expect(fixture.order).toEqual(["list", "create"]);
   });
 
@@ -242,9 +234,11 @@ describe("saveCapturedXhsNote", () => {
       ...input,
       images: [{ bytes: Uint8Array.of(1), mimeType: "image/jpeg", filename: "cover.jpg", alt: "封面" }],
     });
-    expect(saved.resourceIds).toEqual(["res_1"]);
-    expect(fixture.order).toEqual(["create", "upload", "session", "save"]);
-    expect(fixture.calls.saved.contentMarkdown).toContain("](/api/v1/resources/res_1/blob)");
-    expect(fixture.calls.created.contentMarkdown.includes("](/api/v1/resources/")).toBe(false);
+    expect(saved.attachmentIds).toEqual(["res_1"]);
+    expect(fixture.order).toEqual(["create", "upload", "update"]);
+    expect(fixture.calls.saved.markdown).toContain("](/files/res_1/cover.jpg)");
+    expect(fixture.calls.saved.base_rev).toBe(1);
+    expect(fixture.calls.saved.base_updated_at).toBe(200);
+    expect(fixture.calls.created.markdown.includes("](/files/")).toBe(false);
   });
 });

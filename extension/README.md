@@ -1,8 +1,8 @@
 # Cairn 网页剪藏
 
-基于 EdgeEver Web Clipper，固定对照版本为 [`8fc9851c0b6a8e764b74a835237b2920c3b5120f`](https://github.com/tianma-if/edgeever/tree/8fc9851c0b6a8e764b74a835237b2920c3b5120f/apps/extension)。保留提取器、区域选择器、右键菜单、图片归档、设置、诊断、多语言和浏览器差异处理；剪藏内容直接保存到扩展设置中指定的知识库或分组目录，无需打开 Cairn 预览。
+基于 EdgeEver Web Clipper，固定对照版本为 [`8fc9851c0b6a8e764b74a835237b2920c3b5120f`](https://github.com/tianma-if/edgeever/tree/8fc9851c0b6a8e764b74a835237b2920c3b5120f/apps/extension)。保留提取器、区域选择器、右键菜单、图片归档、设置、诊断、多语言和浏览器差异处理；剪藏内容通过原生 `/api/clip/*` 接口直接保存到扩展设置中指定的知识库或父文档下，无需打开 Cairn 预览。
 
-扩展源码基于 `vendor/edgeever` 中的上游版本，许可证为 **AGPL-3.0**。`UPSTREAM.json` 记录原始导入版本和文件哈希；Cairn 已直接修改认证、设置和对应测试，使用管理密码。修改说明见 [MODIFICATIONS.md](MODIFICATIONS.md)。Cairn 构建不代表 EdgeEver 官方扩展。
+扩展源码基于 `vendor/edgeever` 中的上游版本，许可证为 **AGPL-3.0**。`UPSTREAM.json` 记录原始导入版本和文件哈希；Cairn 已迁移至原生 `/api/clip` Bearer 协议与标准 Node.js / `npm` 构建工具链。修改说明见 [MODIFICATIONS.md](MODIFICATIONS.md)。Cairn 构建不代表 EdgeEver 官方扩展。
 
 ## 下载与安装
 
@@ -15,12 +15,12 @@
 
 ### 方式二：从源码本地构建
 
-扩展需要 **Node.js 22.18+、Bun 1.4.4**。Cairn 服务仍按项目正常方式部署。请用 Bun 安装扩展依赖：它会应用上游的 GFM 表格补丁，npm 安装不会应用该补丁，构建会明确拒绝继续。
+扩展仅需 **Node.js 22.18+（支持 Node 22 / 24）与 `npm`**，无需安装 Bun。`npm install` 会在 `postinstall` 阶段自动幂等应用上游 GFM 表格补丁（`vendor/edgeever/patches/@joplin%2Fturndown-plugin-gfm@1.0.68.patch`）。
 
 ```bash
 cd extension
-bun install --frozen-lockfile
-bun run build
+npm install
+npm run build
 ```
 
 Chrome / Edge：打开 `chrome://extensions` / `edge://extensions`，开启「开发者模式」，选择「加载已解压的扩展程序」，加载 `extension/dist`。更新后在扩展管理页点击重新加载，来源网页也建议刷新。
@@ -28,20 +28,26 @@ Chrome / Edge：打开 `chrome://extensions` / `edge://extensions`，开启「�
 Firefox：
 
 ```bash
-bun run build:firefox
-bun run lint:firefox
+npm run build:firefox
+npm run lint:firefox
 ```
 
 在 `about:debugging#/runtime/this-firefox` 选择「临时载入附加组件」，打开 `extension/dist-firefox/manifest.json`。沿用上游的 Firefox Desktop 140+ / Android 142+ 目标；正常长期安装需要 Firefox 签名，开发临时加载不需要。
 
-## 连接 Cairn
+## 连接 Cairn（原生 `/api/clip` Bearer 协议）
 
-1. 部署 Cairn，准备好登录网页时使用的管理密码。
-2. 打开扩展的「设置」，填写 Cairn 站点首页地址和同一个管理密码，点击「测试连接」。
-3. 选择默认知识库，或知识库内的分组目录，然后保存设置。未指定或原目标失效时，使用列表中的默认知识库；没有知识库时先在 Cairn 创建。
-4. 在目标网页点击扩展的「剪藏当前页面」，或使用右键菜单。提取后直接写入默认目标，页面中会显示结果反馈。
+1. 部署 Cairn，可在「设置 → 剪藏 / MCP 密钥」中创建具备 `clipper:write` 权限的专用剪藏密钥（`qj_...`），也可直接使用管理密码。
+2. 打开扩展的「设置」，填写 Cairn 站点首页地址和剪藏密钥（`qj_...`）或管理密码，点击「测试连接」（请求 `GET /api/clip/targets`）。
+3. 选择默认目标（知识库根目录，或知识库内的任意父文档），然后保存设置。未指定或原目标失效时，使用列表中的默认知识库；没有知识库时先在 Cairn 创建。
+4. 在目标网页点击扩展的「剪藏当前页面」，或使用右键菜单。提取后直接写入目标位置，页面中会显示结果反馈。
 
-扩展直接使用管理密码进行 HTTP Basic 认证，没有额外的剪藏令牌或文档权限分级。管理密码可访问剪藏接口中的所有文档和附件。站点地址和密码保存在浏览器本地；服务端复用现有管理密码校验，不额外保存密码。
+扩展使用 `Authorization: Bearer <token>` 访问 Cairn 原生剪藏接口：
+
+- `GET /api/clip/targets`：读取可写入的知识库与父文档目标列表；
+- `POST /api/clip/upload`：上传单张剪藏图片或后台归档图片，返回 `/files/<id>/<name>` 原生附件路径；
+- `POST /api/clip/docs`：创建剪藏文档（携带 `target_id`、`title`、`markdown`、`tags`、`source_url`），返回文档版本信息与浏览路径 `/r/<repo_id>/d/<id>`；
+- `PATCH /api/clip/docs/{id}`：后台图片下载完成后将外链重写为 `/files/<id>/<name>`，并携带 `base_rev` 与 `base_updated_at` 进行乐观并发校验；若返回 `409`（用户在 Cairn 中已手动编辑），自动跳过覆盖以保护用户修改；
+- `GET /api/clip/docs/{id}` / `DELETE /api/clip/docs/{id}`：读取剪藏文档或将其移入 Cairn 30 天回收站。
 
 ## 通用剪藏行为
 
@@ -51,13 +57,13 @@ bun run lint:firefox
 | 正文提取 | Readability、文章 / main 回退、Markdown 转换；保留标题、列表、代码、GFM 表格和链接。 |
 | 右键选区 | 只保存点击时选中的内容；选区变化时回退到当时冻结的文本，避免误存整页；支持框架内选区。 |
 | 选择区域 | 悬停高亮、点击选定；左右方向键扩大 / 缩小，上下方向键切换相邻区域，Enter 保存，Escape 取消；也可重选。 |
-| 右键图片 | 生成含图片附件、来源和时间的新文档；Google 图片搜索记录搜索来源和关键词。无法读取时按上游流程申请图片来源权限。 |
+| 右键图片 | 先通过 `POST /api/clip/upload` 上传图片，再创建含 `/files/<id>/<name>` 附件、来源和时间的新文档；Google 图片搜索记录搜索来源和关键词。 |
 | 图片附件化 | 正文先保存，再尝试下载最多 30 张图：单图 20MB、总计 60MB，仍受 Cairn 上传上限约束。失败图片保留原链接，并提示部分复制失败。 |
-| 编辑冲突 | 下载图片期间如果你手动编辑文档，扩展不会用回填结果覆盖你的修改。 |
-| 设置与诊断 | 地址、管理密码、默认目标、连接测试、浏览器 / 系统 / 扩展版本、网站访问状态及诊断复制。 |
+| 编辑冲突 | 下载图片期间如果你在 Cairn 手动编辑文档（`PATCH` 返回 `409`），扩展不会用回填结果覆盖你的修改。 |
+| 设置与诊断 | 地址、剪藏密钥 / 管理密码、默认目标、连接测试、浏览器 / 系统 / 扩展版本、网站访问状态及诊断复制。 |
 | 多语言与页面反馈 | 英文、简体中文、日文、波兰文；页面提示和区域界面使用 Shadow DOM。 |
 
-专用接口在存储时把上游 `/api/v1/resources/.../blob` 引用转换为 Cairn `/files/...` 附件路径。图片因此参与现有附件去重、引用统计、清理保护和 Markdown / ZIP 导出。平台标签（例如 `web-clip`、平台名及适用的股票标签）作为剪藏元数据保留。
+剪藏文档直接存储根相对路径 `/files/<id>/<name>`，图片天然参与 Cairn 附件去重、引用追踪（`instr(markdown, '/files/')`）、孤儿清理保护和 Markdown / ZIP 导出。平台标签（例如 `web-clip`、平台名及适用的股票标签）与 `source_url` 作为原生剪藏元数据保留；在浏览器打开剪藏笔记会跳转至 `<siteOrigin>/r/<repo_id>/d/<id>`。
 
 ## 站点专用适配
 
@@ -99,16 +105,16 @@ YouTube / Bilibili 直接保存页面可提供的字幕、时间戳、章节、�
 
 ```bash
 cd extension
-bun install --frozen-lockfile
-bun run typecheck
-bun run test                 # 提取器测试及 Cairn 密码认证回归
-bun run build
-bun run build:firefox
-bun run lint:firefox
+npm install
+npm run typecheck
+npm test                     # 提取器测试、GFM 补丁测试及 Cairn /api/clip Bearer 协议回归
+npm run build
+npm run build:firefox
+npm run lint:firefox
 npm ci --prefix ../web
 npm run build --prefix ../web
-bunx playwright install chromium
-bun run test:browser          # 需要 Go，自动启动临时 Cairn 和本地文章夹具
+npx playwright install chromium
+npm run test:browser          # 需要 Go，自动启动临时 Cairn 和本地文章夹具
 cd ..
 go test ./...
 go vet ./...

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { readFileSync } from "node:fs";
 import { createDocument } from "@mixmark-io/domino";
 import { platformTarget, platformHtmlMarkdown, publishedTimeText, clipDateTimeText } from "./src/platform-clip.ts";
@@ -24,11 +24,11 @@ test("rich table cells retain their grid, line breaks, inline code and archived 
   const markdown=platformHtmlMarkdown(doc.body,'https://example.test');
   expect(markdown).not.toContain('joplin-table-wrapper');expect(markdown).not.toContain('<table');
   expect(pageImageRefs(markdown,'https://example.test')).toEqual([{href:'https://example.test/cell.png',url:'https://example.test/cell.png'}]);
-  const parsed=markdownToDoc(replacePageImageUrls(markdown,[{href:'https://example.test/cell.png',resourceId:'cell'}]));
+  const parsed=markdownToDoc(replacePageImageUrls(markdown,[{href:'https://example.test/cell.png',url:'/files/cell/cell.png'}]));
   const table=parsed.content.find(node=>node.type==='table');expect(table.content).toHaveLength(2);expect(table.content[1].content).toHaveLength(2);
   const nodes=[];const walk=node=>{nodes.push(node);(node.content || []).forEach(walk);};walk(table);
   expect(nodes.filter(node=>node.type==='hardBreak').length).toBeGreaterThanOrEqual(5);
-  expect(nodes.find(node=>node.type==='image').attrs.src).toBe('/api/v1/resources/cell/blob');
+  expect(nodes.find(node=>node.type==='image').attrs.src).toBe('/files/cell/cell.png');
   const code=nodes.filter(node=>node.marks?.some(mark=>mark.type==='code')).map(node=>node.text);
   expect(code).toContain('  a || b;');expect(code).toContain('const tag = `<br>`;');
   const text=nodes.filter(node=>node.type==='text').map(node=>node.text).join('');

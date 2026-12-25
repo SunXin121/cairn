@@ -1,5 +1,5 @@
 import { clipDateTimeText } from "./clip-time";
-import { imageAltText, type ImageNoteClient } from "./image-clip";
+import { imageAltText, resolveClipTargetId, type ImageNoteClient } from "./image-clip";
 
 const XHS_HOSTS = new Set([
   "xiaohongshu.com",
@@ -47,7 +47,8 @@ export type ResolvedXhsNote = {
 };
 
 export type XhsNoteImage = {
-  resourceId: string;
+  attachmentId?: string;
+  url: string;
   alt: string;
 };
 
@@ -287,7 +288,7 @@ export const xhsNoteMarkdown = (input: {
   if (body) blocks.push(body);
   if (input.images.length > 0) {
     blocks.push(input.images.map((image) => (
-      `![${imageAltText(image.alt, input.altFallback)}](/api/v1/resources/${encodeURIComponent(image.resourceId)}/blob)`
+      `![${imageAltText(image.alt, input.altFallback)}](${markdownDestination(image.url)})`
     )).join("\n\n"));
   }
   const footer = [
@@ -320,12 +321,8 @@ export const saveCapturedXhsNote = async (
     altFallback: string;
   },
 ) => {
-  let notebookId = input.notebookId;
-  if (!notebookId) {
-    const listed = await client.listNotebooks();
-    notebookId = listed.notebooks[0]?.id ?? "";
-  }
-  if (!notebookId) throw new Error("no-notebook");
+  const targetId = await resolveClipTargetId(client, input.notebookId);
+  if (!targetId) throw new Error("no-notebook");
 
   const markdownFor = (images: XhsNoteImage[]) => xhsNoteMarkdown({
     nickname: input.nickname,
@@ -342,39 +339,38 @@ export const saveCapturedXhsNote = async (
     locationLabel: input.locationLabel,
     altFallback: input.altFallback,
   });
-  const created = await client.createMemo({
-    notebookId,
+  const created = await client.createDoc({
+    target_id: targetId,
     title: input.title,
-    contentMarkdown: markdownFor([]),
+    markdown: markdownFor([]),
     tags: ["web-clip"],
+    source_url: input.noteUrl,
   });
-  const memoId = created.memo.id;
-  if (!memoId) throw new Error("create-missing-id");
-  if (input.images.length === 0) return { memoId, resourceIds: [] as string[] };
+  const docId = created.doc?.id;
+  if (!docId) throw new Error("create-missing-id");
+  if (input.images.length === 0) return { docId, attachmentIds: [] as string[] };
 
   const uploaded: XhsNoteImage[] = [];
   for (const image of input.images) {
     try {
-      const resource = await client.uploadImage(memoId, image);
-      if (resource.id) uploaded.push({ resourceId: resource.id, alt: image.alt });
+      const attachment = await client.uploadImage(image);
+      if (attachment.url) uploaded.push({ attachmentId: attachment.id, url: attachment.url, alt: image.alt });
     } catch {
       // The text note is still useful when one attachment cannot be stored.
     }
   }
-  if (uploaded.length === 0) return { memoId, resourceIds: [] as string[] };
+  if (uploaded.length === 0) return { docId, attachmentIds: [] as string[] };
 
   try {
-    const session = await client.createEditSession(memoId);
-    await client.saveMemo(memoId, {
-      editSessionId: session.editSession.id,
-      expectedRevision: session.editSession.baseRevision,
-      expectedContentHash: session.editSession.baseContentHash,
-      contentMarkdown: markdownFor(uploaded),
+    await client.updateDoc(docId, {
+      markdown: markdownFor(uploaded),
+      base_updated_at: created.doc.updated_at,
+      base_rev: created.doc.rev,
     });
   } catch {
-    // Leave the text note in place when attaching images fails.
+    // Leave the text note in place when attaching images fails or conflicts (409).
   }
-  return { memoId, resourceIds: uploaded.map((image) => image.resourceId) };
+  return { docId, attachmentIds: uploaded.map((image) => image.attachmentId ?? "").filter(Boolean) };
 };
 
 // Runs in the page's main world, where window.__INITIAL_STATE__ lives.

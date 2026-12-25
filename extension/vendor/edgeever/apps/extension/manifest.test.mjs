@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import extensionPackage from "./package.json";
 import {
   buildExtensionManifest,

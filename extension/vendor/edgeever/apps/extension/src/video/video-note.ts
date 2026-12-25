@@ -1,7 +1,8 @@
 import { buildAiDirectProviderRequest, extractAiDirectStreamDelta } from "@edgeever/shared/ai-generation";
 import { consumeProviderEventStream } from "@edgeever/shared/provider-event-stream";
 import { normalizeVideoOutline, parseVideoOutlineModelText } from "@edgeever/shared/video-outline";
-import { adminPasswordAuthorization, normalizeInstanceUrl } from "../extension";
+import { clipperAuthorization, normalizeInstanceUrl } from "../extension";
+import { markdownDestination } from "../image-clip";
 import { chunkTranscript, formatTimestamp, sectionsFromOutline } from "./transcript";
 import type {
   OutlineAttempt,
@@ -27,8 +28,6 @@ export type VideoNoteLabels = {
   noCaptions: string;
   fallbackTitle: string;
 };
-
-const COVER_PLACEHOLDER = "EDGEVERRESOURCEID";
 
 export const videoNoteTitle = (title: string, fallback: string) => {
   const clean = title.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -80,7 +79,7 @@ export const buildVideoNote = (input: {
   blocks: { start: number; text: string }[];
   labels: VideoNoteLabels;
   capturedOn: string;
-  cover: "placeholder" | "none";
+  coverUrl?: string | null;
 }) => {
   const title = videoNoteTitle(input.capture.title, input.labels.fallbackTitle);
   const sourceLabel = linkLabel([input.capture.author, title].filter(Boolean).join(" - "));
@@ -95,8 +94,8 @@ export const buildVideoNote = (input: {
     : `> ${saved}`);
 
   const lines = [`# ${plain(title).replace(/^#+\s*/, "")}`, "", ...meta, ""];
-  if (input.cover === "placeholder") {
-    lines.push(`![${linkLabel(input.labels.coverAlt)}](/api/v1/resources/${COVER_PLACEHOLDER}/blob)`, "");
+  if (input.coverUrl) {
+    lines.push(`![${linkLabel(input.labels.coverAlt)}](${markdownDestination(input.coverUrl)})`, "");
   }
 
   const sections = input.capture.cues.length
@@ -136,7 +135,7 @@ export const videoNoteFromCapture = (input: {
   attempt: OutlineAttempt | null;
   labels: VideoNoteLabels;
   capturedOn: string;
-  cover: "placeholder" | "none";
+  coverUrl?: string | null;
 }) => {
   const blocks = chunkTranscript(input.capture.cues);
   let outline: VideoOutline | null = null;
@@ -198,7 +197,7 @@ export const postVideoOutline = async (
     const response = await fetch(`${normalizeInstanceUrl(settings.instanceUrl)}/api/v1/ai/video-outline/prepare`, {
       method: "POST",
       headers: {
-        Authorization: adminPasswordAuthorization(settings.password),
+        Authorization: clipperAuthorization(settings.password),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
@@ -247,58 +246,46 @@ export const persistVideoNote = async (input: {
   labels: VideoNoteLabels;
   capturedOn: string;
   attempt: OutlineAttempt | null;
-  createMemo: (body: {
-    notebookId: string;
+  createDoc: (body: {
+    target_id: string;
     title: string;
-    contentMarkdown: string;
+    markdown: string;
     tags: string[];
+    source_url: string;
   }) => Promise<unknown>;
-  createWithImage?: (body: {
-    notebookId: string;
-    title: string;
-    contentMarkdown: string;
-    tags: string[];
+  uploadImage?: (file: {
     filename: string;
     mimeType: string;
     bytes: Uint8Array;
-  }) => Promise<unknown>;
+  }) => Promise<{ id: string; url: string }>;
 }) => {
-  const withCover = Boolean(input.capture.thumbnail && input.createWithImage);
-  const noteFields = (title: string, contentMarkdown: string) => ({
-    notebookId: input.notebookId,
-    title,
-    contentMarkdown,
-    tags: ["web-clip"] as string[],
-  });
+  let coverUrl: string | null = null;
+  if (input.capture.thumbnail && input.uploadImage) {
+    try {
+      const uploaded = await input.uploadImage({
+        filename: filenameForCover(input.capture.thumbnail.mimeType),
+        mimeType: input.capture.thumbnail.mimeType,
+        bytes: input.capture.thumbnail.bytes,
+      });
+      if (uploaded?.url) coverUrl = uploaded.url;
+    } catch {
+      // Omit the cover when image upload fails without hotlinking the thumbnail host.
+      coverUrl = null;
+    }
+  }
   const note = videoNoteFromCapture({
     capture: input.capture,
     attempt: input.attempt,
     labels: input.labels,
     capturedOn: input.capturedOn,
-    cover: withCover ? "placeholder" : "none",
+    coverUrl,
   });
-  if (withCover && input.capture.thumbnail && input.createWithImage) {
-    try {
-      await input.createWithImage({
-        ...noteFields(note.title, note.markdown),
-        filename: filenameForCover(input.capture.thumbnail.mimeType),
-        mimeType: input.capture.thumbnail.mimeType,
-        bytes: input.capture.thumbnail.bytes,
-      });
-      return note;
-    } catch {
-      // A failed image upload still leaves the note (image links stay remote).
-    }
-  }
-  const plainNote = note.markdown.includes(COVER_PLACEHOLDER)
-    ? videoNoteFromCapture({
-      capture: input.capture,
-      attempt: input.attempt,
-      labels: input.labels,
-      capturedOn: input.capturedOn,
-      cover: "none",
-    })
-    : note;
-  await input.createMemo(noteFields(plainNote.title, plainNote.markdown));
-  return plainNote;
+  await input.createDoc({
+    target_id: input.notebookId,
+    title: note.title,
+    markdown: note.markdown,
+    tags: ["web-clip"],
+    source_url: input.capture.sourceUrl,
+  });
+  return note;
 };

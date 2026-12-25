@@ -1,6 +1,6 @@
 import { prepareJikeWebDetail } from "./jike-web-test-state.mjs";
 import { clipDateTimeText } from "./src/clip-time.ts";
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { bundleTestScripts } from "./bundle-test-scripts.mjs";
@@ -59,26 +59,54 @@ const harness = (options = {}) => {
     calls.requests.push(String(url));
     const path = new URL(url).pathname;
     if (String(url).startsWith("https://edgeever.test")) {
-      if (path === "/api/v1/notebooks") {
+      const method = init?.method || "GET";
+      if (path === "/api/clip/targets" && method === "GET") {
         options.notebookRequested?.();
         if (options.notebookGate) await options.notebookGate;
         if (options.navigateDuringNotebookLookup) currentUrl = "https://www.v2ex.com/t/1000001";
-        return json({ notebooks: [{ id: "nb_inbox", slug: "inbox" }] });
+        return json({ targets: [{ id: "nb_inbox", repo_id: "nb_inbox", parent_id: null, name: "Inbox", is_default: true }] });
       }
-      if (path === "/api/v1/memos") {
-        calls.creates.push(JSON.parse(init.body));
-        return json({ memo: { id: "memo_1", revision: 1, contentHash: "original" } }, 201);
+      if (path === "/api/clip/docs" && method === "POST") {
+        const parsed = JSON.parse(init.body);
+        calls.creates.push({ ...parsed, notebookId: parsed.target_id, contentMarkdown: parsed.markdown });
+        return json({
+          doc: {
+            id: "doc_1",
+            repo_id: "nb_inbox",
+            parent_id: null,
+            title: parsed.title,
+            markdown: parsed.markdown,
+            tags: parsed.tags,
+            source_url: parsed.source_url,
+            rev: 1,
+            updated_at: 1700000000000,
+            url: "/r/nb_inbox/d/doc_1",
+          },
+        }, 201);
       }
-      if (path.endsWith("/resources")) {
+      if (path === "/api/clip/upload" && method === "POST") {
         calls.uploads.push(init.body);
-        return options.failUpload ? json({ error: { message: "upload failed" } }, 500) : json({ resource: { id: `res_${calls.uploads.length}` } });
+        if (options.failUpload) return json({ error: "upload_failed", message: "upload failed" }, 500);
+        const idx = calls.uploads.length;
+        return json({
+          attachment: {
+            id: `res_${idx}`,
+            name: `img_${idx}.png`,
+            mime: "image/png",
+            size: png.byteLength,
+            url: `/files/res_${idx}/img_${idx}.png`,
+          },
+        }, 201);
       }
-      if (path.endsWith("/edit-sessions")) return json({ editSession: { id: "session", baseRevision: options.editConflict ? 2 : 1, baseContentHash: options.editConflict ? "user-edited" : "original" } });
-      if (path.endsWith("/save")) {
-        if (options.failRewrite) return json({ error: { message: "conflict" } }, 409);
-        calls.saves.push(JSON.parse(init.body)); return json({});
+      if (path.startsWith("/api/clip/docs/") && method === "PATCH") {
+        if (options.failRewrite || options.editConflict) {
+          return json({ error: "conflict", message: "Document modified in Cairn" }, 409);
+        }
+        const parsed = JSON.parse(init.body);
+        calls.saves.push({ ...parsed, contentMarkdown: parsed.markdown });
+        return json({ doc: { id: "doc_1", rev: 2, updated_at: 1700000001000 } });
       }
-      throw new Error(`Unexpected instance request: ${path}`);
+      throw new Error(`Unexpected instance request: ${method} ${path}`);
     }
     return options.failDownload || (options.requireDoubanImageRule && !doubanImageRule) || (options.requireSspaiImageRule && !sspaiImageRule) ? new Response("Forbidden", { status: 403 }) : new Response(png, { headers: { "content-type": "image/png" } });
   };
@@ -186,7 +214,7 @@ test("a selected region uses the memo and image-localization pipeline without wh
   expect(h.calls.creates[0].notebookId).toBe("nb_inbox");
   expect(h.calls.creates[0].contentMarkdown).toContain("Only this paragraph.");
   expect(h.calls.uploads).toHaveLength(1);
-  expect(h.calls.saves[0].contentMarkdown).toContain("/api/v1/resources/res_1/blob");
+  expect(h.calls.saves[0].contentMarkdown).toContain("/files/res_1/img_1.png");
   expect(h.calls.injections.some(call => call.files?.includes("assets/capture.js"))).toBe(false);
 });
 
@@ -248,7 +276,11 @@ for (const platform of Object.keys(urls)) {
     await menu.menu();
     expect(toolbar.calls.creates).toHaveLength(1);
     expect(menu.calls.creates).toHaveLength(1);
-    const normalize = (note) => ({ ...note, contentMarkdown: note.contentMarkdown.replace(/capturedAtLabel: [^\n]+/, "capturedAtLabel: <capture time>") });
+    const normalize = (note) => ({
+      ...note,
+      markdown: note.markdown.replace(/capturedAtLabel: [^\n]+/, "capturedAtLabel: <capture time>"),
+      contentMarkdown: note.contentMarkdown.replace(/capturedAtLabel: [^\n]+/, "capturedAtLabel: <capture time>"),
+    });
     expect(normalize(menu.calls.creates[0])).toEqual(normalize(toolbar.calls.creates[0]));
     expect(toolbar.calls.creates[0].tags).toEqual(platform === "xueqiu" ? ["web-clip", "xueqiu", "投资", "SH600438", "SH601012", "SH688472"] : ["web-clip", platform]);
     expect(toolbar.calls.creates[0].notebookId).toBe("nb_inbox");
@@ -281,7 +313,7 @@ for(const action of ['toolbar','menu']) test(`Douban ${action} keeps paragraphs 
     expect(memo.contentMarkdown).toContain('\n\n在路上，我遇到了瓦尔泽');
     expect(memo.contentMarkdown).toContain('\n\n有人说，他写的是西方的散文');
   }
-  expect(h.calls.saves[0].contentMarkdown.match(/!\[[^\]]*\]\(\/api\/v1\/resources\/res_\d\/blob\)/g)).toHaveLength(6);
+  expect(h.calls.saves[0].contentMarkdown.match(/!\[[^\]]*\]\(\/files\/res_\d\/img_\d\.png\)/g)).toHaveLength(6);
 });
 
 test('Douban rule failure preserves one note and reports incomplete archival',async()=>{
@@ -308,7 +340,7 @@ for (const action of ['toolbar', 'menu']) test(`Sspai ${action} supplies its ima
   const match = new RegExp(rule.condition.regexFilter);
   expect(match.test('https://cdnfile.sspai.com/2024/09/30/photo.jpg?imageView2/2/format/webp')).toBe(true);
   for (const url of ['http://cdnfile.sspai.com/photo.jpg', 'https://cdnfile.sspai.com.evil.test/photo.jpg', 'https://example.test/?url=https://cdnfile.sspai.com/photo.jpg']) expect(match.test(url)).toBe(false);
-  expect(h.calls.saves[0].contentMarkdown.match(/\/api\/v1\/resources\/res_\d+\/blob/g)).toHaveLength(9);
+  expect(h.calls.saves[0].contentMarkdown.match(/\/files\/res_\d+\/img_\d+\.png/g)).toHaveLength(9);
 });
 
 for(const action of ['toolbar','menu']) test(`Juejin ${action} saves the complete comparison table alongside archived article images`,async()=>{
@@ -321,7 +353,7 @@ for(const action of ['toolbar','menu']) test(`Juejin ${action} saves the complet
     expect(table?.content.map(row=>row.content.map(text))).toEqual(expected);
     expect(memo.contentMarkdown).not.toContain('复制代码');
   }
-  expect(h.calls.saves[0].contentMarkdown).toContain('/api/v1/resources/res_2/blob');
+  expect(h.calls.saves[0].contentMarkdown).toContain('/files/res_2/img_2.png');
 });
 
 for(const action of ['toolbar','menu']) test(`Sspai ${action} retains article updates and archives their images without changing publication time`,async()=>{
@@ -335,7 +367,7 @@ for(const action of ['toolbar','menu']) test(`Sspai ${action} retains article up
   expect(memo.contentMarkdown.match(/中国大陆推出睡眠呼吸暂停迹象提示功能/g)).toHaveLength(1);
   expect(h.calls.uploads).toHaveLength(10);
   expect(h.calls.saves[0].contentMarkdown).toContain('> **中国大陆推出睡眠呼吸暂停迹象提示功能**');
-  expect(h.calls.saves[0].contentMarkdown).toContain('> ![](/api/v1/resources/res_10/blob)');
+  expect(h.calls.saves[0].contentMarkdown).toContain('> ![](/files/res_10/img_10.png)');
 });
 
 for(const action of ['toolbar','menu']) test(`WeChat ${action} cleans publisher promotions before archiving body images`,async()=>{
@@ -348,7 +380,7 @@ for(const action of ['toolbar','menu']) test(`WeChat ${action} cleans publisher 
   expect(h.calls.saves[0].contentMarkdown).toContain('## 什么是Deepseek V3');
   for(const noise of ['点击上方蓝字','分割线','现阶段的AI没有推理能力','DRPKCGMAPjK','iaic5Jv7oDhWHr79']) expect(memo.contentMarkdown).not.toContain(noise);
   expect(h.calls.uploads).toHaveLength(21);
-  expect(h.calls.saves[0].contentMarkdown.match(/\/api\/v1\/resources\/res_\d+\/blob/g)).toHaveLength(21);
+  expect(h.calls.saves[0].contentMarkdown.match(/\/files\/res_\d+\/img_\d+\.png/g)).toHaveLength(21);
 });
 
 test("a new platform toolbar still saves a valid selection instead of its full article", async () => {
@@ -374,7 +406,7 @@ for(const [fixture,imageCount] of [["wechat-pictures",5],["wechat-pictures-ten",
     expect(h.calls.creates[0].tags).toEqual(['web-clip','wechat']);
     expect(h.calls.uploads).toHaveLength(imageCount);expect(h.calls.saves).toHaveLength(1);
     const markdown=h.calls.saves[0].contentMarkdown;
-    expect([...markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map(m=>m[1])).toEqual(Array.from({length:imageCount},(_,i)=>`/api/v1/resources/res_${i+1}/blob`));
+    expect([...markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map(m=>m[1])).toEqual(Array.from({length:imageCount},(_,i)=>`/files/res_${i+1}/img_${i+1}.png`));
     expect(markdown).not.toContain('收录于推荐合集');expect(markdown).not.toContain('account-avatar.png');
   });
 }
@@ -450,7 +482,7 @@ test("images beyond the limit count towards partial status after 30 successful u
   expect(await h.toolbar()).toEqual({ ok: true, message: "platformImagesPartial" });
   expect(h.calls.uploads).toHaveLength(30);
   expect(h.calls.creates).toHaveLength(1);
-  expect(h.calls.saves[0].contentMarkdown).toContain("/api/v1/resources/res_1/blob");
+  expect(h.calls.saves[0].contentMarkdown).toContain("/files/res_1/img_1.png");
   expect(h.calls.saves[0].contentMarkdown).toContain("https://images.test/31.png");
 });
 
@@ -731,7 +763,7 @@ for(const [platform,pageUrl,tag,author,time] of [
  ['substack-article','https://www.oneusefulthing.org/p/the-dot-and-the-swarm','substack','Ethan Mollick',clipDateTimeText('2026-10-01T18:54:12+08:00')],
 ]) test(`${platform}: actual capture/save keeps platform metadata and uses shared image archival`,async()=>{
  const h=harness({platform,pageUrl});expect(await h.toolbar()).toMatchObject({ok:true});
- expect(h.calls.creates).toHaveLength(1);const memo=h.calls.creates[0];expect(memo.tags).toEqual(['web-clip',tag]);expect(memo.contentMarkdown).toContain(author);expect(memo.contentMarkdown).toContain(time);expect(h.calls.uploads.length).toBeGreaterThan(0);expect(h.calls.saves[0].contentMarkdown).toContain('/api/v1/resources/');
+ expect(h.calls.creates).toHaveLength(1);const memo=h.calls.creates[0];expect(memo.tags).toEqual(['web-clip',tag]);expect(memo.contentMarkdown).toContain(author);expect(memo.contentMarkdown).toContain(time);expect(h.calls.uploads.length).toBeGreaterThan(0);expect(h.calls.saves[0].contentMarkdown).toContain('/files/res_');
 });
 test('Jike topic menu saves precisely the marked card while toolbar asks for a post or selection',async()=>{
  const h=harness({platform:'jike',fixture:'jike-feed',pageUrl:'https://m.okjike.com/topics/63579abb6724cc583b9bba9a',prepare:doc=>doc.querySelectorAll('.post-item-li')[1].setAttribute('data-edgeever-social-target','https://m.okjike.com/originalPosts/6ace942f756bbb66581c3f96')});
@@ -867,7 +899,7 @@ test('stable rich selection preserves code blank lines and archives its selected
  const h=harness({selectionWindow:selectedWindow});expect((await h.selectionMenu()).kind).toBe('success');
  const doc=markdownToDoc(h.calls.saves[0].contentMarkdown);
  expect(doc.content.find(node=>node.type==='codeBlock').content[0].text).toBe(code);
- expect(h.calls.uploads).toHaveLength(1);expect(JSON.stringify(doc)).toContain('/api/v1/resources/res_1/blob');
+ expect(h.calls.uploads).toHaveLength(1);expect(JSON.stringify(doc)).toContain('/files/res_1/img_1.png');
 });
 
 for(const navigate of [false,true])test(`current signed-in Jike Web detail ${navigate?'cancels navigation':'saves through the platform route'}`,async()=>{

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import { markdownToDoc } from "../../packages/shared/src/content.ts";
 import {
   embedPageImages,
@@ -11,30 +11,30 @@ import {
 } from "./src/page-images.ts";
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-const created = { revision: 1, contentHash: "hash" };
+const created = { rev: 1, updated_at: 1700000000000 };
 const pngFile = { bytes: png, mimeType: "image/png" };
 
-const createClient = ({ failUploadFor = [], failSave = false, session = created, upload } = {}) => {
-  const calls = { uploads: [], saves: [], sessions: 0 };
+const createClient = ({ failUploadFor = [], failSave = false, serverDoc = created, upload } = {}) => {
+  const calls = { uploads: [], saves: [] };
   let next = 0;
   return {
     calls,
     client: {
-      uploadImage: async (memoId, file, signal) => {
-        if (upload) return upload(memoId, file, signal);
+      uploadImage: async (file, signal) => {
+        if (upload) return upload(file, signal);
         if (failUploadFor.includes(file.filename)) throw new Error("upload failed");
-        calls.uploads.push({ memoId, file });
+        calls.uploads.push({ file });
         next += 1;
-        return { id: `res_${next}` };
+        return { id: `res_${next}`, url: `/files/res_${next}/${file.filename}` };
       },
-      createEditSession: async () => {
-        calls.sessions += 1;
-        return { editSession: { id: "es_1", baseRevision: session.revision, baseContentHash: session.contentHash } };
-      },
-      saveMemo: async (memoId, body) => {
-        if (failSave) throw new Error("conflict");
-        calls.saves.push({ memoId, body });
-        return {};
+      updateDoc: async (docId, body) => {
+        if (failSave || body.base_rev !== serverDoc.rev || body.base_updated_at !== serverDoc.updated_at) {
+          const conflict = new Error("Document modified in Cairn");
+          conflict.status = 409;
+          throw conflict;
+        }
+        calls.saves.push({ docId, body });
+        return { doc: { id: docId, rev: serverDoc.rev + 1, updated_at: serverDoc.updated_at + 1 } };
       },
     },
   };
@@ -43,53 +43,73 @@ const createClient = ({ failUploadFor = [], failSave = false, session = created,
 const onlyFrom = (urls) => async (image) => (urls.includes(image.url) ? pngFile : null);
 
 describe("page clip images", () => {
-  test("source positions distinguish real images from identical escaped text and repeated quoted code",()=>{
-    const url='https://cdn.example.com/a.png';
-    const escaped=`\\![A](${url})\n\n![A](${url})`;
-    expect(replacePageImageUrls(escaped,[{href:url,resourceId:'real'}])).toBe(`\\![A](${url})\n\n![A](/api/v1/resources/real/blob)`);
-    const code=`\`\`\`md\n![A](${url})\n\`\`\``;
-    const markdown=`${code.split('\n').map(line=>'> '+line).join('\n')}\n\n![A](${url})\n\n${code}`;
-    expect(pageImageRefs(markdown,'https://example.com')).toEqual([{href:url,url}]);
-    expect(replacePageImageUrls(markdown,[{href:url,resourceId:'real'}])).toBe(markdown.replace(`\n\n![A](${url})\n\n`,'\n\n![A](/api/v1/resources/real/blob)\n\n'));
-  });
-
-  test("source positions preserve quoted multiline labels, table images and shared reference definitions",()=>{
-    const markdown='> ![quoted\n> label](https://cdn.example.com/a.png)\n\n| Image |\n| --- |\n| ![table][img] |\n\n![other][img]\n\n[img]: https://cdn.example.com/b.png "Title"';
-    expect(pageImageRefs(markdown,'https://example.com')).toEqual([
-      {href:'https://cdn.example.com/a.png',url:'https://cdn.example.com/a.png'},
-      {href:'https://cdn.example.com/b.png',url:'https://cdn.example.com/b.png'},
-    ]);
-    expect(replacePageImageUrls(markdown,[{href:'https://cdn.example.com/a.png',resourceId:'a'},{href:'https://cdn.example.com/b.png',resourceId:'b'}])).toBe(
-      '> ![quoted\n> label](/api/v1/resources/a/blob)\n\n| Image |\n| --- |\n| ![table](/api/v1/resources/b/blob "Title") |\n\n![other](/api/v1/resources/b/blob "Title")\n\n[img]: https://cdn.example.com/b.png "Title"',
+  test("source positions distinguish real images from identical escaped text and repeated quoted code", () => {
+    const url = "https://cdn.example.com/a.png";
+    const escaped = `\\![A](${url})\n\n![A](${url})`;
+    expect(replacePageImageUrls(escaped, [{ href: url, url: "/files/real/a.png" }])).toBe(`\\![A](${url})\n\n![A](/files/real/a.png)`);
+    const code = `\`\`\`md\n![A](${url})\n\`\`\``;
+    const markdown = `${code.split("\n").map((line) => "> " + line).join("\n")}\n\n![A](${url})\n\n${code}`;
+    expect(pageImageRefs(markdown, "https://example.com")).toEqual([{ href: url, url }]);
+    expect(replacePageImageUrls(markdown, [{ href: url, url: "/files/real/a.png" }])).toBe(
+      markdown.replace(`\n\n![A](${url})\n\n`, "\n\n![A](/files/real/a.png)\n\n"),
     );
   });
 
-  test("parser label boundaries preserve brackets inside alt code spans and inline HTML",()=>{
-    for(const alt of ['a `[` b','a `]` b','a <span title="]">b</span>']) {
-      const markdown=`![${alt}](https://example.com/a.png)`;
-      expect(pageImageRefs(markdown,'https://example.com')).toEqual([{href:'https://example.com/a.png',url:'https://example.com/a.png'}]);
-      expect(replacePageImageUrls(markdown,[{href:'https://example.com/a.png',resourceId:'image'}])).toBe(`![${alt}](/api/v1/resources/image/blob)`);
+  test("source positions preserve quoted multiline labels, table images and shared reference definitions", () => {
+    const markdown = '> ![quoted\n> label](https://cdn.example.com/a.png)\n\n| Image |\n| --- |\n| ![table][img] |\n\n![other][img]\n\n[img]: https://cdn.example.com/b.png "Title"';
+    expect(pageImageRefs(markdown, "https://example.com")).toEqual([
+      { href: "https://cdn.example.com/a.png", url: "https://cdn.example.com/a.png" },
+      { href: "https://cdn.example.com/b.png", url: "https://cdn.example.com/b.png" },
+    ]);
+    expect(replacePageImageUrls(markdown, [
+      { href: "https://cdn.example.com/a.png", url: "/files/a/a.png" },
+      { href: "https://cdn.example.com/b.png", url: "/files/b/b.png" },
+    ])).toBe(
+      '> ![quoted\n> label](/files/a/a.png)\n\n| Image |\n| --- |\n| ![table](/files/b/b.png "Title") |\n\n![other](/files/b/b.png "Title")\n\n[img]: https://cdn.example.com/b.png "Title"',
+    );
+  });
+
+  test("parser label boundaries preserve brackets inside alt code spans and inline HTML", () => {
+    for (const alt of ["a `[` b", "a `]` b", 'a <span title="]">b</span>']) {
+      const markdown = `![${alt}](https://example.com/a.png)`;
+      expect(pageImageRefs(markdown, "https://example.com")).toEqual([{ href: "https://example.com/a.png", url: "https://example.com/a.png" }]);
+      expect(replacePageImageUrls(markdown, [{ href: "https://example.com/a.png", url: "/files/image/a.png" }])).toBe(`![${alt}](/files/image/a.png)`);
     }
   });
-  test("image archival preserves decoded titles without losing image nodes or table columns",async()=>{
-    const url='https://cdn.example.com/title.png';
-    const sources=[
+
+  test("image archival preserves decoded titles without losing image nodes or table columns", async () => {
+    const url = "https://cdn.example.com/title.png";
+    const sources = [
       `![caption](${url} "A&#10;&#10;B")`,
       `![caption](${url} "A &amp;copy; B")`,
       `![caption](${url} "A&#13;B")`,
       `![caption][ref]\n\n[ref]: ${url} "A &amp;quot; &#10;&#10; B"`,
       `| Image | Next |\n| --- | --- |\n| ![caption](${url} "A&#124;B") | untouched |`,
     ];
-    const images=doc=>{const out=[];const visit=node=>{if(node.type==='image')out.push(node);(node.content||[]).forEach(visit);};visit(doc);return out;};
-    for(const markdown of sources) {
-      const before=markdownToDoc(markdown),original=images(before);expect(original).toHaveLength(1);
-      const {client,calls}=createClient();
-      expect(await embedPageImages(client,{memoId:'memo',markdown,created,images:pageImageRefs(markdown,'https://example.com'),download:async()=>pngFile})).toEqual({embedded:1,total:1});
-      const saved=markdownToDoc(calls.saves[0].body.contentMarkdown),archived=images(saved);
+    const images = (doc) => {
+      const out = [];
+      const visit = (node) => {
+        if (node.type === "image") out.push(node);
+        (node.content || []).forEach(visit);
+      };
+      visit(doc);
+      return out;
+    };
+    for (const markdown of sources) {
+      const before = markdownToDoc(markdown);
+      const original = images(before);
+      expect(original).toHaveLength(1);
+      const { client, calls } = createClient();
+      expect(await embedPageImages(client, { docId: "doc_1", markdown, created, images: pageImageRefs(markdown, "https://example.com"), download: async () => pngFile })).toEqual({ embedded: 1, total: 1 });
+      const saved = markdownToDoc(calls.saves[0].body.markdown);
+      const archived = images(saved);
       expect(archived).toHaveLength(1);
-      expect(archived[0].attrs).toEqual({...original[0].attrs,src:'/api/v1/resources/res_1/blob'});
-      const table=saved.content.find(node=>node.type==='table');
-      if(table){expect(table.content[1].content).toHaveLength(2);expect(JSON.stringify(table.content[1].content[1])).toContain('untouched');}
+      expect(archived[0].attrs).toEqual({ ...original[0].attrs, src: "/files/res_1/title.png" });
+      const table = saved.content.find((node) => node.type === "table");
+      if (table) {
+        expect(table.content[1].content).toHaveLength(2);
+        expect(JSON.stringify(table.content[1].content[1])).toContain("untouched");
+      }
     }
   });
 
@@ -97,18 +117,19 @@ describe("page clip images", () => {
     const markdown = Array.from({ length: 32 }, (_, index) => `![${index}](https://example.com/${index}.png)`).join("\n\n");
     const images = pageImageRefs(markdown, "https://example.com", Infinity);
     const { client, calls } = createClient();
-    const result = await embedPageImages(client, { memoId: "memo", markdown, created, images, download: async () => pngFile });
+    const result = await embedPageImages(client, { docId: "doc_1", markdown, created, images, download: async () => pngFile });
     expect(result).toEqual({ embedded: 30, total: 32 });
     expect(calls.uploads).toHaveLength(30);
-    expect(calls.saves[0].body.contentMarkdown).toContain("![31](https://example.com/31.png)");
+    expect(calls.saves[0].body.markdown).toContain("![31](https://example.com/31.png)");
   });
+
   test("finds remote image addresses, resolving relative ones against the page", () => {
     const markdown = [
       "![Hero](https://cdn.example.com/hero.png)",
-      "![rel](/img/a.jpg \"Caption\")",
+      '![rel](/img/a.jpg "Caption")',
       "![dup](https://cdn.example.com/hero.png)",
       "![data](data:image/png;base64,AAAA)",
-      "![local](/api/v1/resources/res_1/blob)",
+      "![local](/files/res_1/local.png)",
       "[not an image](https://example.com/page)",
       "![](<https://cdn.example.com/with space.png>)",
     ].join("\n\n");
@@ -131,15 +152,15 @@ describe("page clip images", () => {
     expect(pageImageRefs(markdown, "https://example.com")).toEqual([
       { href: "https://cdn.example.com/a.png", url: "https://cdn.example.com/a.png" },
     ]);
-    expect(replacePageImageUrls(markdown, [{ href: "https://cdn.example.com/a.png", resourceId: "res_1" }])).toBe(
-      markdown.replace("![real](https://cdn.example.com/a.png)", "![real](/api/v1/resources/res_1/blob)"),
+    expect(replacePageImageUrls(markdown, [{ href: "https://cdn.example.com/a.png", url: "/files/res_1/a.png" }])).toBe(
+      markdown.replace("![real](https://cdn.example.com/a.png)", "![real](/files/res_1/a.png)"),
     );
   });
 
   test("reads destinations with escaped and nested parentheses", () => {
     const markdown = [
       "![A](https://example.com/a_\\(b\\).png)",
-      "![B [x]](https://example.com/p(1).png \"Say \\\"hi\\\"\")",
+      '![B [x]](https://example.com/p(1).png "Say \\"hi\\"")',
       "> quoted ![C](https://example.com/c.png)",
     ].join("\n\n");
 
@@ -149,13 +170,13 @@ describe("page clip images", () => {
       { href: "https://example.com/c.png", url: "https://example.com/c.png" },
     ]);
     expect(replacePageImageUrls(markdown, [
-      { href: "https://example.com/a_(b).png", resourceId: "res_1" },
-      { href: "https://example.com/p(1).png", resourceId: "res_2" },
-      { href: "https://example.com/c.png", resourceId: "res_3" },
+      { href: "https://example.com/a_(b).png", url: "/files/res_1/a.png" },
+      { href: "https://example.com/p(1).png", url: "/files/res_2/p.png" },
+      { href: "https://example.com/c.png", url: "/files/res_3/c.png" },
     ])).toBe([
-      "![A](/api/v1/resources/res_1/blob)",
-      "![B [x]](/api/v1/resources/res_2/blob \"Say \\\"hi\\\"\")",
-      "> quoted ![C](/api/v1/resources/res_3/blob)",
+      "![A](/files/res_1/a.png)",
+      '![B [x]](/files/res_2/p.png "Say \\"hi\\"")',
+      "> quoted ![C](/files/res_3/c.png)",
     ].join("\n\n"));
   });
 
@@ -165,18 +186,18 @@ describe("page clip images", () => {
   });
 
   test("rewrites only uploaded images and keeps alt text and titles", () => {
-    const markdown = "![Hero](https://cdn.example.com/hero.png \"Title\")\n\n![Other](https://cdn.example.com/other.png)";
-    expect(replacePageImageUrls(markdown, [{ href: "https://cdn.example.com/hero.png", resourceId: "res_9" }])).toBe(
-      "![Hero](/api/v1/resources/res_9/blob \"Title\")\n\n![Other](https://cdn.example.com/other.png)",
+    const markdown = '![Hero](https://cdn.example.com/hero.png "Title")\n\n![Other](https://cdn.example.com/other.png)';
+    expect(replacePageImageUrls(markdown, [{ href: "https://cdn.example.com/hero.png", url: "/files/res_9/hero.png" }])).toBe(
+      '![Hero](/files/res_9/hero.png "Title")\n\n![Other](https://cdn.example.com/other.png)',
     );
   });
 
-  test("uploads downloaded images and saves the rewritten note once", async () => {
+  test("uploads downloaded images and patches the rewritten document once with base_rev and base_updated_at", async () => {
     const markdown = "# Post\n\n![A](https://cdn.example.com/a.png)\n\n![B](https://cdn.example.com/b.png)";
     const { client, calls } = createClient();
 
     const result = await embedPageImages(client, {
-      memoId: "memo_1",
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -186,39 +207,37 @@ describe("page clip images", () => {
     expect(result).toEqual({ embedded: 1, total: 2 });
     expect(calls.uploads).toHaveLength(1);
     expect(calls.saves).toEqual([{
-      memoId: "memo_1",
+      docId: "doc_1",
       body: {
-        editSessionId: "es_1",
-        expectedRevision: 1,
-        expectedContentHash: "hash",
-        contentMarkdown: "# Post\n\n![A](/api/v1/resources/res_1/blob)\n\n![B](https://cdn.example.com/b.png)",
+        markdown: "# Post\n\n![A](/files/res_1/a.png)\n\n![B](https://cdn.example.com/b.png)",
+        base_updated_at: created.updated_at,
+        base_rev: created.rev,
       },
     }]);
   });
 
-  test("does not overwrite a note edited while its images were copied", async () => {
+  test("does not overwrite a document edited in Cairn while its images were copied (409 conflict)", async () => {
     const markdown = "![A](https://cdn.example.com/a.png)";
-    for (const session of [{ revision: 2, contentHash: "hash" }, { revision: 1, contentHash: "edited" }]) {
-      const { client, calls } = createClient({ session });
+    for (const serverDoc of [{ rev: 2, updated_at: created.updated_at }, { rev: 1, updated_at: created.updated_at + 500 }]) {
+      const { client, calls } = createClient({ serverDoc });
       const result = await embedPageImages(client, {
-        memoId: "memo_1",
+        docId: "doc_1",
         markdown,
         created,
         images: pageImageRefs(markdown, "https://example.com"),
         download: onlyFrom(["https://cdn.example.com/a.png"]),
       });
       expect(result).toEqual({ embedded: 0, total: 1 });
-      expect(calls.sessions).toBe(1);
       expect(calls.saves).toHaveLength(0);
     }
   });
 
-  test("leaves the saved note untouched when nothing could be copied", async () => {
+  test("leaves the saved document untouched when nothing could be copied", async () => {
     const markdown = "![A](https://cdn.example.com/a.png)";
     const { client, calls } = createClient({ failUploadFor: ["a.png"] });
 
     const result = await embedPageImages(client, {
-      memoId: "memo_1",
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -226,15 +245,14 @@ describe("page clip images", () => {
     });
 
     expect(result).toEqual({ embedded: 0, total: 1 });
-    expect(calls.sessions).toBe(0);
     expect(calls.saves).toHaveLength(0);
   });
 
-  test("does not throw when the rewrite conflicts", async () => {
+  test("does not throw when PATCH returns 409 conflict", async () => {
     const markdown = "![A](https://cdn.example.com/a.png)";
     const { client } = createClient({ failSave: true });
     const result = await embedPageImages(client, {
-      memoId: "memo_1",
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -251,12 +269,12 @@ describe("page clip images", () => {
     const size = 15 * 1024 * 1024;
     const result = await embedPageImages({
       ...client,
-      uploadImage: async (memoId, file, signal) => {
+      uploadImage: async (file, signal) => {
         events.push(`upload ${file.filename}`);
-        return client.uploadImage(memoId, file, signal);
+        return client.uploadImage(file, signal);
       },
     }, {
-      memoId: "memo_1",
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -281,15 +299,15 @@ describe("page clip images", () => {
     const never = new Promise(() => {});
     const signals = [];
     const { client, calls } = createClient({
-      upload: (_memoId, file, signal) => {
+      upload: (file, signal) => {
         signals.push(signal);
-        return file.filename === "b.png" ? never : Promise.resolve({ id: "res_a" });
+        return file.filename === "b.png" ? never : Promise.resolve({ id: "res_a", url: "/files/res_a/a.png" });
       },
     });
 
     const startedAt = Date.now();
     const result = await embedPageImages(client, {
-      memoId: "memo_1",
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -304,8 +322,8 @@ describe("page clip images", () => {
     expect(Date.now() - startedAt).toBeLessThan(1000);
     expect(signals.at(-1)?.aborted).toBe(true);
     expect(result).toEqual({ embedded: 1, total: 3 });
-    expect(calls.saves[0].body.contentMarkdown).toBe(
-      "![A](/api/v1/resources/res_a/blob)\n\n![B](https://cdn.example.com/b.png)\n\n![C](https://cdn.example.com/c.png)",
+    expect(calls.saves[0].body.markdown).toBe(
+      "![A](/files/res_a/a.png)\n\n![B](https://cdn.example.com/b.png)\n\n![C](https://cdn.example.com/c.png)",
     );
   });
 
@@ -313,8 +331,8 @@ describe("page clip images", () => {
     const markdown = "![A](https://cdn.example.com/a.png)";
     const { client } = createClient();
     const startedAt = Date.now();
-    const result = await embedPageImages({ ...client, createEditSession: () => new Promise(() => {}) }, {
-      memoId: "memo_1",
+    const result = await embedPageImages({ ...client, updateDoc: () => new Promise(() => {}) }, {
+      docId: "doc_1",
       markdown,
       created,
       images: pageImageRefs(markdown, "https://example.com"),
@@ -346,8 +364,8 @@ describe("page clip images", () => {
 
   test("page and selection clips copy their images after the note is created", () => {
     const background = readFileSync(new URL("./src/background.ts", import.meta.url), "utf8");
-    expect(background).toContain("return embedClipImages(settings, created.memo, contentMarkdown, page.url, tabId, null);");
-    expect(background).toContain("await embedClipImages(settings, created.memo, contentMarkdown, sourceUrl, tabId, frameId);");
+    expect(background).toContain("return embedClipImages(settings, created.doc, contentMarkdown, page.url, tabId, null);");
+    expect(background).toContain("await embedClipImages(settings, created.doc, contentMarkdown, sourceUrl, tabId, frameId);");
     expect(background).toContain("func: readPageImageInPage");
   });
 });

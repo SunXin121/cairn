@@ -1,32 +1,33 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { clipNotebookId } from "./src/extension.ts";
 
-const notebooks = [
-  { id: "nb_video", slug: "video" },
-  { id: "ws_1_inbox", slug: "inbox" },
+const targets = [
+  { id: "repo_video", repo_id: "repo_video", parent_id: null, name: "Video" },
+  { id: "repo_default", repo_id: "repo_default", parent_id: null, name: "Default Repo", is_default: true },
+  { id: "repo_default:doc_clips", repo_id: "repo_default", parent_id: "doc_clips", name: "Default Repo / Clips" },
 ];
 
-test("keeps a saved notebook that still exists", () => {
-  expect(clipNotebookId("nb_video", notebooks)).toBe("nb_video");
+test("keeps a saved target (repo or nested doc) that still exists", () => {
+  expect(clipNotebookId("repo_video", targets)).toBe("repo_video");
+  expect(clipNotebookId("repo_default:doc_clips", targets)).toBe("repo_default:doc_clips");
 });
 
-test("uses 等待分类 when the saved id is empty or damaged", () => {
-  expect(clipNotebookId("", notebooks)).toBe("ws_1_inbox");
-  expect(clipNotebookId("   ", notebooks)).toBe("ws_1_inbox");
-  expect(clipNotebookId("nb_deleted", notebooks)).toBe("ws_1_inbox");
-  expect(clipNotebookId("\u0001\u0005token1", notebooks)).toBe("ws_1_inbox");
-  expect(clipNotebookId("", [{ id: "nb_later" }, { id: "nb_inbox" }])).toBe("nb_inbox");
-  expect(clipNotebookId("", [{ id: "nb_later" }, { id: "ws_inbox" }])).toBe("ws_inbox");
+test("uses the default target when the saved id is empty or no longer exists", () => {
+  expect(clipNotebookId("", targets)).toBe("repo_default");
+  expect(clipNotebookId("   ", targets)).toBe("repo_default");
+  expect(clipNotebookId("repo_deleted", targets)).toBe("repo_default");
+  expect(clipNotebookId("\u0001\u0005token1", targets)).toBe("repo_default");
+  expect(clipNotebookId("", [{ id: "repo_later", name: "Later" }, { id: "repo_inbox", name: "Inbox", is_default: true }])).toBe("repo_inbox");
+  expect(clipNotebookId("", [{ id: "repo_first", parent_id: null, name: "First" }])).toBe("repo_first");
 });
 
-test("reports no notebook when 等待分类 is missing", () => {
-  expect(clipNotebookId("nb_video", [])).toBe("");
-  expect(clipNotebookId("", [{ id: "nb_video" }])).toBe("");
-  expect(clipNotebookId("nb_video", [{ id: "  " }])).toBe("");
+test("reports no target when the target list is empty", () => {
+  expect(clipNotebookId("repo_video", [])).toBe("");
+  expect(clipNotebookId("repo_video", [{ id: "  " }])).toBe("");
 });
 
-test("tweet and the other direct clips resolve a notebook the account still has", () => {
+test("tweet and the other direct clips resolve a target the instance still has", () => {
   const background = readFileSync(new URL("./src/background.ts", import.meta.url), "utf8");
   expect(background).not.toContain("notebookId: settings.notebookId");
   for (const marker of [

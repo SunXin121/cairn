@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { createWindow } from "@mixmark-io/domino";
 
 test("region conversion preserves only chosen visible content and does not alter the source DOM", async () => {

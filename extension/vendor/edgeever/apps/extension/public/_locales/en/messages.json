@@ -1,5 +1,5 @@
 {
-  "adminPasswordLabel": { "message": "Admin password" },
+  "adminPasswordLabel": { "message": "Clipper key or admin password" },
   "extensionName": {
     "message": "EdgeEver Web Clipper"
   },
@@ -40,7 +40,7 @@
     "message": "About & diagnostics"
   },
   "diagnosticsDescription": {
-    "message": "View extension, browser, system and connection information. The admin password is never included."
+    "message": "View extension, browser, system and connection information. The clipper key or admin password is never included."
   },
   "extensionVersion": {
     "message": "Extension version"
@@ -94,7 +94,7 @@
     "message": "EdgeEver instance URL"
   },
   "adminPasswordPlaceholder": {
-    "message": "Your Qingjian login password"
+    "message": "Clipper key (qj_...) or admin password"
   },
   "defaultNotebook": {
     "message": "Default notebook"
@@ -141,7 +141,7 @@
     "message": "Failed to save settings."
   },
   "missingSettingsDetails": {
-    "message": "Enter the Qingjian instance URL and admin password in extension settings first."
+    "message": "Enter the Cairn instance URL and clipper key (or admin password) in extension settings first."
   },
   "instancePermissionRequired": {
     "message": "Allow the extension to access your EdgeEver instance."
@@ -266,7 +266,7 @@
     "message": "Site access was not allowed, so the image was not saved."
   },
   "imageResourceScopeRequired": {
-    "message": "Could not save the attachment. Check the admin password and try again."
+    "message": "Could not save the attachment. Check the clipper key or admin password and try again."
   },
   "imageNoteFallbackTitle": {
     "message": "Image"

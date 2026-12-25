@@ -1,7 +1,7 @@
 import { clipDateTimeText } from "./clip-time";
 import { createDocument } from "@mixmark-io/domino";
 import TurndownService from "turndown";
-import type { ImageNoteClient } from "./image-clip";
+import { resolveClipTargetId, type ImageNoteClient } from "./image-clip";
 
 const MAX_ZHIHU_IMAGES = 24;
 
@@ -242,13 +242,12 @@ export const zhihuBodyFromHtml = (html: string, altFallback: string) => {
 
 export const replaceZhihuImageUrls = (
   markdown: string,
-  images: Array<{ url: string; resourceId: string }>,
+  images: Array<{ url: string; attachmentUrl: string }>,
 ) => {
   let next = markdown;
   for (const image of images) {
-    if (!image.url || !image.resourceId) continue;
-    const local = `/api/v1/resources/${encodeURIComponent(image.resourceId)}/blob`;
-    next = next.replaceAll(`](${image.url})`, `](${local})`);
+    if (!image.url || !image.attachmentUrl) continue;
+    next = next.replaceAll(`](${image.url})`, `](${markdownDestination(image.attachmentUrl)})`);
   }
   return next;
 };
@@ -382,14 +381,10 @@ export const saveCapturedZhihuNote = async (
     articleBodyLabel: string;
   },
 ) => {
-  let notebookId = input.notebookId;
-  if (!notebookId) {
-    const listed = await client.listNotebooks();
-    notebookId = listed.notebooks[0]?.id ?? "";
-  }
-  if (!notebookId) throw new Error("no-notebook");
+  const targetId = await resolveClipTargetId(client, input.notebookId);
+  if (!targetId) throw new Error("no-notebook");
 
-  const markdownFor = (uploaded: Array<{ url: string; resourceId: string }>) => zhihuNoteMarkdown({
+  const markdownFor = (uploaded: Array<{ url: string; attachmentUrl: string }>) => zhihuNoteMarkdown({
     kind: input.kind,
     author: input.author,
     title: input.noteTitle,
@@ -406,39 +401,40 @@ export const saveCapturedZhihuNote = async (
     answerLabel: input.answerLabel,
     articleBodyLabel: input.articleBodyLabel,
   });
-  const created = await client.createMemo({
-    notebookId,
+  const created = await client.createDoc({
+    target_id: targetId,
     title: input.title,
-    contentMarkdown: markdownFor([]),
+    markdown: markdownFor([]),
     tags: ["web-clip"],
+    source_url: input.noteUrl,
   });
-  const memoId = created.memo.id;
-  if (!memoId) throw new Error("create-missing-id");
-  if (input.images.length === 0) return { memoId, resourceIds: [] as string[] };
+  const docId = created.doc?.id;
+  if (!docId) throw new Error("create-missing-id");
+  if (input.images.length === 0) return { docId, attachmentIds: [] as string[] };
 
-  const uploaded: Array<{ url: string; resourceId: string }> = [];
+  const uploaded: Array<{ url: string; attachmentId: string; attachmentUrl: string }> = [];
   for (const image of input.images) {
     try {
-      const resource = await client.uploadImage(memoId, image);
-      if (resource.id && image.sourceUrl) uploaded.push({ url: image.sourceUrl, resourceId: resource.id });
+      const attachment = await client.uploadImage(image);
+      if (attachment.url && image.sourceUrl) {
+        uploaded.push({ url: image.sourceUrl, attachmentId: attachment.id, attachmentUrl: attachment.url });
+      }
     } catch {
       // The note still keeps the remote image address when one upload fails.
     }
   }
-  if (uploaded.length === 0) return { memoId, resourceIds: [] as string[] };
+  if (uploaded.length === 0) return { docId, attachmentIds: [] as string[] };
 
   try {
-    const session = await client.createEditSession(memoId);
-    await client.saveMemo(memoId, {
-      editSessionId: session.editSession.id,
-      expectedRevision: session.editSession.baseRevision,
-      expectedContentHash: session.editSession.baseContentHash,
-      contentMarkdown: markdownFor(uploaded),
+    await client.updateDoc(docId, {
+      markdown: markdownFor(uploaded),
+      base_updated_at: created.doc.updated_at,
+      base_rev: created.doc.rev,
     });
   } catch {
-    // Leave the first version in place when attaching images fails.
+    // Leave the first version in place when attaching images fails or conflicts (409).
   }
-  return { memoId, resourceIds: uploaded.map((image) => image.resourceId) };
+  return { docId, attachmentIds: uploaded.map((image) => image.attachmentId).filter(Boolean) };
 };
 
 // Runs in the page's main world so the request uses the signed-in Zhihu session.

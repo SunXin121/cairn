@@ -1,7 +1,7 @@
 import { prepareJikeWebDetail } from "./jike-web-test-state.mjs";
 import { readJikeWebStateInPage } from "./src/jike-web-state.ts";
 import { runInNewContext } from "node:vm";
-import { expect, test } from "bun:test";
+import { expect, test } from "../../../../tests/harness.mjs";
 import { readFileSync } from "node:fs";
 import { createDocument } from "@mixmark-io/domino";
 import { readArticle } from "./src/article-clip.ts";

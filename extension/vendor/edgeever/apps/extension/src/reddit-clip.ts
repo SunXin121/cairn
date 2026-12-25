@@ -1,5 +1,5 @@
 import { clipDateTimeText } from "./clip-time";
-import type { ImageNoteClient } from "./image-clip";
+import { resolveClipTargetId, type ImageNoteClient } from "./image-clip";
 
 export type RedditPost = {
   id: string;
@@ -118,7 +118,7 @@ export const redditPostFromDom = (raw: unknown, expectedId: string): RedditPost 
 export const redditPostMarkdown = (post: RedditPost, input: {
   sourceLabel: string; capturedAtLabel: string; timeLabel: string; authorLabel: string;
   communityLabel: string; linkLabel: string; capturedAt: string;
-  uploaded?: Array<{ url: string; resourceId: string }>;
+  uploaded?: Array<{ url: string; attachmentUrl: string }>;
 }) => {
   const parts = [`# ${post.title.replace(/[\r\n]+/g, " ").trim()}`];
   if (post.subreddit) parts.push(`${input.communityLabel}: ${post.subreddit}`);
@@ -126,8 +126,8 @@ export const redditPostMarkdown = (post: RedditPost, input: {
   if (post.body) parts.push(post.body);
   if (post.externalUrl) parts.push(`${input.linkLabel}: [${label(post.externalUrl)}](${destination(post.externalUrl)})`);
   if (post.images.length) parts.push(post.images.map((image) => {
-    const resource = input.uploaded?.find((item) => item.url === image.url)?.resourceId;
-    const url = resource ? `/api/v1/resources/${encodeURIComponent(resource)}/blob` : image.url;
+    const attachmentUrl = input.uploaded?.find((item) => item.url === image.url)?.attachmentUrl;
+    const url = attachmentUrl || image.url;
     return `![${label(image.alt || post.title)}](${destination(url)})`;
   }).join("\n\n"));
   parts.push(`${input.sourceLabel}: [${label(post.url)}](${destination(post.url)})`);
@@ -143,31 +143,32 @@ export const saveCapturedRedditPost = async (
     communityLabel: string; linkLabel: string; capturedAt: string;
     images: Array<{ url: string; bytes: Uint8Array; mimeType: string; filename: string; alt: string }> },
 ) => {
-  const notebookId = input.notebookId || (await client.listNotebooks()).notebooks[0]?.id;
-  if (!notebookId) throw new Error("no-notebook");
-  const created = await client.createMemo({
-    notebookId, title: post.title || `${post.subreddit} post`,
-    contentMarkdown: redditPostMarkdown(post, input), tags: ["web-clip"],
+  const targetId = await resolveClipTargetId(client, input.notebookId);
+  if (!targetId) throw new Error("no-notebook");
+  const created = await client.createDoc({
+    target_id: targetId,
+    title: post.title || `${post.subreddit} post`,
+    markdown: redditPostMarkdown(post, input),
+    tags: ["web-clip"],
+    source_url: post.url,
   });
-  const memoId = created.memo.id;
-  if (!memoId) throw new Error("create-missing-id");
-  const uploaded: Array<{ url: string; resourceId: string }> = [];
+  const docId = created.doc?.id;
+  if (!docId) throw new Error("create-missing-id");
+  const uploaded: Array<{ url: string; attachmentId: string; attachmentUrl: string }> = [];
   for (const image of input.images) {
     try {
-      const resource = await client.uploadImage(memoId, image);
-      if (resource.id) uploaded.push({ url: image.url, resourceId: resource.id });
+      const attachment = await client.uploadImage(image);
+      if (attachment.url) uploaded.push({ url: image.url, attachmentId: attachment.id, attachmentUrl: attachment.url });
     } catch { /* Keep the remote image in the saved note. */ }
   }
   if (uploaded.length) {
     try {
-      const session = await client.createEditSession(memoId);
-      await client.saveMemo(memoId, {
-        editSessionId: session.editSession.id,
-        expectedRevision: session.editSession.baseRevision,
-        expectedContentHash: session.editSession.baseContentHash,
-        contentMarkdown: redditPostMarkdown(post, { ...input, uploaded }),
+      await client.updateDoc(docId, {
+        markdown: redditPostMarkdown(post, { ...input, uploaded }),
+        base_updated_at: created.doc.updated_at,
+        base_rev: created.doc.rev,
       });
-    } catch { /* The first revision remains useful. */ }
+    } catch { /* The first revision remains useful when update fails or conflicts (409). */ }
   }
-  return { memoId, resourceIds: uploaded.map((item) => item.resourceId) };
+  return { docId, attachmentIds: uploaded.map((item) => item.attachmentId).filter(Boolean) };
 };

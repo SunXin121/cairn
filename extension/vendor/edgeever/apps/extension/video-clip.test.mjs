@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import {
   bilibiliCaptureFromRead,
   bilibiliSubtitleTracks,
@@ -503,7 +503,7 @@ test("assembles the Chinese note from chapters and keeps the transcript outside 
     blocks: chunkTranscript(capture.cues),
     labels: LABELS,
     capturedOn: "2026-10-05",
-    cover: "placeholder",
+    coverUrl: "/files/cover_1/cover.jpg",
   });
   expect(note.markdown).toBe(`# 打造第二大脑：从零构建个人知识库系统
 
@@ -511,7 +511,7 @@ test("assembles the Chinese note from chapters and keeps the transcript outside 
 > **平台**：哔哩哔哩 · P1 知识库的核心逻辑 · 24:15
 > **字幕**：平台自动字幕 · **保存时间**：2026-10-05
 
-![封面](/api/v1/resources/EDGEVERRESOURCEID/blob)
+![封面](/files/cover_1/cover.jpg)
 
 ## 核心总结
 
@@ -597,7 +597,7 @@ test("still writes the transcript when the outline is refused, unconfigured, inv
       attempt,
       labels: LABELS,
       capturedOn: "2026-10-05",
-      cover: "none",
+      coverUrl: null,
     });
     expect(note.markdown).toContain("<details>");
     expect(note.markdown).toContain("Hello&amp; there");
@@ -636,7 +636,7 @@ test("omits the cover when the image upload fails and never hotlinks the thumbna
     cues: [{ start: 0, end: 1, text: "caption" }],
     thumbnail: { bytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" },
   };
-  const memos = [];
+  const docs = [];
   const uploaded = [];
   await persistVideoNote({
     notebookId: "nb_1",
@@ -644,20 +644,19 @@ test("omits the cover when the image upload fails and never hotlinks the thumbna
     labels: LABELS,
     capturedOn: "2026-10-05",
     attempt: { ok: true, outline: { tldr: "Saved.", sections: [], takeaways: [] } },
-    createMemo: async (body) => { memos.push(body); },
-    createWithImage: async (body) => { uploaded.push(body); throw new Error("missing write:resources"); },
+    createDoc: async (body) => { docs.push(body); },
+    uploadImage: async (file) => { uploaded.push(file); throw new Error("upload failed"); },
   });
   expect(uploaded).toHaveLength(1);
-  expect(uploaded[0].tags).toEqual(["web-clip"]);
-  expect(uploaded[0].contentMarkdown).toContain("/api/v1/resources/EDGEVERRESOURCEID/blob");
-  expect(memos).toHaveLength(1);
-  expect(memos[0].tags).toEqual(["web-clip"]);
-  expect(memos[0].contentMarkdown).not.toContain("EDGEVERRESOURCEID");
-  expect(memos[0].contentMarkdown).not.toContain("ytimg.com");
-  expect(memos[0].contentMarkdown).toContain("caption");
-  expect(memos[0].videoTranscript).toBeUndefined();
-  expect(uploaded[0].videoTranscript).toBeUndefined();
-  expect(memos[0].contentMarkdown).not.toContain("edgeever-video-v1");
+  expect(uploaded[0].filename).toBe("cover.jpg");
+  expect(docs).toHaveLength(1);
+  expect(docs[0].tags).toEqual(["web-clip"]);
+  expect(docs[0].source_url).toBe(`https://www.youtube.com/watch?v=${CURRENT_ID}`);
+  expect(docs[0].markdown).not.toContain("/files/");
+  expect(docs[0].markdown).not.toContain("ytimg.com");
+  expect(docs[0].markdown).toContain("caption");
+  expect(docs[0].videoTranscript).toBeUndefined();
+  expect(docs[0].markdown).not.toContain("edgeever-video-v1");
 });
 
 test("saves a video without captions as a source note without queuing transcription", async () => {
@@ -672,7 +671,7 @@ test("saves a video without captions as a source note without queuing transcript
     cues: [],
     thumbnail: { bytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" },
   };
-  const memos = [];
+  const docs = [];
   const uploaded = [];
   await persistVideoNote({
     notebookId: "nb_1",
@@ -680,14 +679,15 @@ test("saves a video without captions as a source note without queuing transcript
     labels: LABELS,
     capturedOn: "2026-10-05",
     attempt: null,
-    createMemo: async (body) => { memos.push(body); },
-    createWithImage: async (body) => { uploaded.push(body); throw new Error("missing write:resources"); },
+    createDoc: async (body) => { docs.push(body); },
+    uploadImage: async (file) => { uploaded.push(file); return { id: "cov_1", url: "/files/cov_1/cover.jpg" }; },
   });
-  expect(uploaded[0].videoTranscript).toBeUndefined();
-  expect(memos[0].videoTranscript).toBeUndefined();
-  expect(memos[0].contentMarkdown).toContain("这一集没有可用字幕");
-  expect(memos[0].contentMarkdown).toContain(`https://www.youtube.com/watch?v=${CURRENT_ID}`);
-  expect(memos[0].contentMarkdown).not.toContain("edgeever-video-v1");
+  expect(uploaded).toHaveLength(1);
+  expect(docs[0].videoTranscript).toBeUndefined();
+  expect(docs[0].markdown).toContain("![封面](/files/cov_1/cover.jpg)");
+  expect(docs[0].markdown).toContain("这一集没有可用字幕");
+  expect(docs[0].markdown).toContain(`https://www.youtube.com/watch?v=${CURRENT_ID}`);
+  expect(docs[0].markdown).not.toContain("edgeever-video-v1");
 });
 
 test("keeps the video menu hosts away from the other page commands", () => {

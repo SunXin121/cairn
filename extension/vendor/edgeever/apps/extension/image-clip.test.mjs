@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "../../../../tests/harness.mjs";
 import {
   filenameForImage,
   imageAltText,
@@ -52,11 +52,11 @@ describe("image note content", () => {
   test("embeds the uploaded resource and the source page", () => {
     const markdown = imageMemoMarkdown({
       ...source,
-      resourceId: "res_1",
+      imageUrl: "/files/res_1/Abc123.jpg",
       alt: "Jianying ] Headless",
       altFallback: "图片",
     });
-    expect(markdown.startsWith("![Jianying Headless](/api/v1/resources/res_1/blob)")).toBe(true);
+    expect(markdown.startsWith("![Jianying Headless](/files/res_1/Abc123.jpg)")).toBe(true);
     expect(markdown).toContain("[https://x.com/huoshan007/status/1](https://x.com/huoshan007/status/1)");
     expect(markdown).not.toContain("pbs.twimg.com");
   });
@@ -65,11 +65,11 @@ describe("image note content", () => {
     const markdown = imageMemoMarkdown({
       ...source,
       pageUrl: "https://example.com/a(b)",
-      resourceId: "res_2",
+      imageUrl: "/files/res_2/image.png",
       alt: "  ",
       altFallback: "图片",
     });
-    expect(markdown).toContain("![图片](/api/v1/resources/res_2/blob)");
+    expect(markdown).toContain("![图片](/files/res_2/image.png)");
     expect(markdown).toContain("(https://example.com/a%28b%29)");
     expect(imageAltText("]", "图片")).toBe("图片");
   });
@@ -116,7 +116,7 @@ describe("image clip sources", () => {
     const markdown = imageMemoMarkdown({
       ...source,
       pageUrl,
-      resourceId: "res_google",
+      imageUrl: "/files/res_google/cat.jpg",
       alt: "cat",
       altFallback: "图片",
     });
@@ -136,7 +136,7 @@ describe("image clip sources", () => {
     const markdown = imageMemoMarkdown({
       ...source,
       pageUrl: "https://www.google.com/search?udm=2",
-      resourceId: "res_google",
+      imageUrl: "/files/res_google/cat.jpg",
       alt: "",
       altFallback: "图片",
     });
@@ -150,7 +150,7 @@ describe("image clip sources", () => {
     const markdown = imageMemoMarkdown({
       ...source,
       pageUrl: "https://www.google.com.hk/search?q=cat%5B1%5D*%60",
-      resourceId: "res_google",
+      imageUrl: "/files/res_google/cat.jpg",
       alt: "",
       altFallback: "图片",
     });
@@ -178,78 +178,72 @@ describe("saveCapturedImageNote", () => {
 
   const client = (overrides = {}) => {
     const order = [];
-    const calls = { deleted: [], saved: null, created: null };
+    const calls = { deleted: [], updated: null, created: null, uploaded: null };
     return {
       order,
       calls,
       api: {
-        listNotebooks: async () => {
+        listTargets: async () => {
           order.push("list");
-          return { notebooks: [{ id: "nb_first" }] };
+          return { targets: [{ id: "nb_first", is_default: true }] };
         },
-        createMemo: async (body) => {
+        uploadImage: async (file) => {
+          order.push("upload");
+          calls.uploaded = file;
+          return { id: "res_1", url: `/files/res_1/${file.filename}` };
+        },
+        createDoc: async (body) => {
           order.push("create");
           calls.created = body;
-          return { memo: { id: "memo_1" } };
+          return { doc: { id: "doc_1", url: "/r/nb_inbox/d/doc_1", rev: 1, updated_at: 100 } };
         },
-        uploadImage: async () => {
-          order.push("upload");
-          return { id: "res_1" };
+        updateDoc: async (_docId, body) => {
+          order.push("update");
+          calls.updated = body;
         },
-        createEditSession: async () => {
-          order.push("session");
-          return { editSession: { id: "edit_1", baseRevision: 0, baseContentHash: "a".repeat(64) } };
-        },
-        saveMemo: async (_memoId, body) => {
-          order.push("save");
-          calls.saved = body;
-        },
-        deleteMemo: async (memoId) => {
+        deleteDoc: async (docId) => {
           order.push("delete");
-          calls.deleted.push(memoId);
-        },
-        createWithImage: async (body) => {
-          order.push("create-with-image");
-          calls.created = body;
-          return { memoId: "memo_1", resourceId: "res_1" };
+          calls.deleted.push(docId);
         },
         ...overrides,
       },
     };
   };
 
-  test("creates the note with the image already in the first version", async () => {
+  test("uploads the image first, then creates the doc with attachment.url directly in markdown", async () => {
     const fixture = client();
     const saved = await saveCapturedImageNote(fixture.api, image);
-    expect(saved).toEqual({ memoId: "memo_1", resourceId: "res_1" });
-    expect(fixture.order).toEqual(["create-with-image"]);
-    expect(fixture.calls.created.notebookId).toBe("nb_inbox");
+    expect(saved).toEqual({ docId: "doc_1", attachmentId: "res_1", url: "/files/res_1/Abc123.jpg", docUrl: "/r/nb_inbox/d/doc_1" });
+    expect(fixture.order).toEqual(["upload", "create"]);
+    expect(fixture.calls.created.target_id).toBe("nb_inbox");
     expect(fixture.calls.created.tags).toEqual(["web-clip"]);
-    expect(fixture.calls.created.contentMarkdown).toContain("](/api/v1/resources/EDGEVERRESOURCEID/blob)");
-    expect(fixture.calls.created.bytes).toEqual(image.bytes);
+    expect(fixture.calls.created.source_url).toBe("https://x.com/huoshan007/status/1");
+    expect(fixture.calls.created.markdown).toContain("](/files/res_1/Abc123.jpg)");
+    expect(fixture.calls.uploaded.bytes).toEqual(image.bytes);
     expect(fixture.calls.deleted).toEqual([]);
   });
 
-  test("uses the first notebook when none is selected", async () => {
+  test("uses the default target when none is selected", async () => {
     const fixture = client();
     await saveCapturedImageNote(fixture.api, { ...image, notebookId: "" });
-    expect(fixture.order[0]).toBe("list");
-    expect(fixture.calls.created.notebookId).toBe("nb_first");
+    expect(fixture.order).toEqual(["list", "upload", "create"]);
+    expect(fixture.calls.created.target_id).toBe("nb_first");
   });
 
-  test("does not leave a source-only note when storing the image fails", async () => {
+  test("does not leave a source-only note when uploading the image fails", async () => {
     const fixture = client({
-      createWithImage: async () => {
-        throw new Error("Missing required scope: write:resources");
+      uploadImage: async () => {
+        throw new Error("Image exceeds upload limit");
       },
     });
-    await expect(saveCapturedImageNote(fixture.api, image)).rejects.toThrow("write:resources");
+    await expect(saveCapturedImageNote(fixture.api, image)).rejects.toThrow("upload limit");
+    expect(fixture.calls.created).toBeNull();
     expect(fixture.calls.deleted).toEqual([]);
   });
 
-  test("does not delete anything when no notebook exists", async () => {
+  test("does not delete anything when no target exists", async () => {
     const fixture = client({
-      listNotebooks: async () => ({ notebooks: [] }),
+      listTargets: async () => ({ targets: [] }),
     });
     await expect(saveCapturedImageNote(fixture.api, { ...image, notebookId: "" })).rejects.toThrow("no-notebook");
     expect(fixture.calls.deleted).toEqual([]);
