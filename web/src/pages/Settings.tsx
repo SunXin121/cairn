@@ -7,6 +7,7 @@ import {
   IconBot,
   IconCheck,
   IconClipper,
+  IconCloudUpload,
   IconCopy,
   IconDatabase,
   IconDisk,
@@ -14,14 +15,19 @@ import {
   IconInfo,
   IconKey,
   IconPlus,
+  IconShield,
   IconSparkles,
   IconTrash,
 } from '../components/icons'
+import BackupPanel from '../components/settings/BackupPanel'
+import SecurityPanel from '../components/settings/SecurityPanel'
 import { Crumb, PageBody } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { Badge, Button, cn, inputClass, Loading } from '../components/ui'
 
 const SECTIONS = [
+  { id: 'security', label: '安全与认证', icon: <IconShield /> },
+  { id: 'backup', label: '云端备份', icon: <IconCloudUpload /> },
   { id: 'clipper', label: '网页剪藏', icon: <IconClipper /> },
   { id: 'mcp', label: 'MCP', icon: <IconBot /> },
   { id: 'storage', label: '存储空间', icon: <IconDisk /> },
@@ -55,8 +61,8 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 
 export default function Settings() {
   const [params, setParams] = useSearchParams()
-  const tab: SectionId = SECTIONS.some((x) => x.id === params.get('tab')) ? (params.get('tab') as SectionId) : 'clipper'
-  const select = (id: SectionId) => setParams(id === 'clipper' ? {} : { tab: id }, { replace: true })
+  const tab: SectionId = SECTIONS.some((x) => x.id === params.get('tab')) ? (params.get('tab') as SectionId) : 'security'
+  const select = (id: SectionId) => setParams(id === 'security' ? {} : { tab: id }, { replace: true })
 
   return (
     <div>
@@ -89,6 +95,8 @@ export default function Settings() {
           ))}
         </nav>
         <div className="min-w-0 flex-1">
+          {tab === 'security' && <SecurityPanel />}
+          {tab === 'backup' && <BackupPanel />}
           {tab === 'clipper' && <ClipperPanel />}
           {tab === 'mcp' && <MCPPanel />}
           {tab === 'storage' && <StoragePanel />}

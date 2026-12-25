@@ -1,26 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, ApiError, formatTime, nodePath } from '../api'
 import { BacklinkList, useBacklinks } from '../components/Backlinks'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
-import { IconCopyPlus, IconDoc, IconDownload, IconLink, IconMore, IconShare, IconSparkles, IconStar, IconTrash, IconUpload, RepoMark } from '../components/icons'
+import {
+  IconCards,
+  IconClose,
+  IconCopyPlus,
+  IconDoc,
+  IconDown,
+  IconDownload,
+  IconLink,
+  IconMore,
+  IconShare,
+  IconSparkles,
+  IconSplit,
+  IconStar,
+  IconTrash,
+  IconUp,
+  IconUpload,
+  RepoMark,
+} from '../components/icons'
 import { openDefaultRecordTemplateDialog, openSaveAsTemplateDialog } from '../components/TemplateDialog'
 import { Crumb } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
 import { Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
+import { emitAppEvent } from '../events'
 import { setPageMeta } from '../seo'
 import { nodeTitle, useStore } from '../store'
 import { exportCSV, importCSV } from '../table/csv'
 import { pickFiles } from '../table/editors'
+import { cellValue, displayText, primaryField, viewRecords } from '../table/engine'
 import { TableModel, useSyncState, useTable } from '../table/model'
+import RecordDocSection from '../table/RecordDocSection'
 import TableView from '../table/TableView'
+import { useWorkspace } from '../workspace/WorkspaceContext'
 import '../table/table.css'
 
 const lastViewKey = (id: string) => `qj.view.${id}`
 
-export default function TablePage() {
-  const { repoId, tableId } = useParams() as { repoId: string; tableId: string }
+export default function TablePage({
+  repoIdOverride,
+  tableIdOverride,
+  initialSearch,
+  isSecondaryPane,
+}: {
+  repoIdOverride?: string
+  tableIdOverride?: string
+  initialSearch?: string
+  isSecondaryPane?: boolean
+} = {}) {
+  const params = useParams() as { repoId?: string; tableId?: string }
+  const repoId = repoIdOverride ?? params.repoId ?? ''
+  const tableId = tableIdOverride ?? params.tableId ?? ''
   const [model, setModel] = useState<TableModel | null>(null)
   const [error, setError] = useState('')
 
@@ -64,21 +97,50 @@ export default function TablePage() {
         </main>
       </div>
     )
-  return <TableScreen key={model.state.id} model={model} repoId={repoId} />
+  return (
+    <TableScreen
+      key={model.state.id}
+      model={model}
+      repoId={repoId}
+      initialSearch={initialSearch}
+      isSecondaryPane={isSecondaryPane}
+    />
+  )
 }
 
-function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
+function TableScreen({
+  model,
+  repoId,
+  initialSearch,
+  isSecondaryPane,
+}: {
+  model: TableModel
+  repoId: string
+  initialSearch?: string
+  isSecondaryPane?: boolean
+}) {
   const table = useTable(model)
   const sync = useSyncState(model)
   const { repos, tree, treeRepoId, patchNode, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
-  const [params, setParams] = useSearchParams()
+  const ws = useWorkspace()
+  const [routerParams, setRouterParams] = useSearchParams()
+  const initialSp = useMemo(() => new URLSearchParams(initialSearch ? initialSearch.replace(/^\?/, '') : ''), [initialSearch])
+  const params = isSecondaryPane ? initialSp : routerParams
   const [title, setTitle] = useState(table.title)
   const titleRef = useRef(table.title)
   const repo = repos.find((r) => r.id === repoId)
   const backlinks = useBacklinks(table.id)
   const isPinned = pinnedIds.has(table.id)
   const hasChildren = treeRepoId === repoId && tree.some((n) => n.parent_id === table.id)
+
+  //「左表右文」游标联动分屏状态
+  const [splitDocOpen, setSplitDocOpen] = useState(false)
+  const [splitDocRatio, setSplitDocRatio] = useState(0.56)
+  const [selectedRecId, setSelectedRecId] = useState<string>('')
+  const [selectedRecList, setSelectedRecList] = useState<string[]>([])
+  const [openCardSignal, setOpenCardSignal] = useState<{ id: string; nonce: number } | null>(null)
+  const splitBodyRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     setTitle(table.title)
@@ -103,24 +165,24 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
     } catch {
       /* ignore */
     }
-    if (params.has('view')) {
+    if (!isSecondaryPane && params.has('view')) {
       const next = new URLSearchParams(params)
       next.delete('view')
-      setParams(next, { replace: true })
+      setRouterParams(next, { replace: true })
     }
   }
 
   const recordParam = params.get('record') ?? undefined
   const clearRecordParam = useCallback(() => {
-    if (!params.has('record')) return
+    if (isSecondaryPane || !params.has('record')) return
     const next = new URLSearchParams(params)
     next.delete('record')
-    setParams(next, { replace: true })
-  }, [params, setParams])
+    setRouterParams(next, { replace: true })
+  }, [isSecondaryPane, params, setRouterParams])
 
   useEffect(() => {
-    setPageMeta({ title: `${table.title.trim() || '未命名表格'} - Cairn` })
-  }, [table.title])
+    if (!isSecondaryPane) setPageMeta({ title: `${table.title.trim() || '未命名表格'} - Cairn` })
+  }, [table.title, isSecondaryPane])
 
   useEffect(() => {
     const disconnect = model.connectRealtime()
@@ -160,6 +222,48 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
   }
 
   const active = table.views.find((v) => v.id === viewId) ?? table.views[0]
+  const orderedRecords = useMemo(
+    () => (active ? viewRecords(table, active, model.sticky) : table.records),
+    [table, active, model.sticky],
+  )
+
+  useEffect(() => {
+    if (!splitDocOpen) return
+    if (!selectedRecId || !table.records.some((r) => r.id === selectedRecId)) {
+      const first = orderedRecords[0] ?? table.records[0]
+      if (first) {
+        setSelectedRecId(first.id)
+        setSelectedRecList(orderedRecords.map((r) => r.id))
+      }
+    }
+  }, [splitDocOpen, selectedRecId, table.records, orderedRecords])
+
+  const handleSelectRecord = useCallback((id: string, list: string[]) => {
+    setSelectedRecId(id)
+    if (list.length) setSelectedRecList(list)
+  }, [])
+
+  const startSplitDocResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !splitBodyRef.current) return
+    e.preventDefault()
+    const sash = e.currentTarget
+    sash.setPointerCapture(e.pointerId)
+    const rect = splitBodyRef.current.getBoundingClientRect()
+    const onMove = (ev: PointerEvent) => {
+      if (rect.width <= 0) return
+      const r = Math.min(0.72, Math.max(0.32, (ev.clientX - rect.left) / rect.width))
+      setSplitDocRatio(r)
+    }
+    const onEnd = () => {
+      sash.removeEventListener('pointermove', onMove)
+      sash.removeEventListener('pointerup', onEnd)
+      sash.removeEventListener('pointercancel', onEnd)
+    }
+    sash.addEventListener('pointermove', onMove)
+    sash.addEventListener('pointerup', onEnd)
+    sash.addEventListener('pointercancel', onEnd)
+  }
+
   const share = () =>
     openShareDialog({
       target_type: 'node',
@@ -177,6 +281,16 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
         onClick: async () => {
           const on = await togglePin(table.id)
           toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+        },
+      },
+      {
+        label: '在右侧分屏打开',
+        icon: <IconSplit />,
+        hidden: Boolean(isSecondaryPane),
+        onClick: () => {
+          const target = `/r/${repoId}/t/${table.id}`
+          if (ws) ws.openSplit(target)
+          else emitAppEvent('qj-split-open', target)
         },
       },
       { label: '分享表格', icon: <IconShare />, onClick: share },
@@ -310,6 +424,16 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
             <span className={cn('max-sm:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
           </span>
         </Crumbs>
+        <Button
+          size="sm"
+          variant={splitDocOpen ? 'primary' : 'ghost'}
+          className="max-lg:hidden"
+          title="开启「左表右文」联动模式：点击左侧任意行即在右侧实时展开该记录的 Markdown 文档"
+          icon={<IconSplit width={14} height={14} />}
+          onClick={() => setSplitDocOpen((v) => !v)}
+        >
+          分屏正文
+        </Button>
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
           className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
@@ -353,16 +477,168 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
           <IconMore width={16} height={16} />
         </IconButton>
       </PageHeader>
-      <main id="main-content" data-table-id={table.id} className="flex min-h-0 flex-1 flex-col">
-        <TableView
-          model={model}
-          readOnly={false}
-          viewId={active?.id}
-          openRecordId={recordParam}
-          onRecordClosed={clearRecordParam}
-          onViewChange={changeView}
-        />
+      <main
+        ref={splitBodyRef}
+        id={isSecondaryPane ? undefined : 'main-content'}
+        data-table-id={table.id}
+        className="flex min-h-0 flex-1"
+      >
+        <div
+          style={splitDocOpen ? ({ '--tbl-left-w': `${(splitDocRatio * 100).toFixed(2)}%` } as React.CSSProperties) : undefined}
+          className={cn(
+            'flex min-h-0 min-w-0 flex-col',
+            splitDocOpen ? 'w-full lg:w-(--tbl-left-w) lg:shrink-0' : 'flex-1',
+          )}
+        >
+          <TableView
+            model={model}
+            readOnly={false}
+            viewId={active?.id}
+            openRecordId={recordParam}
+            onRecordClosed={clearRecordParam}
+            onViewChange={changeView}
+            splitRecordMode={splitDocOpen}
+            selectedRecordId={selectedRecId}
+            onSelectRecord={handleSelectRecord}
+            openCardSignal={openCardSignal}
+          />
+        </div>
+
+        {splitDocOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整左表右文宽度（双击恢复默认）"
+              title="拖拽调整左表右文宽度 · 双击恢复默认"
+              onPointerDown={startSplitDocResize}
+              onDoubleClick={() => setSplitDocRatio(0.56)}
+              className="hidden w-[7px] shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent before:h-full before:w-px before:bg-line-subtle hover:before:w-[2px] hover:before:bg-accent lg:flex"
+            />
+            <LinkedRecordDocPane
+              model={model}
+              repoId={repoId}
+              recordId={selectedRecId}
+              recordList={selectedRecList.length ? selectedRecList : orderedRecords.map((r) => r.id)}
+              onNavigate={setSelectedRecId}
+              onOpenFullCard={(id) => setOpenCardSignal({ id, nonce: Date.now() })}
+              onClose={() => setSplitDocOpen(false)}
+            />
+          </>
+        )}
       </main>
     </div>
+  )
+}
+
+function LinkedRecordDocPane({
+  model,
+  repoId,
+  recordId,
+  recordList,
+  onNavigate,
+  onOpenFullCard,
+  onClose,
+}: {
+  model: TableModel
+  repoId: string
+  recordId: string
+  recordList: string[]
+  onNavigate: (id: string) => void
+  onOpenFullCard: (id: string) => void
+  onClose: () => void
+}) {
+  const table = useTable(model)
+  const rec = table.records.find((r) => r.id === recordId) ?? table.records[0]
+  const primary = primaryField(table)
+  const idx = rec ? recordList.indexOf(rec.id) : -1
+  const prevId = idx > 0 ? recordList[idx - 1] : undefined
+  const nextId = idx >= 0 && idx < recordList.length - 1 ? recordList[idx + 1] : undefined
+  const recTitle = rec && primary ? displayText(primary, cellValue(rec, primary)) : ''
+
+  return (
+    <aside
+      aria-label="左表右文记录文档面板"
+      className="hidden h-full min-w-0 flex-1 flex-col border-t border-line-subtle bg-editor lg:flex"
+    >
+      {/* Synced Record Header Bar */}
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-line-subtle bg-surface px-3.5 text-[12.5px]">
+        <IconDoc width={14} height={14} className="shrink-0 text-accent" />
+        <span className="truncate font-semibold text-ink">{recTitle || '未命名记录'}</span>
+        {recordList.length > 0 && idx >= 0 && (
+          <span className="tabular ml-1 rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-3">
+            {idx + 1} / {recordList.length}
+          </span>
+        )}
+        <span className="flex-1" />
+        {rec && (
+          <>
+            <IconButton
+              label="上一条记录"
+              size="sm"
+              disabled={!prevId}
+              onClick={() => prevId && onNavigate(prevId)}
+            >
+              <IconUp width={14} height={14} />
+            </IconButton>
+            <IconButton
+              label="下一条记录"
+              size="sm"
+              disabled={!nextId}
+              onClick={() => nextId && onNavigate(nextId)}
+            >
+              <IconDown width={14} height={14} />
+            </IconButton>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconCards width={13} height={13} />}
+              onClick={() => onOpenFullCard(rec.id)}
+              title="打开完整属性详情卡片"
+            >
+              属性
+            </Button>
+          </>
+        )}
+        <IconButton label="关闭分屏正文" size="sm" onClick={onClose}>
+          <IconClose width={14} height={14} />
+        </IconButton>
+      </div>
+
+      {/* Synced Record Markdown Document */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        {!rec ? (
+          <div className="py-16 text-center text-[13px] text-ink-3">
+            当前表格暂无记录，点击左侧「添加记录」后即可在此处联动撰写正文。
+          </div>
+        ) : (
+          <div className="mx-auto max-w-[720px]">
+            {primary && primary.type === 'text' ? (
+              <input
+                type="text"
+                aria-label="记录标题"
+                value={typeof rec.data[primary.id] === 'string' ? rec.data[primary.id] : ''}
+                placeholder="输入记录标题…"
+                onChange={(e) => model.setCells([{ rec: rec.id, field: primary.id, value: e.target.value }])}
+                className="mb-3 w-full border-0 bg-transparent p-0 text-[24px] font-bold text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
+              />
+            ) : (
+              <h2 className="mt-0 mb-3 text-[24px] font-bold text-ink">{recTitle || '未命名记录'}</h2>
+            )}
+
+            <RecordDocSection
+              key={rec.id}
+              tableId={table.id}
+              repoId={repoId}
+              recordId={rec.id}
+              recordTitle={recTitle || '未命名记录'}
+              docId={rec.doc_id}
+              readOnly={false}
+              onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
+            />
+          </div>
+        )}
+      </div>
+    </aside>
   )
 }

@@ -22,6 +22,7 @@ import {
   IconPrinter,
   IconShare,
   IconSparkles,
+  IconSplit,
   IconStandardWidth,
   IconStar,
   IconTable,
@@ -49,20 +50,44 @@ import { childrenMap, nodeTitle, useStore } from '../store'
 import { merge3 } from '../sync/diff3'
 import { onDocUpdated } from '../sync/realtime'
 import { toggleFullWidth, useFullWidth } from '../theme'
+import { emitAppEvent } from '../events'
+import { usePaneContext, useWorkspace } from '../workspace/WorkspaceContext'
 
 const DiffView = lazy(() => import('../components/DiffView'))
 
 type Status = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
 type EditMode = 'wysiwyg' | 'split' | 'source'
 
-export default function DocPage() {
-  const { repoId, docId } = useParams() as { repoId: string; docId: string }
-  return <DocPageInstance key={docId} repoId={repoId} docId={docId} />
+export default function DocPage({
+  repoIdOverride,
+  docIdOverride,
+  isSecondaryPane,
+}: {
+  repoIdOverride?: string
+  docIdOverride?: string
+  isSecondaryPane?: boolean
+} = {}) {
+  const params = useParams() as { repoId?: string; docId?: string }
+  const repoId = repoIdOverride ?? params.repoId ?? ''
+  const docId = docIdOverride ?? params.docId ?? ''
+  return <DocPageInstance key={docId} repoId={repoId} docId={docId} isSecondaryPane={isSecondaryPane} />
 }
 
-function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
+function DocPageInstance({
+  repoId,
+  docId,
+  isSecondaryPane,
+}: {
+  repoId: string
+  docId: string
+  isSecondaryPane?: boolean
+}) {
   const { patchNode, repos, tree, treeRepoId, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
+  const ws = useWorkspace()
+  const { scrollContainerRef } = usePaneContext()
+  const paneRootRef = useRef<HTMLDivElement>(null)
+  const docMainRef = useRef<HTMLElement>(null)
   const [doc, setDoc] = useState<Doc | null>(null)
   const [error, setError] = useState('')
   const [title, setTitle] = useState('')
@@ -373,11 +398,19 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   )
 
   useEffect(() => {
+    const ownsShortcut = () => {
+      const activeEl = document.activeElement
+      if (paneRootRef.current?.contains(activeEl)) return true
+      if (!isSecondaryPane && (!activeEl || activeEl === document.body)) return true
+      return false
+    }
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!ownsShortcut()) return
         e.preventDefault()
         save({ snapshot: true }).then(() => toast('已保存'))
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
+        if (!ownsShortcut()) return
         e.preventDefault()
         switchEditMode(editMode === 'wysiwyg' ? 'source' : 'wysiwyg')
       }
@@ -401,7 +434,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       clearTimeout(previewTimer.current)
       if (dirty.current && statusRef.current !== 'conflict') save()
     }
-  }, [save, editMode, switchEditMode])
+  }, [save, editMode, switchEditMode, isSecondaryPane])
 
   // Live SSE / Cross-tab `doc.updated` subscription with 3-way line merge (`merge3`)
   useEffect(() => {
@@ -490,8 +523,8 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   }, [docId, doc?.title, save, setStatus])
 
   useEffect(() => {
-    if (doc) setPageMeta({ title: `${title.trim() || '无标题文档'} - Cairn` })
-  }, [title, doc])
+    if (doc && !isSecondaryPane) setPageMeta({ title: `${title.trim() || '无标题文档'} - Cairn` })
+  }, [title, doc, isSecondaryPane])
 
   useEffect(() => {
     const el = titleEl.current
@@ -615,6 +648,16 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         },
       },
       {
+        label: '在右侧分屏打开',
+        icon: <IconSplit />,
+        hidden: Boolean(isSecondaryPane),
+        onClick: () => {
+          const target = `/r/${repoId}/d/${docId}`
+          if (ws) ws.openSplit(target)
+          else emitAppEvent('qj-split-open', target)
+        },
+      },
+      {
         label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
         icon: <IconHome />,
         onClick: toggleHomeDoc,
@@ -728,7 +771,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div ref={paneRootRef} className={cn('flex flex-col', isSecondaryPane ? 'min-h-full' : 'min-h-dvh')}>
       <PageHeader>
         <Crumbs>
           <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
@@ -780,6 +823,15 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
           </IconButton>
         )}
+        {!isSecondaryPane && (!ws?.splitPath) && (
+          <IconButton
+            label="在右侧分屏打开 (Ctrl+Shift+\\)"
+            className="max-lg:hidden"
+            onClick={() => ws?.openSplit(`/r/${repoId}/d/${docId}`)}
+          >
+            <IconSplit width={15} height={15} />
+          </IconButton>
+        )}
         <IconButton label="复制 Markdown" className="max-lg:hidden" onClick={copyMarkdown}>
           <IconCopy width={15} height={15} />
         </IconButton>
@@ -819,7 +871,13 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       )}
 
       <div className="flex flex-1 items-start">
-        <main id="main-content" data-doc-id={doc.id} data-save-status={status} className="doc-main min-w-0 flex-1">
+        <main
+          ref={docMainRef}
+          id={isSecondaryPane ? undefined : 'main-content'}
+          data-doc-id={doc.id}
+          data-save-status={status}
+          className="doc-main min-w-0 flex-1"
+        >
           <article
             className={cn(
               'mx-auto w-full px-5 pt-8 pb-[30vh] md:pt-12',
@@ -854,7 +912,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
                   if (editMode === 'wysiwyg') {
-                    ;(document.querySelector('.doc-main .ProseMirror') as HTMLElement | null)?.focus()
+                    docMainRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()
                   } else {
                     sourceHandleRef.current?.focus()
                   }
@@ -964,7 +1022,15 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             <Backlinks nodeId={doc.id} repoId={repoId} />
           </article>
         </main>
-        {editMode !== 'split' && <Outline headings={headings} open={outlineOpen} onClose={() => setOutlineOpen(false)} />}
+        {editMode !== 'split' && (
+          <Outline
+            headings={headings}
+            open={outlineOpen}
+            onClose={() => setOutlineOpen(false)}
+            containerRef={docMainRef}
+            scrollRef={scrollContainerRef}
+          />
+        )}
       </div>
 
       <DocStats markdown={stats} headingCount={headings.length} updatedAt={savedAt} />
@@ -1027,6 +1093,12 @@ function SubpagesSection({
             <Link
               key={child.id}
               to={nodePath(child)}
+              onClick={(e) => {
+                if (e.altKey) {
+                  e.preventDefault()
+                  emitAppEvent('qj-split-open', nodePath(child))
+                }
+              }}
               className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
             >
               <RowIcon accent={child.type === 'table'}>

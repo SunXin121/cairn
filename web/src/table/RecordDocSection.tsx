@@ -65,6 +65,7 @@ export default function RecordDocSection({
 
   const editorRef = useRef<EditorHandle | null>(null)
   const sourceRef = useRef<SourceEditorHandle | null>(null)
+  const sectionRef = useRef<HTMLElement>(null)
   const mdRef = useRef('')
   const getMdRef = useRef<() => string>(() => mdRef.current)
   const savedMdRef = useRef('')
@@ -239,7 +240,7 @@ export default function RecordDocSection({
     if (!autoFocusNext || !doc || loading) return
     setAutoFocusNext(false)
     requestAnimationFrame(() => {
-      const pm = document.querySelector<HTMLElement>('.bt-record-doc .ProseMirror')
+      const pm = sectionRef.current?.querySelector<HTMLElement>('.ProseMirror')
       pm?.focus()
     })
   }, [autoFocusNext, doc, loading])
@@ -332,7 +333,7 @@ export default function RecordDocSection({
   if (readOnly && !docId) return null
 
   return (
-    <section className="bt-record-doc" aria-label="记录详细文档">
+    <section ref={sectionRef} className="bt-record-doc" aria-label="记录详细文档">
       <div className="bt-record-doc-head">
         <div className="bt-record-doc-title">
           <IconDoc width={14} height={14} />

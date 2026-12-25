@@ -3,6 +3,8 @@ import type { NodeRenamed } from './api'
 /** Application events shared by React and DOM-based editor views. */
 export interface AppEvents {
   'qj-nav': string
+  'qj-split-open': string
+  'qj-split-toggle': void
   'qj-tree-changed': string
   'qj-node-renamed': NodeRenamed
   'qj-editor-flush': void

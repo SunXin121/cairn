@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link, NavLink, useMatch, useNavigate } from 'react-router'
 import { api, nodePath, type NodeType, type TreeNode } from '../api'
+import { emitAppEvent } from '../events'
 import { childrenMap, DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreUI } from '../store'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast, type MenuItem } from './dialog'
@@ -37,6 +38,7 @@ import {
   IconShare,
   IconSidebarClose,
   IconSparkles,
+  IconSplit,
   IconStar,
   IconSun,
   IconTable,
@@ -316,6 +318,12 @@ function SideLink({
           isActive ? 'bg-active font-medium text-ink [&>svg]:text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink [&>svg]:text-ink-3',
         )
       }
+      onClick={(e) => {
+        if (e.altKey && to.startsWith('/r/')) {
+          e.preventDefault()
+          emitAppEvent('qj-split-open', to)
+        }
+      }}
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
@@ -609,7 +617,15 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     openMenu(
       anchor,
       [
-        { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
+        {
+          label: '在右侧分屏打开',
+          icon: <IconSplit />,
+          onClick: () => {
+            emitAppEvent('qj-split-open', nodePath(n))
+            setSidebarOpen(false)
+          },
+        },
+        { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => create(n.id, 'doc') },
         { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
         {
           label: '从模板新建子页面…',
@@ -752,9 +768,13 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const isPinned = pinnedIds.has(n.id)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
     const label = nodeTitle(n)
-    const activate = () => {
+    const activate = (altSplit = false) => {
       if (isRenaming) return
-      navigate(nodePath(n))
+      if (altSplit) {
+        emitAppEvent('qj-split-open', nodePath(n))
+      } else {
+        navigate(nodePath(n))
+      }
       setSidebarOpen(false)
     }
     return (
@@ -788,7 +808,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         onDragEnd={() => setDrag(null)}
         onDragOver={(e) => onDragOver(e, n)}
         onDrop={(e) => onDrop(e, n)}
-        onClick={activate}
+        onClick={(e) => activate(e.altKey)}
         onDoubleClick={(e) => {
           e.stopPropagation()
           startInlineRename(n)
@@ -962,6 +982,12 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                   <Link
                     key={p.id}
                     to={nodePath(p)}
+                    onClick={(e) => {
+                      if (e.altKey) {
+                        e.preventDefault()
+                        emitAppEvent('qj-split-open', nodePath(p))
+                      }
+                    }}
                     title={p.path ? `${p.path} / ${nodeTitle(p)}` : nodeTitle(p)}
                     className={cn(
                       'flex h-7 items-center gap-1.5 rounded-sm px-1.5 text-[12.5px] transition-colors',

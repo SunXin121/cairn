@@ -14,6 +14,9 @@ import Trash from './pages/Trash'
 import { setPageMeta } from './seo'
 import { StoreProvider, useStore, useStoreUI } from './store'
 import { startRealtimeStream, stopRealtimeStream } from './sync/realtime'
+import SplitWorkspace from './workspace/SplitWorkspace'
+import { WorkspaceProvider } from './workspace/WorkspaceContext'
+import { readSplitFromSearch, withSplitSearchParam } from './workspace/workspaceState'
 
 const DocPage = lazy(() => import('./pages/DocPage'))
 const TablePage = lazy(() => import('./pages/TablePage'))
@@ -63,8 +66,18 @@ function Shell() {
   }, [toggleSidebarCollapsed, setSidebarOpen, sidebarOpen])
 
   useEffect(() => {
-    return onAppEvent('qj-nav', (path) => navigate(path))
-  }, [navigate])
+    return onAppEvent('qj-nav', (path) => {
+      const currentSplit = readSplitFromSearch(location.search)
+      if (!currentSplit) {
+        navigate(path)
+        return
+      }
+      const qIdx = path.indexOf('?')
+      const p = qIdx >= 0 ? path.slice(0, qIdx) : path
+      const s = qIdx >= 0 ? path.slice(qIdx) : ''
+      navigate(`${p}${withSplitSearchParam(s, currentSplit)}`)
+    })
+  }, [navigate, location.search])
 
   useEffect(() => {
     return onAppEvent('qj-tree-changed', (repo) => {
@@ -91,7 +104,9 @@ function Shell() {
       >
         <ErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<Loading />}>
-            <Outlet />
+            <SplitWorkspace>
+              <Outlet />
+            </SplitWorkspace>
           </Suspense>
         </ErrorBoundary>
       </div>
@@ -102,13 +117,17 @@ function Shell() {
 
 function AuthGate() {
   const [state, setState] = useState<'loading' | 'in' | 'out'>('loading')
+  const [hasPasskey, setHasPasskey] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
 
   useEffect(() => {
     api
       .me()
-      .then((r) => setState(r.admin ? 'in' : 'out'))
+      .then((r) => {
+        setHasPasskey(Boolean(r.has_passkey))
+        setState(r.admin ? 'in' : 'out')
+      })
       .catch(() => setState('out'))
     const onUnauth = () => setState('out')
     authEvents.addEventListener('unauthorized', onUnauth)
@@ -130,6 +149,7 @@ function AuthGate() {
       <Navigate to={nextUrl} replace />
     ) : (
       <Login
+        initialHasPasskey={hasPasskey}
         onLogin={() => {
           setState('in')
           navigate(nextUrl, { replace: true })
@@ -151,7 +171,13 @@ function AuthGate() {
             </ErrorBoundary>
           }
         />
-        <Route element={<Shell />}>
+        <Route
+          element={
+            <WorkspaceProvider>
+              <Shell />
+            </WorkspaceProvider>
+          }
+        >
           <Route index element={<Home />} />
           <Route path="trash" element={<Trash />} />
           <Route path="shares" element={<Shares />} />

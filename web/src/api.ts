@@ -254,6 +254,89 @@ export interface ClientConfig {
   public_site_index?: boolean
 }
 
+export interface AuthStatus {
+  admin: boolean
+  has_passkey?: boolean
+  totp_enabled?: boolean
+  password_from_env?: boolean
+}
+
+export interface SessionInfo {
+  id: string
+  ip: string
+  user_agent: string
+  created_at: number
+  last_seen: number
+  current: boolean
+}
+
+export interface PasskeyInfo {
+  id: string
+  name: string
+  created_at: number
+  last_used_at: number | null
+}
+
+export interface AuditLogEntry {
+  id: number
+  actor: string
+  action: string
+  target: string
+  ip: string
+  detail?: any
+  created_at: number
+}
+
+export type BackupTargetKind = '' | 'off' | 's3' | 'webdav' | 'local'
+export type BackupSchedule = '' | 'manual' | '6h' | 'daily' | 'weekly'
+
+export interface BackupConfig {
+  enabled?: boolean
+  target: BackupTargetKind
+  prefix?: string
+  schedule?: BackupSchedule
+  retain_count?: number
+  s3_endpoint?: string
+  s3_region?: string
+  s3_bucket?: string
+  s3_access_key?: string
+  s3_secret_key?: string
+  has_s3_secret?: boolean
+  s3_force_path_style?: boolean
+  webdav_url?: string
+  webdav_username?: string
+  webdav_password?: string
+  has_webdav_password?: boolean
+  local_dir?: string
+  encryption_enabled?: boolean
+  encryption_password?: string
+  has_encryption_password?: boolean
+}
+
+export interface BackupRun {
+  id: number
+  kind: string
+  target: string
+  status: string
+  size_bytes: number
+  db_bytes?: number
+  blobs_uploaded?: number
+  blobs_total?: number
+  detail?: any
+  error?: string
+  started_at: number
+  finished_at?: number | null
+}
+
+export interface BackupSnapshot {
+  id: string
+  created_at: number
+  db_bytes: number
+  blobs_total: number
+  encrypted: boolean
+  version?: string
+}
+
 export interface FormPublishInfo {
   exists: boolean
   token?: string
@@ -363,9 +446,102 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 }
 
 export const api = {
-  me: () => request<{ admin: boolean }>('GET', '/api/auth/me'),
-  login: (password: string) => request<{ ok: boolean }>('POST', '/api/auth/login', { password }),
+  me: () => request<AuthStatus>('GET', '/api/auth/me'),
+  login: (password: string, totp_code?: string) =>
+    request<{ ok?: boolean; totp_required?: boolean }>('POST', '/api/auth/login', {
+      password,
+      ...(totp_code !== undefined && totp_code !== '' ? { totp_code } : {}),
+    }),
   logout: () => request('POST', '/api/auth/logout'),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok?: boolean }>('POST', '/api/auth/password', { current_password, new_password }),
+  sessions: () =>
+    request<{ sessions: SessionInfo[] } | SessionInfo[]>('GET', '/api/auth/sessions').then((r) =>
+      Array.isArray(r) ? r : (r?.sessions ?? []),
+    ),
+  revokeSession: (id: string) => request('DELETE', `/api/auth/sessions/${encodeURIComponent(id)}`),
+  revokeOtherSessions: () => request('POST', '/api/auth/sessions/revoke-others'),
+
+  totpSetup: () => request<{ secret: string; otpauth_url: string }>('POST', '/api/auth/totp/setup'),
+  totpEnable: (secret: string, code: string) =>
+    request<{ recovery_codes: string[] }>('POST', '/api/auth/totp/enable', { secret, code }),
+  totpDisable: (body: { password?: string; code?: string }) =>
+    request<{ ok?: boolean }>('POST', '/api/auth/totp/disable', body),
+
+  passkeys: () =>
+    request<{ passkeys: PasskeyInfo[] } | PasskeyInfo[]>('GET', '/api/auth/passkeys').then((r) =>
+      Array.isArray(r) ? r : (r?.passkeys ?? []),
+    ),
+  passkeyRegisterBegin: () => request<any>('POST', '/api/auth/passkeys/register/begin'),
+  passkeyRegisterFinish: (body: {
+    name: string
+    credential_id: string
+    public_key_spki: string
+    alg: number
+    client_data_json: string
+    authenticator_data: string
+    transports?: string[]
+  }) => request<any>('POST', '/api/auth/passkeys/register/finish', body),
+  deletePasskey: (id: string) => request('DELETE', `/api/auth/passkeys/${encodeURIComponent(id)}`),
+  passkeyLoginBegin: () => request<any>('POST', '/api/auth/passkeys/login/begin'),
+  passkeyLoginFinish: (body: {
+    credential_id: string
+    authenticator_data: string
+    client_data_json: string
+    signature: string
+  }) => request<{ ok: boolean }>('POST', '/api/auth/passkeys/login/finish', body),
+
+  auditLogs: (limit = 100) =>
+    request<{ logs: AuditLogEntry[] } | AuditLogEntry[]>('GET', `/api/audit-logs?limit=${limit}`).then((r) =>
+      Array.isArray(r) ? r : (r?.logs ?? []),
+    ),
+  updateSettings: async (patch: { public_site_index?: boolean }) => {
+    const res = await request<any>('PATCH', '/api/settings', patch)
+    resetConfig()
+    return res
+  },
+
+  backupConfig: () =>
+    request<any>('GET', '/api/backup/config').then((r): BackupConfig => {
+      const target = (r?.enabled === false ? 'off' : r?.target || 'off') as BackupTargetKind
+      return {
+        ...r,
+        enabled: target !== 'off' && target !== '',
+        target,
+        schedule: (r?.schedule || '') as BackupSchedule,
+        retain_count: typeof r?.retain_count === 'number' && r.retain_count > 0 ? r.retain_count : 14,
+      }
+    }),
+  saveBackupConfig: (cfg: BackupConfig) => {
+    const active = cfg.target !== '' && cfg.target !== 'off'
+    return request<BackupConfig>('PUT', '/api/backup/config', {
+      ...cfg,
+      enabled: active,
+      target: active ? cfg.target : 'off',
+      schedule: cfg.schedule === 'manual' ? '' : (cfg.schedule ?? ''),
+    })
+  },
+  testBackup: (cfg?: BackupConfig) => {
+    const body = cfg
+      ? {
+          ...cfg,
+          enabled: cfg.target !== '' && cfg.target !== 'off',
+          schedule: cfg.schedule === 'manual' ? '' : (cfg.schedule ?? ''),
+        }
+      : undefined
+    return request<{ ok: boolean; latency_ms?: number }>('POST', '/api/backup/test', body)
+  },
+  runBackup: () => request<BackupRun>('POST', '/api/backup/run'),
+  backupRuns: () =>
+    request<{ runs: BackupRun[] } | BackupRun[]>('GET', '/api/backup/runs').then((r) =>
+      Array.isArray(r) ? r : (r?.runs ?? []),
+    ),
+  backupSnapshots: () =>
+    request<{ snapshots: BackupSnapshot[] } | BackupSnapshot[]>('GET', '/api/backup/snapshots').then((r) =>
+      Array.isArray(r) ? r : (r?.snapshots ?? []),
+    ),
+  restoreBackup: (body: { snapshot_id: string; encryption_password?: string }) =>
+    request<{ ok: boolean; restored_blobs?: number }>('POST', '/api/backup/restore', body),
 
 
   repos: () => request<Repo[]>('GET', '/api/repos'),

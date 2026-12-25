@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type RefObject } from 'react'
 import { emitAppEvent } from '../events'
 import { IconClose, IconPin } from './icons'
 import { cn, IconButton } from './ui'
@@ -61,7 +61,19 @@ function scrollToHeading(el: HTMLElement) {
  * Right-hand outline (desktop >= 1280px sticky; medium screens 768..1279px pinnable side dock or drawer;
  * mobile < 768px slide-over drawer) with scroll-spy active section tracking.
  */
-export default function Outline({ headings, open, onClose }: { headings: Heading[]; open: boolean; onClose: () => void }) {
+export default function Outline({
+  headings,
+  open,
+  onClose,
+  containerRef,
+  scrollRef,
+}: {
+  headings: Heading[]
+  open: boolean
+  onClose: () => void
+  containerRef?: RefObject<HTMLElement | null>
+  scrollRef?: RefObject<HTMLElement | null>
+}) {
   const minLevel = useMemo(() => Math.min(6, ...headings.map((h) => h.level)), [headings])
   const [activeIdx, setActiveIdx] = useState(0)
   const [pinned, setPinned] = useState(loadOutlinePinned)
@@ -82,11 +94,18 @@ export default function Outline({ headings, open, onClose }: { headings: Heading
   useEffect(() => {
     if (headings.length === 0) return
     let raf = 0
+    const queryHeadings = () => {
+      const scope = containerRef?.current
+      return scope
+        ? scope.querySelectorAll<HTMLElement>('.ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+        : document.querySelectorAll<HTMLElement>('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+    }
     const updateActive = () => {
       raf = 0
-      const els = document.querySelectorAll<HTMLElement>('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+      const els = queryHeadings()
       if (!els.length) return
-      const threshold = 96
+      const scrollerTop = scrollRef?.current ? scrollRef.current.getBoundingClientRect().top : 0
+      const threshold = scrollerTop + 96
       let current = 0
       for (let i = 0; i < els.length; i++) {
         if (els[i].getBoundingClientRect().top <= threshold) current = i
@@ -98,18 +117,24 @@ export default function Outline({ headings, open, onClose }: { headings: Heading
       if (!raf) raf = requestAnimationFrame(updateActive)
     }
     updateActive()
-    window.addEventListener('scroll', onScroll, { passive: true })
+    const scrollTarget: EventTarget = scrollRef?.current ?? window
+    scrollTarget.addEventListener('scroll', onScroll, { passive: true })
+    if (scrollTarget !== window) window.addEventListener('scroll', onScroll, { passive: true })
     return () => {
-      window.removeEventListener('scroll', onScroll)
+      scrollTarget.removeEventListener('scroll', onScroll)
+      if (scrollTarget !== window) window.removeEventListener('scroll', onScroll)
       if (raf) cancelAnimationFrame(raf)
     }
-  }, [headings])
+  }, [headings, containerRef, scrollRef])
 
   if (headings.length === 0) return null
 
   const jumpTo = (h: Heading) => {
     emitAppEvent('qj-editor-flush')
-    const els = document.querySelectorAll('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+    const scope = containerRef?.current
+    const els = scope
+      ? scope.querySelectorAll('.ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+      : document.querySelectorAll('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
     const el = els[h.index] as HTMLElement | undefined
     setActiveIdx(h.index)
     if (el) scrollToHeading(el)

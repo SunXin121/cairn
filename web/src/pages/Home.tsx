@@ -22,6 +22,7 @@ import {
 import { Crumb, PageBody, RowIcon, RowList, rowClass, Section } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { Badge, Button, cn, IconButton, Kbd } from '../components/ui'
+import { emitAppEvent } from '../events'
 import { nodeTitle, useStore } from '../store'
 
 export default function Home() {
@@ -181,6 +182,12 @@ export default function Home() {
                   <Link
                     key={p.id}
                     to={nodePath(p)}
+                    onClick={(e) => {
+                      if (e.altKey) {
+                        e.preventDefault()
+                        emitAppEvent('qj-split-open', nodePath(p))
+                      }
+                    }}
                     className="group relative flex items-center gap-3 rounded-lg border border-line-subtle bg-surface px-3.5 py-3 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
                   >
                     <RowIcon accent={p.type === 'table'}>
@@ -318,7 +325,17 @@ export default function Home() {
               {shownRecent.map((d) => {
                 const loc = d.path ? `${d.repo_name} / ${d.path}` : d.repo_name
                 return (
-                  <Link key={d.id} to={nodePath(d)} className={rowClass}>
+                  <Link
+                    key={d.id}
+                    to={nodePath(d)}
+                    onClick={(e) => {
+                      if (e.altKey) {
+                        e.preventDefault()
+                        emitAppEvent('qj-split-open', nodePath(d))
+                      }
+                    }}
+                    className={rowClass}
+                  >
                     <RowIcon accent={d.type === 'table'}>
                       <NodeIcon icon={d.icon} type={d.type} />
                     </RowIcon>
