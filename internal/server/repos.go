@@ -20,16 +20,17 @@ type Repo struct {
 }
 
 type Node struct {
-	ID        string   `json:"id"`
-	RepoID    string   `json:"repo_id"`
-	ParentID  *string  `json:"parent_id"`
-	Type      string   `json:"type"`
-	Title     string   `json:"title"`
-	Icon      string   `json:"icon,omitempty"`
-	Tags      []string `json:"tags,omitempty"`
-	Sort      float64  `json:"sort"`
-	CreatedAt int64    `json:"created_at"`
-	UpdatedAt int64    `json:"updated_at"`
+	ID                string   `json:"id"`
+	RepoID            string   `json:"repo_id"`
+	ParentID          *string  `json:"parent_id"`
+	Type              string   `json:"type"`
+	Title             string   `json:"title"`
+	Icon              string   `json:"icon,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+	DefaultTemplateID string   `json:"default_template_id,omitempty"`
+	Sort              float64  `json:"sort"`
+	CreatedAt         int64    `json:"created_at"`
+	UpdatedAt         int64    `json:"updated_at"`
 }
 
 const repoHomeDocExpr = `COALESCE((SELECT h.id FROM nodes h WHERE h.id = r.home_doc_id AND h.repo_id = r.id AND h.type = 'doc' AND h.deleted_at IS NULL), '')`

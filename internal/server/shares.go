@@ -31,7 +31,7 @@ var (
 		"api": true, "login": true, "settings": true, "shares": true,
 		"trash": true, "files": true, "icons": true, "mcp": true,
 		"oauth": true, "healthz": true, "drawio": true, "excalidraw-assets": true,
-		"r": true, "s": true,
+		"r": true, "s": true, "f": true, "templates": true,
 	}
 )
 

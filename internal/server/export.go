@@ -75,18 +75,19 @@ type cairnRecordDoc struct {
 }
 
 type cairnTableSidecar struct {
-	ID         string           `json:"id"`
-	Title      string           `json:"title"`
-	Icon       string           `json:"icon,omitempty"`
-	ParentID   *string          `json:"parent_id"`
-	Sort       float64          `json:"sort"`
-	Pinned     bool             `json:"pinned,omitempty"`
-	Tags       []string         `json:"tags,omitempty"`
-	Properties map[string]any   `json:"properties,omitempty"`
-	Fields     []Field          `json:"fields"`
-	Views      []View           `json:"views"`
-	Records    []Record         `json:"records"`
-	RecordDocs []cairnRecordDoc `json:"record_docs,omitempty"`
+	ID                string           `json:"id"`
+	Title             string           `json:"title"`
+	Icon              string           `json:"icon,omitempty"`
+	DefaultTemplateID string           `json:"default_template_id,omitempty"`
+	ParentID          *string          `json:"parent_id"`
+	Sort              float64          `json:"sort"`
+	Pinned            bool             `json:"pinned,omitempty"`
+	Tags              []string         `json:"tags,omitempty"`
+	Properties        map[string]any   `json:"properties,omitempty"`
+	Fields            []Field          `json:"fields"`
+	Views             []View           `json:"views"`
+	Records           []Record         `json:"records"`
+	RecordDocs        []cairnRecordDoc `json:"record_docs,omitempty"`
 }
 
 func xmlAttrEscape(s string) string {
@@ -741,18 +742,19 @@ WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID
 					}
 				}
 				sidecar := cairnTableSidecar{
-					ID:         t.ID,
-					Title:      t.Title,
-					Icon:       expIcon,
-					ParentID:   t.ParentID,
-					Sort:       t.Sort,
-					Pinned:     isPinned,
-					Tags:       e.n.Tags,
-					Properties: props,
-					Fields:     t.Fields,
-					Views:      t.Views,
-					Records:    b.rewriteRecordAttachments(t),
-					RecordDocs: recDocs,
+					ID:                t.ID,
+					Title:             t.Title,
+					Icon:              expIcon,
+					DefaultTemplateID: t.DefaultTemplateID,
+					ParentID:          t.ParentID,
+					Sort:              t.Sort,
+					Pinned:            isPinned,
+					Tags:              e.n.Tags,
+					Properties:        props,
+					Fields:            t.Fields,
+					Views:             t.Views,
+					Records:           b.rewriteRecordAttachments(t),
+					RecordDocs:        recDocs,
 				}
 				if rawSidecar, merr := json.MarshalIndent(sidecar, "", "  "); merr == nil {
 					writeZipText(zw, ".cairn/tables/"+t.ID+".json", string(rawSidecar)+"\n", e.n.UpdatedAt)

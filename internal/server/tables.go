@@ -72,9 +72,9 @@ const maxTableOps = 20000
 func (s *Server) loadTableSchema(q querier, id string) (*TableData, error) {
 	var n Node
 	var rev int64
-	if err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, sort, rev, created_at, updated_at
+	if err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, COALESCE(default_template_id, ''), sort, rev, created_at, updated_at
 FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &rev, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.DefaultTemplateID, &n.Sort, &rev, &n.CreatedAt, &n.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if n.Type != "table" {
@@ -702,9 +702,12 @@ func computeRecordPrimaryTitle(q querier, tableID string, seq int64, rawData str
 }
 
 // ensureRecordDocTx creates or returns the independent Markdown document (nodes.type='record_doc')
-// bound to (tableID, recordID).
+// bound to (tableID, recordID). When optMarkdown == "" and the parent table has default_template_id set,
+// the new record_doc is initialized from that template with {{date}}/{{title}} variables expanded.
 func (s *Server) ensureRecordDocTx(tx *sql.Tx, tableID, recordID, optTitle, optMarkdown string, t int64) (docID string, repoID string, tableRev int64, created bool, err error) {
-	if err = tx.QueryRow(`SELECT repo_id, rev FROM nodes WHERE id = ? AND type = 'table' AND deleted_at IS NULL`, tableID).Scan(&repoID, &tableRev); err != nil {
+	var defaultTplID string
+	if err = tx.QueryRow(`SELECT repo_id, rev, COALESCE(default_template_id, '') FROM nodes WHERE id = ? AND type = 'table' AND deleted_at IS NULL`, tableID).
+		Scan(&repoID, &tableRev, &defaultTplID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", "", 0, false, errStatus(http.StatusNotFound, "表格不存在")
 		}
@@ -735,12 +738,35 @@ func (s *Server) ensureRecordDocTx(tx *sql.Tx, tableID, recordID, optTitle, optM
 	if title == "" {
 		title = computeRecordPrimaryTitle(tx, tableID, seq, rawData)
 	}
+	var (
+		docIcon  string
+		docTags  []string
+		propsRaw = "{}"
+	)
+	if optMarkdown == "" && defaultTplID != "" {
+		if tplPayload, ok := loadDocTemplatePayloadQ(tx, defaultTplID); ok {
+			optMarkdown = expandTemplateVars(tplPayload.Markdown, title)
+			docIcon = tplPayload.Icon
+			docTags, _ = normalizeNodeTags(tplPayload.Tags)
+			if len(tplPayload.Properties) > 0 {
+				if b, merr := json.Marshal(tplPayload.Properties); merr == nil {
+					propsRaw = string(b)
+				}
+			}
+		}
+	}
+
 	docID = newID()
 	parentPtr := &tableID
-	if _, err = tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, sort, rev, created_at, updated_at)
-VALUES(?, ?, ?, 'record_doc', ?, ?, 1, ?, ?)`,
-		docID, repoID, parentPtr, title, recSort, t, t); err != nil {
+	if _, err = tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, rev, created_at, updated_at)
+VALUES(?, ?, ?, 'record_doc', ?, ?, ?, ?, 1, ?, ?)`,
+		docID, repoID, parentPtr, title, docIcon, propsRaw, recSort, t, t); err != nil {
 		return "", "", 0, false, err
+	}
+	if len(docTags) > 0 {
+		if err = replaceNodeTagsTx(tx, docID, docTags); err != nil {
+			return "", "", 0, false, err
+		}
 	}
 	if _, err = tx.Exec(`INSERT INTO doc_contents(node_id, markdown, rev, updated_at) VALUES(?, ?, 1, ?)`,
 		docID, optMarkdown, t); err != nil {

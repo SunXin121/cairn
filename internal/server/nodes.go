@@ -137,8 +137,8 @@ var nodeTypes = map[string]bool{"doc": true, "table": true}
 
 func (s *Server) loadNode(q querier, id string) (*Node, error) {
 	var n Node
-	err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &n.CreatedAt, &n.UpdatedAt)
+	err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, COALESCE(default_template_id, ''), sort, created_at, updated_at FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.DefaultTemplateID, &n.Sort, &n.CreatedAt, &n.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -260,10 +260,11 @@ func touchRepo(tx *sql.Tx, repoID string, t int64) error {
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in struct {
-		Title *string `json:"title"`
-		Icon  *string `json:"icon"`
+		Title             *string `json:"title"`
+		Icon              *string `json:"icon"`
+		DefaultTemplateID *string `json:"default_template_id"`
 	}
-	if err := readJSON(r, &in); err != nil || (in.Title == nil && in.Icon == nil) {
+	if err := readJSON(r, &in); err != nil || (in.Title == nil && in.Icon == nil && in.DefaultTemplateID == nil) {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
@@ -287,9 +288,28 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		if in.Icon != nil {
 			n.Icon = strings.TrimSpace(*in.Icon)
 		}
+		var defaultTplPtr *string
+		if n.DefaultTemplateID != "" {
+			cp := n.DefaultTemplateID
+			defaultTplPtr = &cp
+		}
+		if in.DefaultTemplateID != nil {
+			tid := strings.TrimSpace(*in.DefaultTemplateID)
+			if tid == "" {
+				defaultTplPtr = nil
+				n.DefaultTemplateID = ""
+			} else {
+				var tplKind string
+				if qerr := tx.QueryRow(`SELECT kind FROM templates WHERE id = ?`, tid).Scan(&tplKind); qerr != nil || (tplKind != "doc" && tplKind != "record_doc") {
+					return errStatus(http.StatusBadRequest, "默认正文模板不存在或类型不支持")
+				}
+				defaultTplPtr = &tid
+				n.DefaultTemplateID = tid
+			}
+		}
 		n.UpdatedAt = now()
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
-			n.Title, n.Icon, n.UpdatedAt, id); err != nil {
+		if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, default_template_id = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+			n.Title, n.Icon, defaultTplPtr, n.UpdatedAt, id); err != nil {
 			return err
 		}
 		if in.Title != nil {

@@ -44,6 +44,7 @@ type Server struct {
 	storedHash    string
 	pwVerified    atomic.Pointer[[]byte] // keyed digest of the stored password once verified
 	limiter       *loginLimiter
+	formLimiter   *formRateLimiter
 	events        *eventHub
 	blobMu        sync.Mutex // serialises blob creation against attachment cleanup
 	icons         iconSets
@@ -69,15 +70,16 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 		writeDB.Close()
 	}
 	s := &Server{
-		cfg:       cfg,
-		db:        writeDB,
-		readDB:    readDB,
-		filesDir:  filesDir,
-		static:    static,
-		limiter:   newLoginLimiter(),
-		events:    newEventHub(),
-		stop:      make(chan struct{}),
-		indexDone: make(chan struct{}),
+		cfg:         cfg,
+		db:          writeDB,
+		readDB:      readDB,
+		filesDir:    filesDir,
+		static:      static,
+		limiter:     newLoginLimiter(),
+		formLimiter: newFormRateLimiter(),
+		events:      newEventHub(),
+		stop:        make(chan struct{}),
+		indexDone:   make(chan struct{}),
 	}
 	if err := s.initAuth(); err != nil {
 		closeBoth()
@@ -88,6 +90,10 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 		return nil, err
 	}
 	if err := s.backfillTableIndex(); err != nil {
+		closeBoth()
+		return nil, err
+	}
+	if err := s.seedBuiltinTemplates(); err != nil {
 		closeBoth()
 		return nil, err
 	}
@@ -167,6 +173,16 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/tables/{id}/query", a(s.queryTableHandler))
 	mux.Handle("GET /api/tables/{id}/records/{rid}/history", a(s.recordHistory))
 	mux.Handle("POST /api/tables/{id}/records/{rid}/doc", a(s.initRecordDoc))
+	mux.Handle("GET /api/tables/{id}/views/{vid}/form", a(s.getFormPublish))
+	mux.Handle("PUT /api/tables/{id}/views/{vid}/form", a(s.saveFormPublish))
+	mux.Handle("POST /api/tables/{id}/views/{vid}/form/regenerate", a(s.regenerateFormToken))
+
+	mux.Handle("GET /api/templates", a(s.listTemplates))
+	mux.Handle("POST /api/templates", a(s.createTemplate))
+	mux.Handle("GET /api/templates/{id}", a(s.getTemplate))
+	mux.Handle("PATCH /api/templates/{id}", a(s.updateTemplate))
+	mux.Handle("DELETE /api/templates/{id}", a(s.deleteTemplate))
+	mux.Handle("POST /api/templates/{id}/apply", a(s.applyTemplate))
 
 	mux.Handle("GET /api/events", a(s.serveEvents))
 	mux.Handle("GET /api/recent", a(s.recentDocs))
@@ -198,6 +214,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/s/{token}/search", s.shareSearch)
 	mux.HandleFunc("GET /api/s/{token}/llms.txt", s.shareLLMsTxt)
 	mux.HandleFunc("GET /api/s/{token}/llms-full.txt", s.shareLLMsFullTxt)
+
+	// write-only public form collection endpoints & SPA entry
+	mux.HandleFunc("GET /api/f/{token}", s.getPublicForm)
+	mux.HandleFunc("POST /api/f/{token}/auth", s.authPublicForm)
+	mux.HandleFunc("POST /api/f/{token}/upload", s.uploadPublicFormFile)
+	mux.HandleFunc("POST /api/f/{token}/submit", s.submitPublicForm)
+	mux.HandleFunc("GET /f/{token}", s.serveFormHTML)
 
 	// SEO & public share discovery endpoints
 	mux.HandleFunc("GET /robots.txt", s.serveRobotsTxt)

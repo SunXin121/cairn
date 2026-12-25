@@ -862,6 +862,7 @@ func (s *Server) serveRobotsTxt(w http.ResponseWriter, r *http.Request) {
 		"Allow: /llms.txt",
 		"Allow: /sitemap.xml",
 		"Disallow: /api/",
+		"Disallow: /f/",
 		"Disallow: /mcp",
 		"Disallow: /oauth/",
 		"Disallow: /r/",

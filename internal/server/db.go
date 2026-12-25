@@ -194,6 +194,7 @@ CREATE TABLE bt_forms (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX bt_forms_table ON bt_forms(table_node_id);
+CREATE UNIQUE INDEX bt_forms_table_view ON bt_forms(table_node_id, view_id);
 
 CREATE TABLE bt_record_search (
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -381,7 +382,8 @@ CREATE TABLE templates (
   name        TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   icon        TEXT NOT NULL DEFAULT '',
-  kind        TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('doc','table')),
+  kind        TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('doc','table','record_doc')),
+  builtin     INTEGER NOT NULL DEFAULT 0,
   content     TEXT NOT NULL DEFAULT '',
   properties  TEXT NOT NULL DEFAULT '{}',
   sort        REAL NOT NULL DEFAULT 0,

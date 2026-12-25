@@ -1302,10 +1302,11 @@ func (s *Server) importCairnArchive(
 		md         string
 	}
 	type preparedTable struct {
-		fields     []Field
-		views      []View
-		records    []Record
-		recordDocs []preparedRecordDoc
+		defaultTemplateID string
+		fields            []Field
+		views             []View
+		records           []Record
+		recordDocs        []preparedRecordDoc
 	}
 
 	prepDocs := map[string]preparedDoc{}
@@ -1497,10 +1498,11 @@ func (s *Server) importCairnArchive(
 			}
 
 			prepTables[newNID] = preparedTable{
-				fields:     remappedFields,
-				views:      remappedViews,
-				records:    remappedRecords,
-				recordDocs: remappedRecDocs,
+				defaultTemplateID: sc.DefaultTemplateID,
+				fields:            remappedFields,
+				views:             remappedViews,
+				records:           remappedRecords,
+				recordDocs:        remappedRecDocs,
 			}
 		}
 	}
@@ -1641,6 +1643,12 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != n
 						return err
 					}
 				} else {
+					if pt.defaultTemplateID != "" {
+						var tplExists int
+						if tx.QueryRow(`SELECT COUNT(*) FROM templates WHERE id = ? AND kind IN ('doc', 'record_doc')`, pt.defaultTemplateID).Scan(&tplExists) == nil && tplExists > 0 {
+							_, _ = tx.Exec(`UPDATE nodes SET default_template_id = ? WHERE id = ?`, pt.defaultTemplateID, n.ID)
+						}
+					}
 					for _, f := range pt.fields {
 						if _, err := tx.Exec(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES(?,?,?,?,?,?)`,
 							f.ID, n.ID, f.Name, f.Type, string(f.Options), f.Sort); err != nil {

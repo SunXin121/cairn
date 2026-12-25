@@ -600,6 +600,8 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 	fLookup := "fldlook01"
 	fRollup := "fldroll01"
 	vKanban := "viwkanb01"
+	vForm := "viwform02"
+	vChart := "viwchar02"
 
 	projOps = append(projOps,
 		map[string]any{"op": "field.create", "id": fLong, "name": "详情", "type": "longtext", "sort": 4},
@@ -636,6 +638,22 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 			"filter": map[string]any{
 				"conj":  "and",
 				"conds": []map[string]any{{"field": fCheck, "op": "is", "value": true}},
+			},
+		}},
+		map[string]any{"op": "view.create", "id": vForm, "name": "项目收集单", "type": "form", "sort": 3, "config": map[string]any{
+			"form": map[string]any{
+				"title": "新项目提报",
+				"fields": []map[string]any{
+					{"field_id": fProjName, "visible": true, "required": true},
+					{"field_id": fNum, "visible": true, "required": false, "show_if": map[string]any{
+						"conj": "and", "conds": []map[string]any{{"field": fCheck, "op": "is", "value": true}},
+					}},
+				},
+			},
+		}},
+		map[string]any{"op": "view.create", "id": vChart, "name": "项目统计图", "type": "chart", "sort": 4, "config": map[string]any{
+			"charts": []map[string]any{
+				{"id": "chw1", "kind": "bar", "title": "预算统计", "agg": "sum", "group_field": fProjStatus, "value_field": fNum, "span": 12},
 			},
 		}},
 		map[string]any{"op": "record.create", "id": "recproj01", "sort": 1, "data": map[string]any{
@@ -936,17 +954,33 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 		t.Fatalf("two-way link options not remapped: %v", linkOpts)
 	}
 
-	// Verify embedded ```table block in homeDoc points to newProjID and remapped kanban view ID
+	// Verify embedded ```table block in homeDoc points to newProjID and remapped kanban view ID,
+	// AND verify form + chart view configs remapped all field IDs cleanly!
 	var newKanbanViewID string
+	var sawRemappedForm, sawRemappedChart bool
 	for _, rv := range newProjTable["views"].([]any) {
 		vm := rv.(map[string]any)
-		if vm["name"] == "看板视图" {
+		switch vm["name"] {
+		case "看板视图":
 			newKanbanViewID = vm["id"].(string)
 			cfg := vm["config"].(map[string]any)
 			if cfg["groupField"] != newFieldByName["状态"]["id"].(string) {
 				t.Fatalf("kanban view groupField not remapped: %v", cfg)
 			}
+		case "项目收集单":
+			rawCfg, _ := json.Marshal(vm["config"])
+			if strings.Contains(string(rawCfg), newNumID) && !strings.Contains(string(rawCfg), fNum) {
+				sawRemappedForm = true
+			}
+		case "项目统计图":
+			rawCfg, _ := json.Marshal(vm["config"])
+			if strings.Contains(string(rawCfg), newNumID) && strings.Contains(string(rawCfg), newFieldByName["状态"]["id"].(string)) {
+				sawRemappedChart = true
+			}
 		}
+	}
+	if !sawRemappedForm || !sawRemappedChart {
+		t.Fatalf("form (%v) or chart (%v) view configs did not remap field IDs", sawRemappedForm, sawRemappedChart)
 	}
 	if newKanbanViewID == "" || !strings.Contains(restoredHomeMD, `"table":"`+newProjID+`"`) || !strings.Contains(restoredHomeMD, `"view":"`+newKanbanViewID+`"`) {
 		t.Fatalf("embedded table block not remapped to (%s, %s): %q", newProjID, newKanbanViewID, restoredHomeMD)
