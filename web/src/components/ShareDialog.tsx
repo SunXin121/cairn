@@ -9,6 +9,16 @@ const selectClass = cn(
   'h-10 appearance-none bg-[url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%2712%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%23888%27 stroke-width=%272%27%3E%3Cpath d=%27m6 9 6 6 6-6%27/%3E%3C/svg%3E")] bg-[length:12px] bg-[right_10px_center] bg-no-repeat pr-8 md:h-9',
 )
 const SHARE_TONE: Record<string, Tone> = { on: 'accent', off: 'neutral', warn: 'warn' }
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/
+
+export function validateShareSlug(slug: string): string | null {
+  const s = slug.trim()
+  if (!s) return null
+  if (!SLUG_RE.test(s)) {
+    return '短链别名需为 3~64 位小写字母、数字或连字符 (-)，且不能以连字符开头或结尾'
+  }
+  return null
+}
 
 function SettingRow({ title, desc, children }: { title: ReactNode; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -56,6 +66,24 @@ function PasswordInput({ value, onChange, autoFocus, placeholder }: { value: str
         随机生成
       </Button>
     </span>
+  )
+}
+
+function SlugFieldInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="flex h-10 items-center overflow-hidden rounded-lg border border-line bg-surface focus-within:border-accent md:h-9">
+      <span className="flex h-full items-center border-r border-line-subtle bg-inset px-2.5 font-mono text-[12px] text-ink-3 select-none">
+        /s/
+      </span>
+      <input
+        value={value}
+        placeholder="your-slug（可选，3~64 位小写字母/数字/-）"
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+        className="h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 font-mono text-[12.5px] text-ink outline-none placeholder:font-sans placeholder:text-ink-4"
+      />
+    </div>
   )
 }
 
@@ -107,6 +135,8 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
   const [busy, setBusy] = useState(false)
   const [password, setPassword] = useState(() => randomPassword())
   const [usePw, setUsePw] = useState(true)
+  const [slugDraft, setSlugDraft] = useState('')
+  const [editingSlug, setEditingSlug] = useState(false)
   const [allowIndexing, setAllowIndexing] = useState(false)
   const [preset, setPreset] = useState<Preset>('never')
   const [custom, setCustom] = useState('')
@@ -117,7 +147,11 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
   useEffect(() => {
     api
       .shares({ target_type: target.target_type, target_id: target.target_id })
-      .then((l) => setShare(l[0] ?? null))
+      .then((l) => {
+        const sh = l[0] ?? null
+        setShare(sh)
+        setSlugDraft(sh?.slug ?? '')
+      })
       .catch((e) => {
         toast(e.message)
         onClose()
@@ -128,7 +162,10 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
     setBusy(true)
     try {
       const r = await fn()
-      if (r !== undefined) setShare(r)
+      if (r !== undefined) {
+        setShare(r)
+        setSlugDraft(r?.slug ?? '')
+      }
       onChanged?.()
     } catch (e: any) {
       toast(e.message)
@@ -141,9 +178,12 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
     run(async () => {
       if (preset === 'custom' && !custom) throw new Error('请选择到期日期')
       if (usePw && !password) throw new Error('请输入访问密码，或关闭密码保护')
+      const slugErr = validateShareSlug(slugDraft)
+      if (slugErr) throw new Error(slugErr)
       const sh = await api.createShare({
         target_type: target.target_type,
         target_id: target.target_id,
+        slug: slugDraft.trim() || undefined,
         password: (usePw && password) || undefined,
         allow_indexing: !usePw && allowIndexing,
         expires_at: presetExpiry(preset, custom),
@@ -178,6 +218,10 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
               {viewPicker(viewId, setViewId)}
             </label>
           )}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] font-medium text-ink-2">自定义短链别名 (Slug，可选)</span>
+            <SlugFieldInput value={slugDraft} onChange={setSlugDraft} />
+          </div>
           <div className="flex flex-col gap-1.5">
             <span className="flex items-center justify-between text-[12px] font-medium text-ink-2">
               访问密码
@@ -219,7 +263,7 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
       </>
     )
   } else {
-    const url = shareURL(share.token)
+    const url = shareURL(share.slug || share.token)
     const pw = share.password ?? ''
     const st = shareState(share)
     body = (
@@ -238,6 +282,7 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
           <div className="mt-2.5 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-3">
             <Badge tone={SHARE_TONE[st.cls] ?? 'neutral'}>{st.text}</Badge>
             {share.allow_indexing && <Badge tone="success">SEO</Badge>}
+            {share.slug && <Badge tone="accent">/s/{share.slug}</Badge>}
             <span>{formatExpiry(share)}</span>
             <span className="tabular">访问 {share.view_count} 次</span>
             <a className="inline-flex items-center gap-1 text-accent hover:underline" href={url} target="_blank" rel="noreferrer">
@@ -248,6 +293,54 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
           <SettingRow title="允许访问">
             <Switch label="允许访问" checked={share.enabled} disabled={busy} onChange={(v) => run(() => api.updateShare(share.token, { enabled: v }))} />
           </SettingRow>
+
+          <SettingRow title="自定义短链别名 (Slug)" desc={share.slug ? `语义化路径：/s/${share.slug}` : '未设置，当前使用随机短链'}>
+            {!editingSlug && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setSlugDraft(share.slug ?? '')
+                    setEditingSlug(true)
+                  }}
+                >
+                  {share.slug ? '修改' : '设置'}
+                </Button>
+                {share.slug && (
+                  <Button size="sm" disabled={busy} onClick={() => run(() => api.updateShare(share.token, { slug: '' }))}>
+                    清除
+                  </Button>
+                )}
+              </>
+            )}
+          </SettingRow>
+          {editingSlug && (
+            <form
+              className="-mt-1 mb-3 flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const err = validateShareSlug(slugDraft)
+                if (err) {
+                  toast(err)
+                  return
+                }
+                run(async () => {
+                  const sh = await api.updateShare(share.token, { slug: slugDraft.trim() })
+                  setEditingSlug(false)
+                  toast(slugDraft.trim() ? '短链别名已更新' : '已清除短链别名')
+                  return sh
+                })
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <SlugFieldInput value={slugDraft} onChange={setSlugDraft} />
+              </div>
+              <Button onClick={() => setEditingSlug(false)}>取消</Button>
+              <Button type="submit" variant="primary" disabled={busy}>
+                保存
+              </Button>
+            </form>
+          )}
 
           {target.views && (
             <SettingRow title="可见范围">

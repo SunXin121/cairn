@@ -151,10 +151,24 @@
   --tone-3: #0f7b6c;
   --tone-4: #9f6b53;
   --tone-5: #cb912f;
+
+  /* 0ms CSS-variable syntax highlighting tokens (light) */
+  --syn-keyword: #8250df;
+  --syn-atom: #0550ae;
+  --syn-number: #116329;
+  --syn-string: #a40e26;
+  --syn-regexp: #953800;
+  --syn-variable: #0550ae;
+  --syn-type: #0f7b6c;
+  --syn-property: #0969da;
+  --syn-comment: #6e7781;
+  --syn-invalid: #cf222e;
+  --syn-heading: #1f2328;
 }
 
 /* ---------- dark (Notion Dark #191919 & #202020) ---------- */
-:root[data-theme='dark'] {
+:root[data-theme='dark'],
+.dark {
   color-scheme: dark;
 
   --bg-sunken: #202020;
@@ -219,6 +233,19 @@
   --tone-3: #4dab9a;
   --tone-4: #c7927a;
   --tone-5: #e2ac4b;
+
+  /* 0ms CSS-variable syntax highlighting tokens (dark) */
+  --syn-keyword: #d29bf5;
+  --syn-atom: #8fa2ff;
+  --syn-number: #7fd1a0;
+  --syn-string: #ff8f85;
+  --syn-regexp: #ffab70;
+  --syn-variable: #7cb4ff;
+  --syn-type: #5fd4a8;
+  --syn-property: #84b6ff;
+  --syn-comment: #c8a27a;
+  --syn-invalid: #ff6b6b;
+  --syn-heading: #f0f6fc;
 }
 
 @media (prefers-reduced-motion: reduce) {

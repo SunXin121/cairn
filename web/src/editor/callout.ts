@@ -11,13 +11,13 @@
 // hidden unless the cursor is in the title line, and a `-` / `+` suffix (or the FOLD
 // type) makes the block collapsible. Collapse state is per-view and never saved.
 
-import type { Ctx } from '@milkdown/kit/ctx'
-import { commandsCtx, editorViewCtx } from '@milkdown/kit/core'
-import { clearTextInCurrentBlockCommand } from '@milkdown/kit/preset/commonmark'
-import type { Node as PMNode } from '@milkdown/kit/prose/model'
-import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/kit/prose/state'
-import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
-import { $prose } from '@milkdown/kit/utils'
+import type { Ctx } from '@milkdown/ctx'
+import { commandsCtx, editorViewCtx } from '@milkdown/core'
+import { clearTextInCurrentBlockCommand } from '@milkdown/preset-commonmark'
+import type { Node as PMNode } from '@milkdown/prose/model'
+import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
+import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
+import { $prose } from '@milkdown/utils'
 
 export type CalloutStyle = 'info' | 'warn' | 'success' | 'error' | 'fold'
 

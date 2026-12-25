@@ -11,8 +11,8 @@
 // created by custom HTML block parsers (`details`, `htmlCompat`) that run after Milkdown's built-in
 // `remarkLineBreak`.
 
-import { hardbreakAttr, hardbreakSchema } from '@milkdown/kit/preset/commonmark'
-import { $remark } from '@milkdown/kit/utils'
+import { hardbreakAttr, hardbreakSchema } from '@milkdown/preset-commonmark'
+import { $remark } from '@milkdown/utils'
 
 interface MdNode {
   type: string

@@ -102,8 +102,20 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
     } catch {
       /* ignore */
     }
-    if (params.has('view')) setParams({}, { replace: true })
+    if (params.has('view')) {
+      const next = new URLSearchParams(params)
+      next.delete('view')
+      setParams(next, { replace: true })
+    }
   }
+
+  const recordParam = params.get('record') ?? undefined
+  const clearRecordParam = useCallback(() => {
+    if (!params.has('record')) return
+    const next = new URLSearchParams(params)
+    next.delete('record')
+    setParams(next, { replace: true })
+  }, [params, setParams])
 
   useEffect(() => {
     setPageMeta({ title: `${table.title.trim() || '未命名表格'} - Cairn` })
@@ -295,7 +307,14 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
         </IconButton>
       </PageHeader>
       <main id="main-content" data-table-id={table.id} className="flex min-h-0 flex-1 flex-col">
-        <TableView model={model} readOnly={false} viewId={active?.id} onViewChange={changeView} />
+        <TableView
+          model={model}
+          readOnly={false}
+          viewId={active?.id}
+          openRecordId={recordParam}
+          onRecordClosed={clearRecordParam}
+          onViewChange={changeView}
+        />
       </main>
     </div>
   )

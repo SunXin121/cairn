@@ -19,6 +19,9 @@ import {
   Camera,
   Copy,
   CopyPlus,
+  Contrast,
+  Columns2,
+  Code2,
   CornerDownRight,
   Crosshair,
   Database,
@@ -27,16 +30,20 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileAudio,
   FileCode2,
   FilePlus2,
   FileText,
+  FileVideo,
   FoldHorizontal,
   Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
   Globe,
+  GripVertical,
   HardDrive,
+  Hash,
   Heading2,
   History,
   House,
@@ -50,6 +57,7 @@ import {
   List,
   Lock,
   LogOut,
+  Maximize2,
   Menu,
   Monitor,
   Moon,
@@ -60,9 +68,11 @@ import {
   Pencil,
   Pin,
   Plus,
+  Printer,
   Redo2,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Save,
   Search,
   Settings,
@@ -74,12 +84,15 @@ import {
   Star,
   Sun,
   TableOfContents,
+  Tag,
   TextQuote,
   Trash2,
   Undo2,
   UnfoldHorizontal,
   Unlink,
   X,
+  ZoomIn,
+  ZoomOut,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react'
@@ -172,6 +185,19 @@ export const IconQuote = wrap(TextQuote)
 export const IconSlash = wrap(Slash)
 export const IconFullWidth = wrap(UnfoldHorizontal)
 export const IconStandardWidth = wrap(FoldHorizontal)
+export const IconZoomIn = wrap(ZoomIn)
+export const IconZoomOut = wrap(ZoomOut)
+export const IconMaximize = wrap(Maximize2)
+export const IconRotateCw = wrap(RotateCw)
+export const IconContrast = wrap(Contrast)
+export const IconPrinter = wrap(Printer)
+export const IconHash = wrap(Hash)
+export const IconTag = wrap(Tag)
+export const IconCode = wrap(Code2)
+export const IconSplit = wrap(Columns2)
+export const IconGrip = wrap(GripVertical)
+export const IconFileAudio = wrap(FileAudio)
+export const IconFileVideo = wrap(FileVideo)
 
 /** Brand mark: Cairn — isometric stepped stone & page monument crowned with a beacon capstone. */
 export function Logo({ size = 26, className }: { size?: number; className?: string }) {
@@ -217,6 +243,60 @@ const reIconValue = /^([a-z0-9]+(?:-[a-z0-9]+)*):([a-z0-9]+(?:-[a-z0-9]+)*)$/
 export function iconSrc(value: string) {
   const m = reIconValue.exec(value)
   return m ? `/icons/${m[1]}/${m[2]}.svg` : null
+}
+
+/** Custom node icon (emoji, `lucide:name`, or `/files/...` image), falling back to Doc/Table icon. */
+export function NodeIcon({
+  icon,
+  type = 'doc',
+  size = 15,
+  className,
+}: {
+  icon?: string | null
+  type?: string
+  size?: number
+  className?: string
+}) {
+  const [failed, setFailed] = useState('')
+  const raw = icon?.trim() ?? ''
+  if (raw) {
+    if (raw.startsWith('/files/') && failed !== raw) {
+      return (
+        <img
+          src={raw}
+          alt=""
+          width={size}
+          height={size}
+          className={'inline-block shrink-0 rounded-[3px] object-cover ' + (className ?? '')}
+          style={{ width: size, height: size }}
+          onError={() => setFailed(raw)}
+        />
+      )
+    }
+    const src = iconSrc(raw)
+    if (src) {
+      return (
+        <span
+          aria-hidden
+          className={'inline-block shrink-0 bg-current [mask:var(--icon)_center/contain_no-repeat] ' + (className ?? '')}
+          style={{ '--icon': `url("${src}")`, width: size, height: size } as React.CSSProperties}
+        />
+      )
+    }
+    if (!raw.startsWith('/files/')) {
+      return (
+        <span
+          aria-hidden
+          className={'inline-grid shrink-0 place-items-center leading-none select-none ' + (className ?? '')}
+          style={{ width: size, height: size, fontSize: Math.round(size * 0.95) }}
+        >
+          {raw}
+        </span>
+      )
+    }
+  }
+  const Fallback = type === 'table' ? IconTable : IconDoc
+  return <Fallback width={size} height={size} className={className} />
 }
 
 /** Repo badge: uploaded image, library icon, emoji, or the initial on a tinted tile. */

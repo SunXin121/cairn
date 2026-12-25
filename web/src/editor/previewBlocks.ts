@@ -7,9 +7,9 @@
 //   - Backspace / Delete next to such a block first selects it as a whole,
 //   - Backspace / Delete on a selected block removes exactly that block.
 
-import type { Node as PMNode } from '@milkdown/kit/prose/model'
-import { NodeSelection, Plugin, TextSelection, type Transaction } from '@milkdown/kit/prose/state'
-import { $prose } from '@milkdown/kit/utils'
+import type { Node as PMNode } from '@milkdown/prose/model'
+import { NodeSelection, Plugin, TextSelection, type Transaction } from '@milkdown/prose/state'
+import { $prose } from '@milkdown/utils'
 import { isDrawingKind, textDiagramLang } from './previews'
 
 export function isPreviewBlock(node: PMNode | null | undefined): node is PMNode {

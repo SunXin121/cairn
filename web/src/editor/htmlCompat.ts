@@ -11,10 +11,10 @@
 //    <br> (including inside GFM table cells), <ruby>/<rt>, <abbr>, <progress>/<meter>,
 //    HTML comments <!-- ... --> (hidden in readonly, muted in edit), and click-to-edit source.
 
-import { htmlSchema } from '@milkdown/kit/preset/commonmark'
-import type { Node as PMNode } from '@milkdown/kit/prose/model'
-import type { EditorView, NodeView } from '@milkdown/kit/prose/view'
-import { $markSchema, $nodeSchema, $remark, $view } from '@milkdown/kit/utils'
+import { htmlSchema } from '@milkdown/preset-commonmark'
+import type { Node as PMNode } from '@milkdown/prose/model'
+import type { EditorView, NodeView } from '@milkdown/prose/view'
+import { $markSchema, $nodeSchema, $remark, $view } from '@milkdown/utils'
 import DOMPurify from 'dompurify'
 
 interface MdNode {

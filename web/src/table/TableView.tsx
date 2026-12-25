@@ -32,6 +32,8 @@ interface Props {
   readOnly: boolean
   viewId?: string
   onViewChange?: (id: string) => void
+  openRecordId?: string
+  onRecordClosed?: () => void
 }
 
 export const viewIcon = (t: ViewType) => (
@@ -50,7 +52,7 @@ export const viewIcon = (t: ViewType) => (
   </span>
 )
 
-export default function TableView({ model, readOnly, viewId, onViewChange }: Props) {
+export default function TableView({ model, readOnly, viewId, onViewChange, openRecordId, onRecordClosed }: Props) {
   const table = useTable(model)
   const [localView, setLocalView] = useState<string | undefined>(viewId)
   const active: View = table.views.find((v) => v.id === (viewId ?? localView)) ?? table.views[0]
@@ -145,8 +147,18 @@ export default function TableView({ model, readOnly, viewId, onViewChange }: Pro
   }, [model, readOnly])
 
   const openRecord = useCallback((id: string, list: string[]) => setCard({ id, list }), [])
-  const closeCard = useCallback(() => setCard(null), [])
+  const closeCard = useCallback(() => {
+    setCard(null)
+    onRecordClosed?.()
+  }, [onRecordClosed])
   const navCard = useCallback((id: string) => setCard((c) => (c ? { ...c, id } : c)), [])
+
+  useEffect(() => {
+    if (!openRecordId || !active) return
+    if (!table.records.some((r) => r.id === openRecordId)) return
+    const list = viewRecords(table, active, model.sticky).map((r) => r.id)
+    setCard({ id: openRecordId, list: list.includes(openRecordId) ? list : [openRecordId, ...list] })
+  }, [openRecordId, active, table, model])
 
   const shownCount = useMemo(() => (active ? viewRecords(table, active, model.sticky).length : 0), [table, active, model])
 

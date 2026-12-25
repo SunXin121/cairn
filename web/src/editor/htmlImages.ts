@@ -7,7 +7,7 @@
 // one becomes an image block, one inside a line of text an inline image. Styling such as
 // zoom is dropped; the picture is saved back as plain `![](url)` markdown.
 
-import { $remark } from '@milkdown/kit/utils'
+import { $remark } from '@milkdown/utils'
 
 interface MdNode {
   type: string

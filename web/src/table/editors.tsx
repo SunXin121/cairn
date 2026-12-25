@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatSize, uploadFile } from '../api'
-import { mount, openPopover, toast } from '../components/dialog'
-import { IconChevron, IconClose, IconDoc, IconDownload, IconLink, IconPlus, IconUpload } from '../components/icons'
+import { openPopover, toast } from '../components/dialog'
+import { IconClose, IconDoc, IconLink, IconPlus, IconUpload } from '../components/icons'
+import { openMediaLightbox } from '../components/MediaLightbox'
 import { DateField } from './DatePicker'
 import { cellValue, choiceCollector, displayText, formatProgress, parseText } from './engine'
 import type { TableModel } from './model'
@@ -169,60 +170,17 @@ export function ChoicePicker({
 
 const isImage = (a: AttachmentValue) => a.mime.startsWith('image/')
 
-/** Full-screen lightbox for image attachments (prev/next with arrow keys, download, Esc to close). */
+/** Full-screen GPU vector & image lightbox for Bitable attachments (`GalleryView` & `AttachmentList`). */
 export function openImageLightbox(images: AttachmentValue[], initialIndex = 0) {
   if (!images.length) return
-  mount((close) => <LightboxModal images={images} initialIndex={initialIndex} onClose={close} />)
-}
-
-function LightboxModal({ images, initialIndex, onClose }: { images: AttachmentValue[]; initialIndex: number; onClose: () => void }) {
-  const [idx, setIdx] = useState(() => Math.max(0, Math.min(images.length - 1, initialIndex)))
-  const cur = images[idx]
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      } else if (e.key === 'ArrowLeft' && images.length > 1) {
-        setIdx((i) => (i - 1 + images.length) % images.length)
-      } else if (e.key === 'ArrowRight' && images.length > 1) {
-        setIdx((i) => (i + 1) % images.length)
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [images.length, onClose])
-  if (!cur) return null
-  return (
-    <div data-modal className="bt-lightbox" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="bt-lightbox-bar">
-        <span className="ellipsis bt-lightbox-title">
-          {cur.name}
-          {cur.size > 0 && <span className="bt-lightbox-size"> · {formatSize(cur.size)}</span>}
-          {images.length > 1 && <span className="bt-lightbox-size"> ({idx + 1}/{images.length})</span>}
-        </span>
-        <span className="spacer" />
-        <a href={cur.url} download={cur.name} target="_blank" rel="noreferrer" className="bt-lightbox-btn" title="下载原图">
-          <IconDownload width={16} height={16} />
-        </a>
-        <button type="button" className="bt-lightbox-btn" title="关闭 (Esc)" aria-label="关闭" onClick={onClose}>
-          <IconClose width={18} height={18} />
-        </button>
-      </div>
-      <div className="bt-lightbox-stage" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-        {images.length > 1 && (
-          <button type="button" className="bt-lightbox-nav prev" aria-label="上一张" onClick={() => setIdx((i) => (i - 1 + images.length) % images.length)}>
-            <IconChevron width={20} height={20} style={{ transform: 'rotate(180deg)' }} />
-          </button>
-        )}
-        <img src={cur.url} alt={cur.name} className="bt-lightbox-img" />
-        {images.length > 1 && (
-          <button type="button" className="bt-lightbox-nav next" aria-label="下一张" onClick={() => setIdx((i) => (i + 1) % images.length)}>
-            <IconChevron width={20} height={20} />
-          </button>
-        )}
-      </div>
-    </div>
+  openMediaLightbox(
+    images.map((a) => ({
+      kind: a.mime === 'image/svg+xml' || /\.svg(?:[?#]|$)/i.test(a.url) ? 'svg' : 'image',
+      src: a.url,
+      title: a.size > 0 ? `${a.name} · ${formatSize(a.size)}` : a.name,
+      alt: a.name,
+    })),
+    initialIndex,
   )
 }
 
