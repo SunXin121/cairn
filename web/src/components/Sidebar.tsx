@@ -8,6 +8,7 @@ import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from
 import { editRepoDialog, repoMenu } from './RepoDialog'
 import { openShareDialog } from './ShareDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
+import { openTemplateDialog } from './TemplateDialog'
 import { Button, Caption, cn, IconButton, Kbd } from './ui'
 import { useWindowed } from './useWindowed'
 import {
@@ -35,6 +36,7 @@ import {
   IconSettings,
   IconShare,
   IconSidebarClose,
+  IconSparkles,
   IconStar,
   IconSun,
   IconTable,
@@ -609,6 +611,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       [
         { label: '新建子文档', icon: <IconDocPlus />, onClick: () => create(n.id, 'doc') },
         { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
+        {
+          label: '从模板新建子页面…',
+          icon: <IconSparkles />,
+          onClick: () => openTemplateDialog({ repoId, parentId: n.id, repos }),
+        },
         ...importItems(n.id),
         {
           label: pinned ? '取消收藏置顶' : '收藏置顶',
@@ -905,6 +912,12 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             openMenu(e.currentTarget, [
               { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
               { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
+              {
+                label: '从模板新建…',
+                icon: <IconSparkles />,
+                divider: true,
+                onClick: () => openTemplateDialog({ repoId, parentId: null, repos }),
+              },
             ])
           }
         >
@@ -1012,6 +1025,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             [
               { label: '新建文档', icon: <IconDocPlus />, onClick: () => create(null, 'doc') },
               { label: '新建多维表格', icon: <IconTable />, onClick: () => create(null, 'table') },
+              {
+                label: '从模板新建…',
+                icon: <IconSparkles />,
+                onClick: () => openTemplateDialog({ repoId, parentId: null, repos }),
+              },
               ...importItems(null),
             ],
             { align: 'left', width: 184 },
@@ -1048,6 +1066,13 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
               onClick={() => create(null, 'table')}
             >
               <IconTable width={13.5} height={13.5} /> 或新建多维表格
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-accent transition-colors hover:bg-accent-softer"
+              onClick={() => openTemplateDialog({ repoId, parentId: null, repos })}
+            >
+              <IconSparkles width={13} height={13} /> 从模板新建…
             </button>
           </div>
         )}

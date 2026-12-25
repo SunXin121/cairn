@@ -3,7 +3,9 @@
 // light: no canvas grid, a capped number of rows, and a link to the full table.
 
 import { api, type TableSummary } from '../api'
+import { renderChartDashboardHTML } from './charts/chartEngine'
 import { cellValue, displayText, KANBAN_EMPTY, kanbanField, kanbanLayout, primaryField, viewRecords, visibleFields, type KanbanColumn } from './engine'
+import { isWritableFormField, resolveFormFields } from './formEngine'
 import type { AttachmentValue, Field, Rec, TableData } from './types'
 import { baseField, ratingMax } from './types'
 import { derive } from './compute'
@@ -118,7 +120,21 @@ export function embedHTML(t: TableData, viewId?: string): string {
     link ? `<a class="bt-embed-open" href="${esc(link)}" data-qj-nav>打开表格</a>` : ''
   }</div>`
   let body: string
-  if (view.type === 'kanban') {
+  if (view.type === 'chart') {
+    body = renderChartDashboardHTML(t, view)
+  } else if (view.type === 'form') {
+    const resolved = resolveFormFields(t.fields, view.config.form).filter((x) => x.visible)
+    const formTitle = view.config.form?.title?.trim() || t.title.trim() || '公开收集表单'
+    const formDesc = view.config.form?.description?.trim() || ''
+    body = `<div class="bt-embed-form"><div class="bt-embed-form-head"><strong>${esc(formTitle)}</strong>${
+      formDesc ? `<div class="muted">${esc(formDesc)}</div>` : ''
+    }</div><div class="bt-embed-form-fields">${resolved
+      .map(
+        (it) =>
+          `<span class="bt-chip">${esc(it.label || it.field.name)}${it.required ? ' *' : ''}</span>`,
+      )
+      .join(' ')}${!resolved.length && t.fields.filter(isWritableFormField).length === 0 ? '<span class="muted">暂无可填写字段</span>' : ''}</div></div>`
+  } else if (view.type === 'kanban') {
     const groupField = kanbanField(t, view)
     const primary = primaryField(t)
     if (!groupField) body = hint('看板还没有选择分组字段')

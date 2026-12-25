@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { api, ApiError, formatTime, nodePath, type Doc, type NodeType, type TreeNode } from '../api'
+import { api, ApiError, formatTime, nodePath, type Doc, type NodeType, type TemplateSummary, type TreeNode } from '../api'
 import Backlinks from '../components/Backlinks'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
 import DocMetaBar, { type DocMetadataPatch } from '../components/DocMetaBar'
 import { exportMarkdown } from '../components/ExportDialog'
+import { openSaveAsTemplateDialog, openTemplateDialog } from '../components/TemplateDialog'
 import {
   IconCamera,
   IconCards,
@@ -20,6 +21,7 @@ import {
   IconMore,
   IconPrinter,
   IconShare,
+  IconSparkles,
   IconStandardWidth,
   IconStar,
   IconTable,
@@ -85,6 +87,8 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [mountKey, setMountKey] = useState(0)
+  const [quickTemplates, setQuickTemplates] = useState<TemplateSummary[]>([])
+  const [applyingQuickTpl, setApplyingQuickTpl] = useState<string | null>(null)
 
   const editorHandleRef = useRef<EditorHandle | null>(null)
   const sourceHandleRef = useRef<SourceEditorHandle | null>(null)
@@ -116,6 +120,21 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const childNodes = useMemo(() => kids.get(docId) ?? [], [kids, docId])
   const hasChildren = childNodes.length > 0
   const isEmptyDoc = !stats.trim()
+  const showEmptyTemplateBar = Boolean(doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
+
+  useEffect(() => {
+    if (!showEmptyTemplateBar) return
+    let alive = true
+    api
+      .templates({ kind: 'doc', repo_id: repoId })
+      .then((list) => {
+        if (alive) setQuickTemplates(list.slice(0, 3))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [showEmptyTemplateBar, repoId])
   const isPinned = pinnedIds.has(docId)
   const fullWidth = useFullWidth()
   const repo = repos.find((r) => r.id === repoId)
@@ -485,14 +504,18 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const onWysiwygChange = useCallback(
     (get: () => string) => {
       getMd.current = get
+      const next = get()
+      if (isEmptyDoc && next.trim()) setStats(next)
       schedule()
     },
-    [schedule],
+    [schedule, isEmptyDoc],
   )
 
   const onSourceChange = useCallback(
     (get: () => string) => {
       getMd.current = get
+      const next = get()
+      if (isEmptyDoc && next.trim()) setStats(next)
       schedule()
       if (editMode === 'split') {
         clearTimeout(previewTimer.current)
@@ -501,8 +524,24 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         }, 90)
       }
     },
-    [schedule, editMode],
+    [schedule, editMode, isEmptyDoc],
   )
+
+  const applyQuickTemplate = async (tpl: TemplateSummary) => {
+    setApplyingQuickTpl(tpl.id)
+    try {
+      await api.applyTemplate(tpl.id, {
+        target_doc_id: docId,
+        ...(titleRef.current.trim() ? { title: titleRef.current.trim() } : {}),
+      })
+      await Promise.all([load(), loadTree(repoId)])
+      toast(`已应用模板「${tpl.title}」`)
+    } catch (e: any) {
+      toast(e?.message || '应用模板失败')
+    } finally {
+      setApplyingQuickTpl(null)
+    }
+  }
 
   const createSubpage = async (type: NodeType) => {
     try {
@@ -603,9 +642,23 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         },
       },
       {
+        label: '另存为文档模板…',
+        icon: <IconSparkles />,
+        divider: true,
+        onClick: async () => {
+          await save()
+          openSaveAsTemplateDialog({
+            fromNodeId: docId,
+            kind: 'doc',
+            defaultTitle: titleRef.current.trim() || '未命名文档模板',
+            defaultIcon: docIcon,
+            repoId,
+          })
+        },
+      },
+      {
         label: '创建副本',
         icon: <IconCopyPlus />,
-        divider: true,
         onClick: async () => {
           await save()
           const copy = await api.duplicateNode(docId)
@@ -808,6 +861,47 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
                 }
               }}
             />
+
+            {showEmptyTemplateBar && quickTemplates.length > 0 && (
+              <div
+                aria-label="从模板开始"
+                className="mb-5 flex flex-wrap items-center gap-1.5 rounded-xl border border-line-subtle bg-surface/75 px-3 py-2 text-[12px] text-ink-3"
+              >
+                <span className="mr-0.5 inline-flex items-center gap-1 font-medium text-ink-3">
+                  <IconSparkles width={13} height={13} className="text-accent" />
+                  从模板开始：
+                </span>
+                {quickTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    disabled={applyingQuickTpl !== null}
+                    onClick={() => void applyQuickTemplate(tpl)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-subtle bg-editor px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent hover:bg-accent-softer hover:text-ink disabled:opacity-50"
+                  >
+                    <NodeIcon icon={tpl.icon} type="doc" size={13} />
+                    <span>{tpl.title}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openTemplateDialog({
+                      repoId,
+                      defaultKind: 'doc',
+                      targetDocId: doc.id,
+                      onApplied: () => {
+                        void load()
+                        loadTree(repoId).catch(() => {})
+                      },
+                    })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-accent transition-colors hover:bg-accent-softer"
+                >
+                  更多模板…
+                </button>
+              </div>
+            )}
 
             {editMode === 'wysiwyg' ? (
               <Editor

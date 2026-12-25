@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type RecentDoc } from '../api'
 import { toast } from '../components/dialog'
 import { editRepoDialog, repoMenu } from '../components/RepoDialog'
+import { openTemplateDialog } from '../components/TemplateDialog'
 import {
   IconClipper,
   IconClock,
@@ -127,6 +128,12 @@ export default function Home() {
                       title={`在「${preferredRepo.name}」新建文档`}
                     >
                       新建笔记
+                    </Button>
+                    <Button
+                      icon={<IconSparkles width={15} height={15} className="text-accent" />}
+                      onClick={() => openTemplateDialog({ repoId: preferredRepo.id, repos })}
+                    >
+                      从模板新建
                     </Button>
                     <Button icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
                       新建知识库

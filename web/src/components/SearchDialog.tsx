@@ -16,6 +16,7 @@ import {
   IconSettings,
   IconShare,
   IconSidebar,
+  IconSparkles,
   IconStandardWidth,
   IconStar,
   IconSun,
@@ -25,6 +26,7 @@ import {
   NodeIcon,
 } from './icons'
 import { openShortcutsDialog } from './ShortcutsDialog'
+import { openTemplateDialog } from './TemplateDialog'
 import { cn, Kbd, Spinner } from './ui'
 
 interface Command {
@@ -193,6 +195,20 @@ export default function SearchDialog() {
 
     return [
       ...contextual,
+      ...(targetRepo
+        ? [
+            {
+              id: 'template-center',
+              label: '打开模板中心（从模板新建文档 / 多维表格）',
+              icon: <IconSparkles />,
+              keywords: 'template muban 模板 模板中心 从模板新建 RFC 会议纪要 周报 读书笔记 表格模板',
+              run: () => {
+                setSearchOpen(false)
+                openTemplateDialog({ repoId: targetRepo.id, repos })
+              },
+            },
+          ]
+        : []),
       { id: 'home', label: '前往首页', icon: <IconHome />, keywords: 'home shouye 首页', run: nav('/') },
       {
         id: 'sidebar',

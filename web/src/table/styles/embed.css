@@ -192,3 +192,183 @@
   background: color-mix(in srgb, var(--tone-4) 13%, transparent);
   color: var(--tone-4);
 }
+
+/* embedded chart dashboard & form preview */
+.bt-embed .bt-embed-charts {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: var(--c-surface);
+}
+.bt-embed .bt-embed-chart-card {
+  grid-column: span 6 / span 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  background: var(--c-panel);
+  min-width: 0;
+}
+.bt-embed .bt-embed-chart-card.span-12 {
+  grid-column: span 12 / span 12;
+}
+.bt-embed .bt-embed-chart-card.span-4 {
+  grid-column: span 4 / span 4;
+}
+.bt-embed .bt-embed-chart-card.span-3 {
+  grid-column: span 3 / span 3;
+}
+@media (max-width: 680px) {
+  .bt-embed .bt-embed-chart-card,
+  .bt-embed .bt-embed-chart-card.span-4,
+  .bt-embed .bt-embed-chart-card.span-3 {
+    grid-column: span 12 / span 12;
+  }
+}
+.bt-embed .bt-embed-chart-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+.bt-chart-kpi {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px 0 2px;
+}
+.bt-chart-kpi-val {
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.bt-chart-kpi-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--c-text-3);
+}
+.bt-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.bt-chart-pie-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.bt-chart-pie-svg {
+  width: 136px;
+  height: 136px;
+  flex-shrink: 0;
+}
+.bt-chart-legend {
+  flex: 1;
+  min-width: 130px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bt-chart-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.bt-chart-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.bt-chart-legend-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-text);
+}
+.bt-chart-legend-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text);
+}
+.bt-chart-legend-pct {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-3);
+}
+.bt-chart-hbar,
+.bt-chart-funnel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bt-chart-hbar-row,
+.bt-chart-funnel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.bt-chart-hbar-label,
+.bt-chart-funnel-label {
+  width: 84px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-text-2);
+}
+.bt-chart-hbar-track,
+.bt-chart-funnel-track {
+  flex: 1;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--c-surface);
+  overflow: hidden;
+}
+.bt-chart-hbar-fill {
+  height: 100%;
+  border-radius: 4px;
+}
+.bt-chart-funnel-bar {
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.bt-chart-hbar-val,
+.bt-chart-funnel-rate {
+  width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-2);
+}
+.bt-chart-empty-card {
+  padding: 20px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--c-text-3);
+}
+.bt-embed .bt-embed-form {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bt-embed .bt-embed-form-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
