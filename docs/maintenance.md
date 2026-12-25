@@ -1,25 +1,33 @@
-# 维护约定与待办
+# 工程维护约定
 
-## 检查入口
+## 检查与质量门禁入口
 
-根目录执行 `make lint`、`make test` 和 `make build`。Go 命令只扫描 `./cmd/... ./internal/... ./web`，避免进入安装依赖中的示例 Go 包。Web 的 ESLint 不允许警告。扩展验证命令见 `extension/README.md`，它使用独立的 Bun 锁文件和上游补丁。
+根目录执行 `make lint`、`make test` 和 `make build`：
 
-## CSS 迁移
+- **Go 服务端**（纯 Go 标准库 + `modernc.org/sqlite` + `golang.org/x/text`，保持 `CGO_ENABLED=0` 零外部 SDK 膨胀）：
+  - `gofmt -l ./cmd ./internal ./web`（输出必须为空）
+  - `go vet ./cmd/... ./internal/... ./web`
+  - `go test -count=1 ./cmd/... ./internal/... ./web`
+- **Web 前端**（`web/`，Node.js 22.18+ 与 `npm`）：
+  - `npm run copy-assets && npm run typecheck && npm run lint && npm test && npm run build`（ESLint 执行 `--max-warnings 0` 零警告门禁）
+- **浏览器网页剪藏扩展**（`extension/`，统一使用 `npm`，`postinstall` 自动幂等应用上游 GFM 表格补丁，详见 `extension/README.md`）：
+  - `npm test && npm run build && npm run build:firefox`
 
-`web/src/styles.css` 是级联顺序的唯一入口。保留 `legacy` 层，以便 Tailwind utilities 覆盖旧组件样式；编辑器、表格、绘图库的第三方覆盖继续保持无层级。
+## CSS 与主题架构
 
-- `form-controls.css` 管理旧表单、分段控件和开关；`icons-and-indicators.css` 管理图标选择器、图标遮罩及状态指示。
-- 修改旧组件时，以组件为单位迁移至 Tailwind，并同时删除该组件已无引用的旧选择器；不要先删除整个 legacy 层。
-- 推荐按表单控件、图标选择器、页面骨架、弹层、响应式及暗色覆盖的顺序逐步迁移。每步检查正常、禁用、焦点、暗色和窄屏状态。
-- 完成最后一个旧组件迁移后，删除对应空文件、入口 import 和 legacy 层声明。以功能命名新文件，不再以改版轮次命名。
+`web/src/styles.css` 是全局样式与设计令牌的唯一入口：
 
-## 后续独立变更
+- 组件布局与交互统一采用 **Tailwind CSS v4**（`@theme` 语义令牌映射至 `--bg-*` / `--text-*` / `--border-*` / `--accent*` 自定义属性）；旧版 `layer(legacy)` 样式表已全部完成迁移并清零。
+- 深浅色主题切换保持 `0ms` 即时生效（仅切换根类名与 CSS 变量，严禁触发编辑器 ProseMirror / CodeMirror 实例卸载重建）。
+- 编辑器（`web/src/editor/`）、多维表格画布及视图（`web/src/table/styles/`）与第三方画板（Excalidraw）的作用域样式按职责独立维护。
 
-以下工作需要独立验收，不与安全修复一起大规模改写：
+## 跨层同构与安全边界约定
 
-- 将 GridView 的键盘、选择区、剪贴板与填充逻辑，以及 Sidebar 的树操作逐步抽取；先保留现有交互行为测试。
-- 将 api.ts 的领域类型、请求封装和格式化函数拆分，保留过渡导出以减少调用处迁移风险。
-- 持续把数据库读取与 HTTP 响应分开；新事务优先使用公共事务助手，业务校验保持明确的状态码。
-- 在服务端实现与前端一致的公式、关联、查找引用与汇总计算后，再支持限定视图中的计算字段 / 表达式筛选。目前拒绝这些筛选，不得以整表回退。隐藏依赖不会随分享发送，依赖它们的前端计算结果可能为空。
-- Mermaid 去重需要转换库支持 Mermaid 12，并通过流程图、时序图、类图到 Excalidraw 的回归验证。当前转换库声明 Mermaid 11，不能仅以覆盖依赖来认定兼容。
-- 根项目 LICENSE 由版权人选择并发布。现有扩展 AGPL 声明和上游许可证继续保留。
+- **双连接池读写分离**：SQLite 通过单连接立即事务写池（`s.db`，`MaxOpenConns=1, _txlock=immediate`）与并发只读 WAL 池（`s.roDB()`，`query_only=1`）分离读写；涉及在线数据库快照热替换（`backup.go`）的路径统一受 `s.dbMu` 读写锁保护。
+- **多维表格公式与筛选同构**：`internal/server/bitable_eval.go` 与 `web/src/table/formula.ts` / `compute.ts` / `engine.ts` 共享 `internal/server/testdata/formula_conformance.json` 一致性测试集；新增公式函数或筛选操作符时必须同步更新双端实现与一致性用例。
+- **零信任公开边界**：
+  - 只读分享（`/s/:token`）在 `restrictShareView` 中必须于服务端完成过滤与排序后再剥离隐藏列，无效表达式必须 Fail-Closed（返回 `422`），严禁回退整表；
+  - 公开表单（`/f/:token`）必须保持物理只写隔离，绝不在任何响应中查询或返回 `bt_records` 既有数据；
+  - 附件读取（`GET /files/{id}/{name}`）必须校验管理员会话、有效 API 凭证、活跃表单预览凭证或当前启用且在作用域内引用该附件的公开分享。
+- **双面板多实例隔离**：`DocPage`、`TablePage` 与 `Outline` 支持在 `SplitWorkspace` 左右分屏中同时挂载多个实例，任何 DOM 查询与滚动监听必须限定在面板自身的 `containerRef` / `scrollRef` 内，禁止使用全局 `document.querySelector('.doc-main ...')`。
+- **许可证边界**：根项目 LICENSE 由版权人选择并发布；`extension/` 目录下的 AGPL-3.0 声明与上游许可证继续完整保留。
