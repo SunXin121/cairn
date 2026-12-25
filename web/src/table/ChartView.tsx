@@ -160,10 +160,10 @@ export default function ChartView({
     <div className="relative flex h-full min-h-0 flex-col overflow-y-auto bg-sunken/55 px-4 py-5 md:px-6">
       {/* Header Action Bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[12.5px] text-ink-3">
+        <div className="flex items-center gap-1.5 text-[12.5px] text-ink-3">
           <IconChart width={15} height={15} className="text-accent" />
           <span>
-            基于当前视图筛选的 <strong className="tabular text-ink">{records.length}</strong> 条记录实时汇总 · 点击任意柱体、折点或扇区可下钻查看明细
+            共 <strong className="tabular text-ink">{records.length}</strong> 条记录
           </span>
         </div>
         {!readOnly && (
@@ -191,14 +191,11 @@ export default function ChartView({
 
       {/* Empty State */}
       {widgets.length === 0 ? (
-        <div className="mx-auto my-auto flex max-w-[460px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line-strong bg-surface px-6 py-12 text-center shadow-card">
+        <div className="mx-auto my-auto flex max-w-[400px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line-strong bg-surface px-6 py-11 text-center shadow-card">
           <div className="grid size-11 place-items-center rounded-xl bg-accent-softer text-accent">
             <IconChart width={22} height={22} />
           </div>
-          <div className="text-[15px] font-semibold text-ink">还没有配置统计图表卡片</div>
-          <div className="text-[12.5px] leading-relaxed text-ink-3">
-            支持数字指标卡、柱状图、堆叠图、折线/面积趋势图、环形占比图与漏斗转化图，点击图表元素即可一键下钻记录详情。
-          </div>
+          <div className="text-[14.5px] font-semibold text-ink">暂无统计图表</div>
           {!readOnly && (
             <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
               <Button
@@ -215,18 +212,18 @@ export default function ChartView({
           )}
         </div>
       ) : (
-        /* 12-Column Dashboard Grid */
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+        /* 12-Column Container-Responsive Dashboard Grid */
+        <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-12">
           {widgets.map((w, idx) => {
             const span = w.span ?? 6
             const spanCls =
               span === 12
-                ? 'md:col-span-12'
+                ? '@2xl:col-span-12'
                 : span === 4
-                  ? 'md:col-span-4'
+                  ? '@2xl:col-span-4'
                   : span === 3
-                    ? 'md:col-span-3'
-                    : 'md:col-span-6'
+                    ? '@2xl:col-span-3'
+                    : '@2xl:col-span-6'
             return (
               <div key={w.id} className={cn('col-span-1', spanCls)}>
                 <ChartCard

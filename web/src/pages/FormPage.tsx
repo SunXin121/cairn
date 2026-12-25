@@ -310,10 +310,6 @@ export default function FormPage() {
             </div>
           </form>
         )}
-
-        <footer className="mt-8 text-[12px] text-ink-4">
-          由 Cairn 私有化知识库与多维表格提供加密收集支持
-        </footer>
       </main>
     </div>
   )
@@ -592,9 +588,8 @@ function PublicAttachmentInput({
       >
         <IconUpload width={18} height={18} className="text-ink-3" />
         <span className="text-[13px] font-medium text-ink-2">
-          {uploading ? `正在上传… ${progress}%` : '点击选择或拖拽文件到此处上传'}
+          {uploading ? `正在上传… ${progress}%` : '点击选择或拖拽文件上传'}
         </span>
-        <span className="text-[11.5px] text-ink-4">支持图片、文档与压缩包，单个文件不超过 20 MB</span>
         <input
           type="file"
           multiple

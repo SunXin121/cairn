@@ -16,6 +16,7 @@ import {
   IconSearch,
   IconSparkles,
   IconStar,
+  IconTable,
   NodeIcon,
   RepoMark,
 } from '../components/icons'
@@ -28,8 +29,9 @@ import { nodeTitle, useStore } from '../store'
 export default function Home() {
   const { repos, pins, togglePin, loadPins, loadRepos, loadTree, setSearchOpen } = useStore()
   const [recent, setRecent] = useState<RecentDoc[]>([])
-  const [recentTab, setRecentTab] = useState<'all' | 'clipped'>('all')
+  const [recentTab, setRecentTab] = useState<'all' | 'doc' | 'table' | 'clipped'>('all')
   const [creatingNote, setCreatingNote] = useState(false)
+  const [creatingTable, setCreatingTable] = useState(false)
   const [creatingSample, setCreatingSample] = useState(false)
   const navigate = useNavigate()
 
@@ -79,8 +81,26 @@ export default function Home() {
     }
   }
 
+  const quickTable = async () => {
+    if (!preferredRepo) return createRepo()
+    setCreatingTable(true)
+    try {
+      const n = await api.createNode(preferredRepo.id, null, 'table', '未命名表格')
+      await loadTree(preferredRepo.id)
+      navigate(nodePath(n))
+    } finally {
+      setCreatingTable(false)
+    }
+  }
+
   const clippedDocs = useMemo(() => recent.filter((d) => d.clipped), [recent])
-  const shownRecent = recentTab === 'clipped' && clippedDocs.length > 0 ? clippedDocs : recent
+  const tableDocs = useMemo(() => recent.filter((d) => d.type === 'table'), [recent])
+  const shownRecent = useMemo(() => {
+    if (recentTab === 'clipped' && clippedDocs.length > 0) return clippedDocs
+    if (recentTab === 'table' && tableDocs.length > 0) return tableDocs
+    if (recentTab === 'doc') return recent.filter((d) => d.type === 'doc')
+    return recent
+  }, [recent, recentTab, clippedDocs, tableDocs])
 
   const hour = new Date().getHours()
   const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
@@ -88,7 +108,7 @@ export default function Home() {
   const docCount = repos.reduce((n, r) => n + r.doc_count, 0)
 
   return (
-    <div>
+    <div className="min-h-dvh bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb>首页</Crumb>
@@ -113,11 +133,6 @@ export default function Home() {
             <div className="min-w-0 flex-1">
               <div className="mb-2 text-[12px] font-medium text-ink-3">{today}</div>
               <h1 className="m-0 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-ink md:text-[30px]">{greet}</h1>
-              {repos.length === 0 && (
-                <p className="mt-2 mb-0 max-w-lg text-[13px] leading-relaxed text-ink-3">
-                  欢迎使用 Cairn。你可以从零创建第一个知识库，或一键生成包含流程图、双链与多维表格的交互式示例知识库。
-                </p>
-              )}
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 {preferredRepo ? (
                   <>
@@ -131,12 +146,20 @@ export default function Home() {
                       新建笔记
                     </Button>
                     <Button
+                      loading={creatingTable}
+                      icon={<IconTable width={15} height={15} className="text-accent" />}
+                      onClick={quickTable}
+                      title={`在「${preferredRepo.name}」新建多维表格`}
+                    >
+                      新建多维表格
+                    </Button>
+                    <Button
                       icon={<IconSparkles width={15} height={15} className="text-accent" />}
                       onClick={() => openTemplateDialog({ repoId: preferredRepo.id, repos })}
                     >
                       从模板新建
                     </Button>
-                    <Button icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
+                    <Button variant="ghost" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
                       新建知识库
                     </Button>
                   </>
@@ -156,16 +179,17 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 sm:flex">
+            <div className="grid grid-cols-3 gap-2.5 sm:flex">
               {[
                 { value: repos.length, label: '知识库' },
-                { value: docCount, label: '文档' },
+                { value: docCount, label: '页面' },
+                { value: pins.length, label: '收藏置顶' },
               ].map(({ value, label }) => (
                 <div
                   key={label}
-                  className="flex min-w-25 flex-col items-center justify-center rounded-xl border border-line-subtle bg-editor/90 px-4 py-3 text-center"
+                  className="flex min-w-22 flex-col items-center justify-center rounded-xl border border-line-subtle bg-base/80 px-3.5 py-3 text-center"
                 >
-                  <span className="tabular text-[23px] leading-none font-semibold tracking-tight text-ink">{value}</span>
+                  <span className="tabular text-[22px] leading-none font-semibold tracking-tight text-ink">{value}</span>
                   <span className="mt-1.5 text-[11.5px] font-medium text-ink-3">{label}</span>
                 </div>
               ))}
@@ -271,10 +295,7 @@ export default function Home() {
             ))}
             {repos.length === 0 && (
               <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-line-strong bg-surface/50 px-5 py-8 text-center sm:col-span-2 lg:col-span-3">
-                <div className="text-[13.5px] font-medium text-ink-2">还没有创建任何知识库</div>
-                <div className="max-w-md text-[12.5px] leading-relaxed text-ink-3">
-                  支持多知识库隔离管理、原生 Markdown 所见即所得、内嵌流程图与手绘画板以及飞书风格多维表格。
-                </div>
+                <div className="text-[13.5px] font-medium text-ink-2">暂无知识库</div>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
                   <Button variant="primary" icon={<IconPlus width={15} height={15} />} onClick={createRepo}>
                     新建第一个知识库
@@ -294,8 +315,8 @@ export default function Home() {
             icon={<IconClock />}
             count={shownRecent.length}
             action={
-              clippedDocs.length > 0 && (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-inset p-0.5 text-[12px]">
+              (tableDocs.length > 0 || clippedDocs.length > 0) && (
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-line-subtle bg-inset p-0.5 text-[12px]">
                   <button
                     type="button"
                     onClick={() => setRecentTab('all')}
@@ -308,15 +329,40 @@ export default function Home() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRecentTab('clipped')}
+                    onClick={() => setRecentTab('doc')}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors',
-                      recentTab === 'clipped' ? 'bg-surface text-accent shadow-xs' : 'text-ink-3 hover:text-ink',
+                      'rounded-md px-2.5 py-0.5 font-medium transition-colors',
+                      recentTab === 'doc' ? 'bg-surface text-ink shadow-xs' : 'text-ink-3 hover:text-ink',
                     )}
                   >
-                    <IconClipper width={12} height={12} />
-                    网页剪藏 ({clippedDocs.length})
+                    文档
                   </button>
+                  {tableDocs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRecentTab('table')}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors',
+                        recentTab === 'table' ? 'bg-surface text-accent shadow-xs' : 'text-ink-3 hover:text-ink',
+                      )}
+                    >
+                      <IconTable width={12} height={12} />
+                      表格 ({tableDocs.length})
+                    </button>
+                  )}
+                  {clippedDocs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRecentTab('clipped')}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors',
+                        recentTab === 'clipped' ? 'bg-surface text-accent shadow-xs' : 'text-ink-3 hover:text-ink',
+                      )}
+                    >
+                      <IconClipper width={12} height={12} />
+                      剪藏 ({clippedDocs.length})
+                    </button>
+                  )}
                 </div>
               )
             }

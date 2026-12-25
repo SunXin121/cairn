@@ -484,8 +484,8 @@ function TemplatePreviewPane({
           </div>
 
           {payload?.sample_records && payload.sample_records.length > 0 && (
-            <div className="rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-[12px] text-ink-3">
-              包含 <strong className="text-ink">{payload.sample_records.length}</strong> 条开箱即用的示例数据，创建后可直接编辑或清空。
+            <div className="text-[12px] text-ink-3">
+              含 <strong className="text-ink">{payload.sample_records.length}</strong> 条示例记录
             </div>
           )}
         </div>
@@ -629,17 +629,11 @@ function SaveAsTemplateModal({
               value={scope}
               onChange={(e) => setScope(e.target.value as 'global' | 'repo')}
             >
-              <option value="global">全局可用（所有知识库均可使用）</option>
-              <option value="repo">仅当前知识库可用</option>
+              <option value="global">全局可用</option>
+              <option value="repo">仅当前知识库</option>
             </select>
           </div>
         )}
-
-        <div className="rounded-lg bg-inset px-3 py-2 text-[12px] leading-relaxed text-ink-3">
-          {kind === 'table'
-            ? '提示：将完整保存当前多维表格的所有字段结构、公式、全部视图配置（含看板/甘特/表单/统计图表）以及前 20 条示例记录。'
-            : '提示：可在正文中使用 {{date}}、{{time}}、{{weekday}}、{{title}} 动态变量，应用模板时将自动展开。'}
-        </div>
       </ModalBody>
 
       <ModalActions>
@@ -700,10 +694,6 @@ function DefaultRecordTemplateModal({
   return (
     <Modal title="新建记录默认正文模板" onClose={onClose}>
       <ModalBody className="flex flex-col gap-3">
-        <div className="text-[12.5px] leading-relaxed text-ink-3">
-          设置后，每当在此多维表格中展开记录正文或通过公开表单收到新提交时，将自动按所选模板初始化该记录的 Markdown 文档（支持 <code>{'{{date}}'}</code>、<code>{'{{title}}'}</code> 变量）。
-        </div>
-
         {loading ? (
           <Loading className="py-8" />
         ) : (
@@ -719,10 +709,7 @@ function DefaultRecordTemplateModal({
               )}
             >
               <IconDoc width={16} height={16} className="shrink-0 text-ink-3" />
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px]">无默认模板（空白正文）</div>
-                <div className="text-[11.5px] font-normal text-ink-4">按需点击「撰写记录详细文档」从空白开始</div>
-              </div>
+              <div className="min-w-0 flex-1 text-[13px]">无默认模板（空白正文）</div>
               {selected === '' && <IconCheck width={15} height={15} className="text-accent" />}
             </button>
 

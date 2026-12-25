@@ -5,12 +5,11 @@ import { emitAppEvent } from '../events'
 import { nodeTitle, useStore, useStoreUI } from '../store'
 import { getFullWidth, isDark, setThemeMode, toggleFullWidth } from '../theme'
 import {
-  IconBot,
-  IconClipper,
   IconCloudUpload,
   IconDocPlus,
   IconFullWidth,
   IconHome,
+  IconKey,
   IconKeyboard,
   IconLibrary,
   IconMoon,
@@ -203,7 +202,7 @@ export default function SearchDialog() {
         ? [
             {
               id: 'template-center',
-              label: '打开模板中心（从模板新建文档 / 多维表格）',
+              label: '打开模板中心',
               icon: <IconSparkles />,
               keywords: 'template muban 模板 模板中心 从模板新建 RFC 会议纪要 周报 读书笔记 表格模板',
               run: () => {
@@ -258,21 +257,26 @@ export default function SearchDialog() {
       },
       {
         id: 'security-settings',
-        label: '安全与认证（Passkey / 两步验证 / 设备会话 / 审计日志）',
+        label: '安全与认证',
         icon: <IconShield />,
         keywords: 'security passkey webauthn totp 2fa session audit 安全 认证 免密 两步验证 会话 审计 密码',
         run: nav('/settings?tab=security'),
       },
       {
         id: 'backup-settings',
-        label: '云端增量加密热备份与恢复（S3 / WebDAV / 快照）',
+        label: '云端备份与恢复',
         icon: <IconCloudUpload />,
         keywords: 'backup s3 r2 minio webdav restore snapshot 备份 云端 恢复 快照 加密',
         run: nav('/settings?tab=backup'),
       },
-      { id: 'settings', label: '打开系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储 关于', run: nav('/settings') },
-      { id: 'clipper', label: '网页剪藏扩展与专用密钥', icon: <IconClipper />, keywords: 'clipper extension 剪藏 网页 扩展 密钥', run: nav('/settings?tab=clipper') },
-      { id: 'mcp', label: 'MCP 服务与密钥', icon: <IconBot />, keywords: 'mcp oauth key token agent 模型上下文 授权 密钥', run: nav('/settings?tab=mcp') },
+      {
+        id: 'mcp',
+        label: '接口与密钥（MCP / 网页剪藏）',
+        icon: <IconKey />,
+        keywords: 'mcp clipper extension oauth key token agent 模型上下文 剪藏 网页 扩展 授权 密钥',
+        run: nav('/settings?tab=mcp'),
+      },
+      { id: 'settings', label: '系统设置', icon: <IconSettings />, keywords: 'settings shezhi 设置 存储', run: nav('/settings') },
       {
         id: 'shortcuts',
         label: '查看键盘快捷键帮助',

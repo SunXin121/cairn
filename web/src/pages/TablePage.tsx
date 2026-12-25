@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { api, ApiError, formatTime, nodePath } from '../api'
+import { api, ApiError, formatTime, nodePath, uploadFile } from '../api'
 import { BacklinkList, useBacklinks } from '../components/Backlinks'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
+import IconPicker from '../components/IconPicker'
 import {
   IconCards,
   IconClose,
@@ -19,6 +20,7 @@ import {
   IconTrash,
   IconUp,
   IconUpload,
+  NodeIcon,
   RepoMark,
 } from '../components/icons'
 import { openDefaultRecordTemplateDialog, openSaveAsTemplateDialog } from '../components/TemplateDialog'
@@ -134,13 +136,44 @@ function TableScreen({
   const isPinned = pinnedIds.has(table.id)
   const hasChildren = treeRepoId === repoId && tree.some((n) => n.parent_id === table.id)
 
-  //「左表右文」游标联动分屏状态
+  //「左表右文」游标联动分屏状态（仅当表格面板实际宽度 >= 960px 时展开，避免双屏下出现三栏套娃挤压）
   const [splitDocOpen, setSplitDocOpen] = useState(false)
+  const [canSplitDoc, setCanSplitDoc] = useState(true)
   const [splitDocRatio, setSplitDocRatio] = useState(0.56)
   const [selectedRecId, setSelectedRecId] = useState<string>('')
   const [selectedRecList, setSelectedRecList] = useState<string[]>([])
   const [openCardSignal, setOpenCardSignal] = useState<{ id: string; nonce: number } | null>(null)
+  const [isShared, setIsShared] = useState(false)
   const splitBodyRef = useRef<HTMLElement>(null)
+  const iconFileRef = useRef<HTMLInputElement>(null)
+
+  const effectiveSplitDoc = splitDocOpen && canSplitDoc
+
+  useLayoutEffect(() => {
+    const el = splitBodyRef.current
+    if (!el) return
+    const update = () => setCanSplitDoc(el.clientWidth >= 960)
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    update()
+    return () => ro.disconnect()
+  }, [])
+
+  const refreshShareBadge = useCallback(() => {
+    let alive = true
+    api
+      .shares({ target_type: 'node', target_id: table.id })
+      .then((list) => {
+        if (!alive) return
+        setIsShared(list.some((s) => s.enabled && (!s.expires_at || s.expires_at > Date.now())))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [table.id])
+
+  useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
   useEffect(() => {
     setTitle(table.title)
@@ -221,6 +254,59 @@ function TableScreen({
     }
   }
 
+  const updateTableIcon = async (nextIcon: string) => {
+    try {
+      await api.updateNodeConfig(table.id, { icon: nextIcon })
+      model.setIcon(nextIcon)
+      patchNode(table.id, { icon: nextIcon })
+    } catch (e: any) {
+      toast(e.message || '保存表格图标失败')
+    }
+  }
+
+  const openTableIconPopover = (anchor: HTMLElement) => {
+    openPopover(
+      anchor,
+      (close) => (
+        <div className="flex flex-col gap-2 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-ink-2">多维表格图标</span>
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<IconUpload width={12} height={12} />}
+                onClick={() => iconFileRef.current?.click()}
+              >
+                上传图片
+              </Button>
+              {table.icon && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    void updateTableIcon('')
+                    close()
+                  }}
+                >
+                  移除
+                </Button>
+              )}
+            </div>
+          </div>
+          <IconPicker
+            value={table.icon ?? ''}
+            onSelect={(v) => {
+              void updateTableIcon(v)
+              close()
+            }}
+          />
+        </div>
+      ),
+      { width: 344, align: 'left' },
+    )
+  }
+
   const active = table.views.find((v) => v.id === viewId) ?? table.views[0]
   const orderedRecords = useMemo(
     () => (active ? viewRecords(table, active, model.sticky) : table.records),
@@ -228,7 +314,7 @@ function TableScreen({
   )
 
   useEffect(() => {
-    if (!splitDocOpen) return
+    if (!effectiveSplitDoc) return
     if (!selectedRecId || !table.records.some((r) => r.id === selectedRecId)) {
       const first = orderedRecords[0] ?? table.records[0]
       if (first) {
@@ -236,7 +322,7 @@ function TableScreen({
         setSelectedRecList(orderedRecords.map((r) => r.id))
       }
     }
-  }, [splitDocOpen, selectedRecId, table.records, orderedRecords])
+  }, [effectiveSplitDoc, selectedRecId, table.records, orderedRecords])
 
   const handleSelectRecord = useCallback((id: string, list: string[]) => {
     setSelectedRecId(id)
@@ -265,13 +351,16 @@ function TableScreen({
   }
 
   const share = () =>
-    openShareDialog({
-      target_type: 'node',
-      target_id: table.id,
-      node_type: 'table',
-      title: table.title || '未命名表格',
-      views: table.views.map((v) => ({ id: v.id, name: v.name })),
-    })
+    openShareDialog(
+      {
+        target_type: 'node',
+        target_id: table.id,
+        node_type: 'table',
+        title: table.title || '未命名表格',
+        views: table.views.map((v) => ({ id: v.id, name: v.name })),
+      },
+      () => void refreshShareBadge(),
+    )
 
   const more = (el: HTMLElement) =>
     openMenu(el, [
@@ -391,24 +480,47 @@ function TableScreen({
 
   return (
     <div className="page table-page">
+      <input
+        ref={iconFileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) {
+            uploadFile(f)
+              .then((att) => updateTableIcon(att.url))
+              .catch((err: any) => toast(err.message || '图标上传失败'))
+          }
+        }}
+      />
       <PageHeader>
         <Crumbs>
           <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
             {repo?.name}
           </Crumb>
           <AncestorCrumbs repoId={repoId} parentId={table.parent_id} />
+          <button
+            type="button"
+            title="点击更换多维表格图标"
+            aria-label="更换多维表格图标"
+            onClick={(e) => openTableIconPopover(e.currentTarget)}
+            className="grid size-7 shrink-0 place-items-center rounded-md text-accent transition-colors hover:bg-hover"
+          >
+            <NodeIcon icon={table.icon} type="table" size={16} />
+          </button>
           <input
-            className="h-7.5 min-w-0 rounded-md border border-transparent bg-transparent px-2 text-[14px] font-semibold text-ink transition-[background-color,border-color,box-shadow] outline-none placeholder:text-ink-4 hover:border-line-subtle hover:bg-hover focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_var(--accent-softer)] focus-visible:outline-none"
+            className="h-7.5 max-w-[160px] min-w-[4.5rem] truncate rounded-md border border-transparent bg-transparent px-1.5 text-[14px] font-semibold text-ink transition-[background-color,border-color,box-shadow] [field-sizing:content] outline-none placeholder:text-ink-4 hover:border-line-subtle hover:bg-hover focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_var(--accent-softer)] focus-visible:outline-none @xl:max-w-[260px] @3xl:max-w-[380px]"
             value={title}
             title="点击重命名表格"
             aria-label="表格名称"
             placeholder="未命名表格"
-            size={Math.max(8, Math.min(42, [...(title || '未命名表格')].length * 2 + 1))}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={saveTitle}
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
           />
-          <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite">
+          <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={status}>
             <span
               className={cn(
                 'size-1.5 rounded-full',
@@ -421,22 +533,24 @@ function TableScreen({
                       : 'bg-success',
               )}
             />
-            <span className={cn('max-sm:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
+            <span className={cn('@max-xl:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
           </span>
         </Crumbs>
-        <Button
-          size="sm"
-          variant={splitDocOpen ? 'primary' : 'ghost'}
-          className="max-lg:hidden"
-          title="开启「左表右文」联动模式：点击左侧任意行即在右侧实时展开该记录的 Markdown 文档"
-          icon={<IconSplit width={14} height={14} />}
-          onClick={() => setSplitDocOpen((v) => !v)}
-        >
-          分屏正文
-        </Button>
+        {canSplitDoc && (
+          <Button
+            size="sm"
+            variant={effectiveSplitDoc ? 'primary' : 'ghost'}
+            className="@max-5xl:hidden"
+            title="开启「左表右文」联动模式：点击左侧任意行即在右侧实时展开该记录的 Markdown 文档"
+            icon={<IconSplit width={14} height={14} />}
+            onClick={() => setSplitDocOpen((v) => !v)}
+          >
+            分屏正文
+          </Button>
+        )}
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
-          className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
+          className={cn('@max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
           onClick={async () => {
             const on = await togglePin(table.id)
             toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
@@ -444,6 +558,15 @@ function TableScreen({
         >
           <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
         </IconButton>
+        {!isSecondaryPane && (!ws?.splitPath) && (
+          <IconButton
+            label="在右侧分屏打开 (Ctrl+Shift+\\)"
+            className="@max-3xl:hidden"
+            onClick={() => ws?.openSplit(`/r/${repoId}/t/${table.id}`)}
+          >
+            <IconSplit width={15} height={15} />
+          </IconButton>
+        )}
         {backlinks.length > 0 && (
           <Button
             size="sm"
@@ -470,9 +593,22 @@ function TableScreen({
             {backlinks.length}
           </Button>
         )}
-        <IconButton label="分享表格" className="max-md:hidden" onClick={share}>
-          <IconShare width={16} height={16} />
-        </IconButton>
+        <Button
+          size="sm"
+          variant={isShared ? 'subtle' : 'ghost'}
+          className="@max-xl:hidden"
+          title={isShared ? '已开启公开分享（点击管理链接）' : '分享表格'}
+          icon={
+            isShared ? (
+              <span className="size-2 rounded-full bg-success" aria-hidden />
+            ) : (
+              <IconShare width={14} height={14} />
+            )
+          }
+          onClick={share}
+        >
+          {isShared ? '已分享' : '分享'}
+        </Button>
         <IconButton label="更多操作" onClick={(e) => more(e.currentTarget)}>
           <IconMore width={16} height={16} />
         </IconButton>
@@ -484,10 +620,10 @@ function TableScreen({
         className="flex min-h-0 flex-1"
       >
         <div
-          style={splitDocOpen ? ({ '--tbl-left-w': `${(splitDocRatio * 100).toFixed(2)}%` } as React.CSSProperties) : undefined}
+          style={effectiveSplitDoc ? ({ '--tbl-left-w': `${(splitDocRatio * 100).toFixed(2)}%` } as React.CSSProperties) : undefined}
           className={cn(
             'flex min-h-0 min-w-0 flex-col',
-            splitDocOpen ? 'w-full lg:w-(--tbl-left-w) lg:shrink-0' : 'flex-1',
+            effectiveSplitDoc ? 'w-full lg:w-(--tbl-left-w) lg:shrink-0' : 'flex-1',
           )}
         >
           <TableView
@@ -497,14 +633,14 @@ function TableScreen({
             openRecordId={recordParam}
             onRecordClosed={clearRecordParam}
             onViewChange={changeView}
-            splitRecordMode={splitDocOpen}
+            splitRecordMode={effectiveSplitDoc}
             selectedRecordId={selectedRecId}
             onSelectRecord={handleSelectRecord}
             openCardSignal={openCardSignal}
           />
         </div>
 
-        {splitDocOpen && (
+        {effectiveSplitDoc && (
           <>
             <div
               role="separator"
@@ -606,7 +742,7 @@ function LinkedRecordDocPane({
       </div>
 
       {/* Synced Record Markdown Document */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div className="min-h-0 flex-1 overflow-y-auto py-5 pr-6 pl-8">
         {!rec ? (
           <div className="py-16 text-center text-[13px] text-ink-3">
             当前表格暂无记录，点击左侧「添加记录」后即可在此处联动撰写正文。

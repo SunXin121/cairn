@@ -297,6 +297,7 @@ export interface TableData {
   repo_id?: string
   parent_id?: string | null
   title: string
+  icon?: string
   default_template_id?: string
   rev?: number
   updated_at: number

@@ -294,7 +294,7 @@ function ShareDialog({ target, onClose, onChanged }: { target: ShareTarget; onCl
             <Switch label="允许访问" checked={share.enabled} disabled={busy} onChange={(v) => run(() => api.updateShare(share.token, { enabled: v }))} />
           </SettingRow>
 
-          <SettingRow title="自定义短链别名 (Slug)" desc={share.slug ? `语义化路径：/s/${share.slug}` : '未设置，当前使用随机短链'}>
+          <SettingRow title="自定义短链别名 (Slug)" desc={share.slug ? `/s/${share.slug}` : undefined}>
             {!editingSlug && (
               <>
                 <Button

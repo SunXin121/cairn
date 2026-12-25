@@ -384,9 +384,12 @@
   list-style: decimal;
 }
 .ink-editor .ProseMirror li {
-  margin: 3px 0;
+  margin: 2px 0;
   padding: 2px 0;
-  line-height: var(--prose-line);
+  line-height: 1.65;
+}
+.ink-editor .ProseMirror li > p {
+  line-height: 1.65;
 }
 .ink-editor .ProseMirror li.qj-task-item {
   position: relative;
@@ -395,7 +398,7 @@
 .ink-editor .ProseMirror li.qj-task-item > .qj-task-box {
   position: absolute;
   left: -1.45em;
-  top: 0.34em;
+  top: 0.35em;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -426,7 +429,8 @@
 }
 .ink-editor .ProseMirror :is(th, td) {
   border: 1px solid var(--c-border) !important;
-  padding: 6px 12px;
+  padding: 7px 12px;
+  line-height: 1.55;
   text-align: left;
   vertical-align: top;
 }

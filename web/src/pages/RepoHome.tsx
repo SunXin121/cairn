@@ -263,7 +263,7 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
 
   if (error)
     return (
-      <div>
+      <div className="min-h-full bg-base">
         <PageHeader />
         <PageBody>
           <EmptyState title="打不开这个知识库">{error}</EmptyState>
@@ -272,7 +272,7 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
     )
 
   return (
-    <div>
+    <div className="min-h-full bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb to="/">首页</Crumb>

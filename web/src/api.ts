@@ -565,9 +565,10 @@ export const api = {
     broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })
     return n
   },
-  updateNodeConfig: async (id: string, patch: { title?: string; default_template_id?: string | null }) => {
+  updateNodeConfig: async (id: string, patch: { title?: string; icon?: string; default_template_id?: string | null }) => {
     const body: Record<string, any> = {}
     if (patch.title !== undefined) body.title = patch.title
+    if (patch.icon !== undefined) body.icon = patch.icon
     if (patch.default_template_id !== undefined) body.default_template_id = patch.default_template_id ?? ''
     const n = await request<TreeNode & { default_template_id?: string }>('PATCH', `/api/nodes/${encodeURIComponent(id)}`, body)
     if (n?.repo_id) broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })

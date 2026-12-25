@@ -282,16 +282,16 @@ export default function FormView({ model, table, view, readOnly }: Props) {
         </div>
       )}
 
-      {/* Main Three-Pane Visual Designer */}
+      {/* Main Three-Pane Visual Designer (Container-Responsive: stacks cleanly inside narrow split panes) */}
       <div
         className={cn(
           'grid min-h-0 flex-1 grid-cols-1 overflow-y-auto',
-          !readOnly && 'lg:grid-cols-[256px_minmax(0,1fr)_316px] lg:overflow-hidden',
+          !readOnly && '@5xl:grid-cols-[248px_minmax(0,1fr)_304px] @5xl:overflow-hidden',
         )}
       >
         {/* Left: Writable Field Checklist & Order */}
         {!readOnly && (
-          <aside className="flex flex-col border-b border-line-subtle bg-surface lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-b-0">
+          <aside className="flex flex-col border-b border-line-subtle bg-surface @5xl:min-h-0 @5xl:overflow-y-auto @5xl:border-r @5xl:border-b-0">
             <div className="flex items-center justify-between border-b border-line-subtle px-3.5 py-2.5">
               <span className="text-[12.5px] font-semibold text-ink">题目清单 ({visibleItems.length}/{items.length})</span>
               <div className="flex items-center gap-1 text-[11.5px]">
@@ -380,10 +380,6 @@ export default function FormView({ model, table, view, readOnly }: Props) {
                   </div>
                 )
               })}
-            </div>
-
-            <div className="mt-auto border-t border-line-subtle px-3.5 py-2.5 text-[11.5px] leading-relaxed text-ink-4">
-              提示：公开收集链接严格<strong>只写不读</strong>，访客无法看到表格中任何已有数据；公式、自动编号与关联汇总字段会在提交后自动计算。
             </div>
           </aside>
         )}
@@ -530,7 +526,7 @@ export default function FormView({ model, table, view, readOnly }: Props) {
 
         {/* Right: Selected Field Inspector & Conditional Visibility (`show_if`) */}
         {!readOnly && (
-          <aside className="flex flex-col border-t border-line-subtle bg-surface lg:min-h-0 lg:overflow-y-auto lg:border-t-0 lg:border-l">
+          <aside className="flex flex-col border-t border-line-subtle bg-surface @5xl:min-h-0 @5xl:overflow-y-auto @5xl:border-t-0 @5xl:border-l">
             <div className="border-b border-line-subtle px-4 py-2.5 text-[12.5px] font-semibold text-ink">
               题目属性与显隐逻辑
             </div>

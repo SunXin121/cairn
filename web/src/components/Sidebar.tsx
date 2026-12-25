@@ -4,6 +4,8 @@ import { api, nodePath, type NodeType, type TreeNode } from '../api'
 import { emitAppEvent } from '../events'
 import { childrenMap, DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreUI } from '../store'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
+import { useWorkspace } from '../workspace/WorkspaceContext'
+import { parseSplitRoute } from '../workspace/workspaceState'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast, type MenuItem } from './dialog'
 import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from './ImportDialog'
 import { editRepoDialog, repoMenu } from './RepoDialog'
@@ -257,9 +259,14 @@ export default function Sidebar() {
           <span>设置</span>
         </NavLink>
         {repoId && (
-          <IconButton label="回收站" size="sm" onClick={() => navigate('/trash')}>
-            <IconTrash width={15} height={15} />
-          </IconButton>
+          <>
+            <IconButton label="分享管理" size="sm" onClick={() => navigate('/shares')}>
+              <IconShare width={15} height={15} />
+            </IconButton>
+            <IconButton label="回收站" size="sm" onClick={() => navigate('/trash')}>
+              <IconTrash width={15} height={15} />
+            </IconButton>
+          </>
         )}
         <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" onClick={toggleTheme}>
           {dark ? <IconSun width={15} height={15} /> : <IconMoon width={15} height={15} />}
@@ -346,7 +353,6 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string }[]
       return (
         <Modal title={`移动「${nodeName}」到其他知识库`} onClose={() => done(null)}>
           <ModalBody className="flex flex-col gap-1.5">
-            <div className="mb-1 text-[12px] text-ink-3">选择目标知识库（包含所有子节点与双链将自动同步更新）：</div>
             {targets.map((r) => (
               <button
                 key={r.id}
@@ -370,10 +376,16 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string }[]
 
 const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string; onNewRepo: () => void }) {
   const { repos, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
+  const ws = useWorkspace()
   const navigate = useNavigate()
   const docMatch = useMatch('/r/:repoId/d/:docId')
   const tableMatch = useMatch('/r/:repoId/t/:tableId')
   const activeId = docMatch?.params.docId ?? tableMatch?.params.tableId
+  const secondaryActiveId = useMemo(() => {
+    const parsed = parseSplitRoute(ws?.splitPath ?? null)
+    if (!parsed || parsed.repoId !== repoId) return undefined
+    return parsed.kind === 'doc' ? parsed.docId : parsed.kind === 'table' ? parsed.tableId : undefined
+  }, [ws?.splitPath, repoId])
   const [expanded, setExpanded] = useState<Set<string>>(loadExpanded)
   const [filter, setFilter] = useState('')
   const [pinsOpen, setPinsOpen] = useState(true)
@@ -764,6 +776,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const children = kids.get(n.id) ?? []
     const open = Boolean(trimmedFilter) || expanded.has(n.id)
     const active = n.id === activeId
+    const inSplit = n.id === secondaryActiveId
     const isRenaming = renamingId === n.id
     const isPinned = pinnedIds.has(n.id)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
@@ -783,16 +796,21 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         data-row
         data-node-id={n.id}
         data-node-type={n.type}
+        data-split-active={inSplit || undefined}
         role="treeitem"
         tabIndex={0}
-        title={isRenaming ? undefined : label}
+        title={isRenaming ? undefined : inSplit && !active ? `${label}（右侧分屏中）` : label}
         aria-level={depth + 1}
         aria-expanded={children.length > 0 ? open : undefined}
         aria-selected={active}
         className={cn(
           'group relative mb-px flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none select-none touch:h-10',
           'transition-colors duration-(--dur-fast) focus-visible:ring-2 focus-visible:ring-accent-ring',
-          active ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+          active
+            ? 'bg-active font-medium text-ink'
+            : inSplit
+              ? 'bg-accent-softer/75 font-medium text-ink ring-1 ring-inset ring-accent/25'
+              : 'text-ink-2 hover:bg-hover hover:text-ink',
           dropInside && 'bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent)]',
           drag?.id === n.id && 'opacity-40',
           drag?.over === n.id && drag.pos === 'before' && 'before:absolute before:inset-x-2 before:-top-px before:h-0.5 before:rounded-full before:bg-accent',
@@ -851,7 +869,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         >
           <IconChevron width={13} height={13} />
         </button>
-        <NodeIcon icon={n.icon} type={n.type} size={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
+        <NodeIcon icon={n.icon} type={n.type} size={15} className={cn('shrink-0', active ? 'text-ink' : inSplit ? 'text-accent' : 'text-ink-3')} />
         {isRenaming ? (
           <input
             autoFocus
@@ -878,6 +896,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           />
         ) : (
           <span className="min-w-0 flex-1 truncate pl-1">{label}</span>
+        )}
+        {!isRenaming && inSplit && (
+          <span title="已在右侧分屏打开" className="mr-0.5 inline-flex shrink-0 text-accent opacity-85 group-hover:hidden">
+            <IconSplit width={11.5} height={11.5} />
+          </span>
         )}
         {!isRenaming && isPinned && (
           <IconStar width={11} height={11} fill="currentColor" className="mr-0.5 shrink-0 text-warning opacity-80 group-hover:hidden" />
@@ -978,6 +1001,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             <div className="mt-0.5 flex max-h-28 flex-col gap-px overflow-y-auto">
               {repoPins.map((p) => {
                 const on = p.id === activeId
+                const inSplit = p.id === secondaryActiveId
                 return (
                   <Link
                     key={p.id}
@@ -991,11 +1015,16 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                     title={p.path ? `${p.path} / ${nodeTitle(p)}` : nodeTitle(p)}
                     className={cn(
                       'flex h-7 items-center gap-1.5 rounded-sm px-1.5 text-[12.5px] transition-colors',
-                      on ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                      on
+                        ? 'bg-active font-medium text-ink'
+                        : inSplit
+                          ? 'bg-accent-softer/75 font-medium text-ink'
+                          : 'text-ink-2 hover:bg-hover hover:text-ink',
                     )}
                   >
-                    {p.type === 'table' ? <IconTable width={13.5} height={13.5} className="shrink-0" /> : <IconDoc width={13.5} height={13.5} className="shrink-0" />}
+                    <NodeIcon icon={p.icon} type={p.type} size={13.5} className={cn('shrink-0', inSplit && !on && 'text-accent')} />
                     <span className="min-w-0 flex-1 truncate">{nodeTitle(p)}</span>
+                    {inSplit && <IconSplit width={11} height={11} className="shrink-0 text-accent opacity-85" />}
                   </Link>
                 )
               })}

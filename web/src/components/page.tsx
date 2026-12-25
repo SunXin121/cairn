@@ -81,17 +81,20 @@ export function Crumb({ to, icon, children, current }: { to?: string; icon?: Rea
       <>
         <Link
           to={to}
-          className="-ml-1 inline-flex max-w-[32vw] min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-ink-2 transition-colors duration-(--dur-fast) hover:bg-hover hover:text-ink md:max-w-[200px]"
+          className="-ml-1 inline-flex max-w-[34vw] min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-ink-2 transition-colors duration-(--dur-fast) hover:bg-hover hover:text-ink @xl:max-w-[190px]"
         >
           {inner}
         </Link>
-        <IconChevron width={13} height={13} className="shrink-0 text-ink-4 max-md:hidden" />
+        <IconChevron width={13} height={13} className="shrink-0 text-ink-4 @max-lg:hidden" />
       </>
     )
   return (
     <span
       aria-current={current ? 'page' : undefined}
-      className={cn('inline-flex min-w-0 items-center gap-1.5 truncate px-0.5', current ? 'max-w-[280px] font-semibold text-ink max-md:hidden' : 'font-semibold text-ink')}
+      className={cn(
+        'inline-flex min-w-0 items-center gap-1.5 truncate px-0.5',
+        current ? 'max-w-[156px] font-semibold text-ink @2xl:max-w-[260px] @max-lg:hidden' : 'font-semibold text-ink',
+      )}
     >
       {inner}
     </span>

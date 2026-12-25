@@ -257,7 +257,7 @@ export default function SharePage() {
       </div>
     )
   return (
-    <div className="flex min-h-dvh flex-col bg-editor">
+    <div className="@container flex min-h-dvh flex-col bg-editor">
       <a href="#main-content" className="skip-link">
         跳转到主要内容
       </a>
@@ -320,9 +320,21 @@ function ShareHeader({
       )}
       {children}
       {onOpenSearch && (
-        <IconButton label="在分享中搜索 (Ctrl+K)" onClick={onOpenSearch}>
-          <IconSearch width={15} height={15} />
-        </IconButton>
+        <>
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            aria-label="在分享中搜索 (Ctrl+K)"
+            className="inline-flex h-7.5 items-center gap-2 rounded-lg border border-line-subtle bg-surface/85 px-2.5 text-[12px] text-ink-3 shadow-2xs transition-colors hover:border-line hover:bg-surface hover:text-ink @max-xl:hidden"
+          >
+            <IconSearch width={13} height={13} className="text-ink-4" />
+            <span>搜索内容…</span>
+            <Kbd keys={['Ctrl', 'K']} />
+          </button>
+          <IconButton label="在分享中搜索 (Ctrl+K)" className="@xl:hidden" onClick={onOpenSearch}>
+            <IconSearch width={15} height={15} />
+          </IconButton>
+        </>
       )}
       <IconButton label="打印 / 导出 PDF" className="max-sm:hidden" onClick={() => window.print()}>
         <IconPrinter width={15} height={15} />
@@ -478,7 +490,7 @@ function SharedDoc({
             <Crumb current={Boolean(repoHomeTitle)}>{doc ? untitled(doc.title) : ''}</Crumb>
           </Crumbs>
           {headings.length > 0 && (
-            <IconButton label="文档大纲" className="xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
+            <IconButton label="文档大纲" className="@6xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
               <IconList width={16} height={16} />
             </IconButton>
           )}
@@ -503,7 +515,7 @@ function SharedDoc({
       ) : (
         <div className="flex flex-1 items-start">
           <main id="main-content" className="doc-main min-w-0 flex-1" onClickCapture={onClick}>
-            <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-8 pb-24 md:px-16 md:pt-14">
+            <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-7 pb-24 @2xl:px-10 @2xl:pt-10 @4xl:px-16 @4xl:pt-13">
               {doc.icon && (
                 <div className="mb-3 inline-flex size-11 items-center justify-center rounded-xl border border-line-subtle bg-surface shadow-2xs">
                   <NodeIcon icon={doc.icon} type="doc" size={26} />
@@ -532,7 +544,7 @@ function SharedDoc({
                     <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
                     <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{childNodes!.length}</span>
                   </div>
-                  <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div className="grid gap-2.5 @xl:grid-cols-2">
                     {childNodes!.map((child) => {
                       const subCount = (kids?.get(child.id) ?? []).length
                       return (
@@ -927,7 +939,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         </div>
       </aside>
       <div className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')} onClick={() => setSidebarOpen(false)} />
-      <div className={cn('flex min-w-0 flex-1 flex-col transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
+      <div className={cn('@container flex min-w-0 flex-1 flex-col transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
         {effectiveDocId ? (
           !isRootTarget && ids.size > 0 && !ids.has(effectiveDocId) ? (
             <>
@@ -966,7 +978,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
             />
           )
         ) : (
-          <>
+          <div className="min-h-dvh bg-base">
             {header(
               <Crumbs>
                 <Crumb>{repoName}</Crumb>
@@ -1007,7 +1019,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
                 {nodes?.length === 0 && <EmptyState title="暂无文档" className="py-12" />}
               </div>
             </main>
-          </>
+          </div>
         )}
       </div>
 

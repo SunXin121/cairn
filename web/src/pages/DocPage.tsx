@@ -112,6 +112,7 @@ function DocPageInstance({
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [mountKey, setMountKey] = useState(0)
+  const [isShared, setIsShared] = useState(false)
   const [quickTemplates, setQuickTemplates] = useState<TemplateSummary[]>([])
   const [applyingQuickTpl, setApplyingQuickTpl] = useState<string | null>(null)
 
@@ -218,6 +219,22 @@ function DocPageInstance({
     setVersionsOpen(false)
     load()
   }, [load])
+
+  const refreshShareBadge = useCallback(() => {
+    let alive = true
+    api
+      .shares({ target_type: 'node', target_id: docId })
+      .then((list) => {
+        if (!alive) return
+        setIsShared(list.some((s) => s.enabled && (!s.expires_at || s.expires_at > Date.now())))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [docId])
+
+  useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
   const save = useCallback(
     async (opts: { force?: boolean; snapshot?: boolean } = {}) => {
@@ -620,7 +637,11 @@ function DocPageInstance({
     }
   }
 
-  const share = () => openShareDialog({ target_type: 'node', target_id: docId, title: titleRef.current || '无标题文档' })
+  const share = () =>
+    openShareDialog(
+      { target_type: 'node', target_id: docId, title: titleRef.current || '无标题文档' },
+      () => void refreshShareBadge(),
+    )
 
   const copyMarkdown = () => {
     const heading = titleRef.current.trim() || '无标题文档'
@@ -771,7 +792,7 @@ function DocPageInstance({
   }
 
   return (
-    <div ref={paneRootRef} className={cn('flex flex-col', isSecondaryPane ? 'min-h-full' : 'min-h-dvh')}>
+    <div ref={paneRootRef} className={cn('flex flex-col bg-editor', isSecondaryPane ? 'min-h-full' : 'min-h-dvh')}>
       <PageHeader>
         <Crumbs>
           <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
@@ -781,18 +802,26 @@ function DocPageInstance({
           <Crumb current icon={docIcon ? <NodeIcon icon={docIcon} type="doc" size={15} /> : undefined}>
             {title.trim() || '无标题文档'}
           </Crumb>
-          {isHomeDoc && <Badge tone="accent" className="max-md:hidden">导读首页</Badge>}
+          {isHomeDoc && <Badge tone="accent" className="@max-2xl:hidden">导读首页</Badge>}
           <SaveState status={status} label={statusText[status]} />
         </Crumbs>
 
         <Segmented<EditMode>
           size="sm"
           label="编辑模式切换 (Ctrl+/)"
-          className="max-sm:hidden"
+          className="@max-md:hidden"
           value={editMode}
           onChange={switchEditMode}
           options={[
-            { value: 'wysiwyg', label: '所见即所得' },
+            {
+              value: 'wysiwyg',
+              label: (
+                <>
+                  <span className="@max-3xl:hidden">所见即所得</span>
+                  <span className="@3xl:hidden">编辑</span>
+                </>
+              ),
+            },
             { value: 'split', label: '分栏' },
             { value: 'source', label: '源码' },
           ]}
@@ -800,7 +829,7 @@ function DocPageInstance({
 
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
-          className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
+          className={cn('@max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
           onClick={async () => {
             const on = await togglePin(docId)
             toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
@@ -809,35 +838,35 @@ function DocPageInstance({
           <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
         </IconButton>
         {headings.length > 0 && editMode !== 'split' && (
-          <IconButton label="文档大纲" className="xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
+          <IconButton label="文档大纲" className="@6xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
             <IconList width={16} height={16} />
-          </IconButton>
-        )}
-        {editMode !== 'split' && (
-          <IconButton
-            label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
-            className="max-md:hidden"
-            active={fullWidth}
-            onClick={toggleFullWidth}
-          >
-            {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
           </IconButton>
         )}
         {!isSecondaryPane && (!ws?.splitPath) && (
           <IconButton
             label="在右侧分屏打开 (Ctrl+Shift+\\)"
-            className="max-lg:hidden"
+            className="@max-3xl:hidden"
             onClick={() => ws?.openSplit(`/r/${repoId}/d/${docId}`)}
           >
             <IconSplit width={15} height={15} />
           </IconButton>
         )}
-        <IconButton label="复制 Markdown" className="max-lg:hidden" onClick={copyMarkdown}>
-          <IconCopy width={15} height={15} />
-        </IconButton>
-        <IconButton label="分享文档" className="max-md:hidden" onClick={share}>
-          <IconShare width={16} height={16} />
-        </IconButton>
+        <Button
+          size="sm"
+          variant={isShared ? 'subtle' : 'ghost'}
+          className="@max-xl:hidden"
+          title={isShared ? '已开启公开分享（点击管理链接）' : '分享文档'}
+          icon={
+            isShared ? (
+              <span className="size-2 rounded-full bg-success" aria-hidden />
+            ) : (
+              <IconShare width={14} height={14} />
+            )
+          }
+          onClick={share}
+        >
+          {isShared ? '已分享' : '分享'}
+        </Button>
         <IconButton
           label="历史版本"
           onClick={async () => {
@@ -880,10 +909,10 @@ function DocPageInstance({
         >
           <article
             className={cn(
-              'mx-auto w-full px-5 pt-8 pb-[30vh] md:pt-12',
+              'mx-auto w-full px-5 pt-7 pb-[26vh] @2xl:px-10 @2xl:pt-10 @4xl:pt-11',
               editMode === 'split'
-                ? 'max-w-[1520px] md:px-8'
-                : 'max-w-[calc(var(--prose-width)+128px)] md:px-16',
+                ? 'max-w-[1520px] @4xl:px-8'
+                : 'max-w-[calc(var(--prose-width)+128px)] @4xl:px-16',
             )}
           >
             <DocMetaBar
@@ -892,33 +921,33 @@ function DocPageInstance({
               tags={docTags}
               properties={docProps}
               onUpdate={handleMetaUpdate}
-            />
-
-            <textarea
-              ref={titleEl}
-              aria-label="文档标题"
-              className="mb-4 block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none md:mb-6 md:text-[40px]"
-              style={{ fontFamily: 'var(--prose-font)' }}
-              rows={1}
-              value={title}
-              placeholder="无标题文档"
-              onChange={(e) => {
-                const v = e.target.value.replace(/\n/g, '')
-                setTitle(v)
-                titleRef.current = v
-                schedule()
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  if (editMode === 'wysiwyg') {
-                    docMainRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()
-                  } else {
-                    sourceHandleRef.current?.focus()
+            >
+              <textarea
+                ref={titleEl}
+                aria-label="文档标题"
+                className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none @2xl:text-[36px] @4xl:text-[40px]"
+                style={{ fontFamily: 'var(--prose-font)' }}
+                rows={1}
+                value={title}
+                placeholder="无标题文档"
+                onChange={(e) => {
+                  const v = e.target.value.replace(/\n/g, '')
+                  setTitle(v)
+                  titleRef.current = v
+                  schedule()
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    if (editMode === 'wysiwyg') {
+                      docMainRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()
+                    } else {
+                      sourceHandleRef.current?.focus()
+                    }
                   }
-                }
-              }}
-            />
+                }}
+              />
+            </DocMetaBar>
 
             {showEmptyTemplateBar && quickTemplates.length > 0 && (
               <div
@@ -985,12 +1014,9 @@ function DocPageInstance({
                 }}
               />
             ) : (
-              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-6 @4xl:grid-cols-2">
                 <div className="min-w-0">
-                  <div className="mb-1.5 flex items-center justify-between px-1 text-[11.5px] font-medium text-ink-3">
-                    <span>Markdown 源码</span>
-                    <span className="font-mono text-[11px] text-ink-4">Ctrl + / 切换回所见即所得</span>
-                  </div>
+                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-ink-3">Markdown 源码</div>
                   <SourceEditor
                     key={doc.id + ':split:' + mountKey}
                     value={md.current}
@@ -1029,6 +1055,7 @@ function DocPageInstance({
             onClose={() => setOutlineOpen(false)}
             containerRef={docMainRef}
             scrollRef={scrollContainerRef}
+            onJumpToLine={(line) => sourceHandleRef.current?.scrollToLine(line)}
           />
         )}
       </div>
@@ -1085,7 +1112,7 @@ function SubpagesSection({
           新建子表格
         </Button>
       </div>
-      <div className="grid gap-2.5 sm:grid-cols-2">
+      <div className="grid gap-2.5 @xl:grid-cols-2">
         {items.map((child) => {
           const subCount = (kids.get(child.id) ?? []).length
           const pinned = pinnedIds.has(child.id)
@@ -1128,9 +1155,9 @@ function SaveState({ status, label }: { status: Status; label: string }) {
   const tone =
     status === 'saved' ? 'bg-success' : status === 'conflict' || status === 'error' ? 'bg-danger' : status === 'saving' ? 'bg-accent animate-pulse' : 'bg-warning'
   return (
-    <span className="ml-2 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite">
+    <span className="ml-2 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={label}>
       <span className={cn('size-1.5 rounded-full transition-colors duration-(--dur-base)', tone)} />
-      <span className="max-sm:hidden">{label}</span>
+      <span className="@max-xl:hidden">{label}</span>
     </span>
   )
 }
@@ -1151,17 +1178,41 @@ function countWords(md: string) {
 function DocStats({ markdown, headingCount, updatedAt }: { markdown: string; headingCount: number; updatedAt: number }) {
   const { words, chars } = useMemo(() => countWords(markdown), [markdown])
   const minutes = Math.max(1, Math.round(words / 400))
+  const updatedLabel =
+    updatedAt > 0
+      ? `更新于 ${new Date(updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}`
+      : ''
   return (
     <footer
       aria-label="文档统计信息"
-      className="tabular sticky bottom-0 z-15 flex h-[calc(var(--statusbar-h)+var(--safe-b))] items-center gap-4 border-t border-line-subtle bg-[color-mix(in_oklab,var(--bg-editor)_88%,transparent)] px-4 pb-(--safe-b) text-[11.5px] whitespace-nowrap text-ink-4 backdrop-blur-md md:px-5"
+      className="qj-no-print pointer-events-none sticky bottom-2.5 z-15 mt-auto flex justify-end px-3 pb-(--safe-b) @max-md:hidden"
     >
-      <span>{words.toLocaleString()} 字</span>
-      <span>{chars.toLocaleString()} 字符</span>
-      <span>约 {minutes} 分钟读完</span>
-      {headingCount > 0 && <span className="max-sm:hidden">{headingCount} 节</span>}
-      <span className="flex-1" />
-      {updatedAt > 0 && <span className="max-md:hidden">更新于 {new Date(updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</span>}
+      <div
+        title={[`${words.toLocaleString()} 字`, `${chars.toLocaleString()} 字符`, headingCount ? `${headingCount} 节` : '', updatedLabel]
+          .filter(Boolean)
+          .join(' · ')}
+        className="tabular group/stats pointer-events-auto inline-flex items-center gap-2 rounded-full border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_86%,transparent)] px-3 py-1 text-[11px] whitespace-nowrap text-ink-4 shadow-2xs backdrop-blur-md transition-[opacity,border-color,color,box-shadow] duration-(--dur-fast) opacity-72 hover:border-line hover:text-ink-2 hover:opacity-100 hover:shadow-card"
+      >
+        <span>{words.toLocaleString()} 字</span>
+        <span className="text-line-strong">·</span>
+        <span>约 {minutes} 分钟</span>
+        <span className="hidden items-center gap-2 group-hover/stats:inline-flex">
+          <span className="text-line-strong">·</span>
+          <span>{chars.toLocaleString()} 字符</span>
+          {headingCount > 0 && (
+            <>
+              <span className="text-line-strong">·</span>
+              <span>{headingCount} 节</span>
+            </>
+          )}
+          {updatedLabel && (
+            <>
+              <span className="text-line-strong @max-2xl:hidden">·</span>
+              <span className="@max-2xl:hidden">{updatedLabel}</span>
+            </>
+          )}
+        </span>
+      </div>
     </footer>
   )
 }

@@ -91,7 +91,7 @@ export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?
   const visible = chain.slice(-2)
 
   return (
-    <span className="contents max-lg:hidden">
+    <span className="contents @max-3xl:hidden">
       {collapsed.length > 0 && (
         <>
           <button

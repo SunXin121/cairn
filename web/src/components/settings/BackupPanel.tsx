@@ -33,11 +33,11 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
   )
 }
 
-const TARGET_OPTIONS: { value: BackupTargetKind; label: string; desc: string }[] = [
-  { value: 'off', label: '关闭自动云备份', desc: '仅使用本地热快照手动备份' },
-  { value: 's3', label: 'S3 兼容对象存储', desc: 'AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS / 腾讯云 COS' },
-  { value: 'webdav', label: 'WebDAV 云盘与 NAS', desc: '坚果云 / Nextcloud / 群晖 Synology / OpenList' },
-  { value: 'local', label: '本地挂载目录', desc: 'Docker Volume / NFS / SMB 外部磁盘挂载路径' },
+const TARGET_OPTIONS: { value: BackupTargetKind; label: string }[] = [
+  { value: 'off', label: '关闭自动备份' },
+  { value: 's3', label: 'S3 对象存储' },
+  { value: 'webdav', label: 'WebDAV' },
+  { value: 'local', label: '本地目录' },
 ]
 
 export default function BackupPanel() {
@@ -171,16 +171,11 @@ export default function BackupPanel() {
   return (
     <div className="flex flex-col gap-7">
       {/* 1. Local 1-Click Consistent DB Hot Snapshot */}
-      <Panel title="本机数据库一键热快照">
-        <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-              <IconDatabase width={15} height={15} className="text-accent" />
-              <span>在线一致性 SQLite 快照导出 (VACUUM INTO)</span>
-            </div>
-            <div className="mt-1 text-[12px] leading-relaxed text-ink-3">
-              无需停机或中断正在编辑的文档，服务端自动生成事务一致的完整单文件 SQLite 数据库快照（含所有知识库、文档正文、版本历史与多维表格记录）。
-            </div>
+      <Panel title="本机热快照">
+        <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <IconDatabase width={15} height={15} className="text-accent" />
+            <span>导出完整 SQLite 数据库快照</span>
           </div>
           <a
             href="/api/backup/download-db"
@@ -188,18 +183,18 @@ export default function BackupPanel() {
             className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink no-underline shadow-sm transition-colors hover:border-line-strong hover:bg-hover"
           >
             <IconDownload width={14} height={14} />
-            <span>下载热快照 (.db)</span>
+            <span>下载快照 (.db)</span>
           </a>
         </div>
       </Panel>
 
       {/* 2. Cloud Incremental Encrypted Hot Backup Config */}
-      <Panel title="云端增量加密热备份配置">
+      <Panel title="云端自动热备份">
         <div className="flex flex-col gap-4 py-4">
           {/* Storage Target Selector */}
           <div>
-            <label className="mb-1.5 block text-[12.5px] font-semibold text-ink-2">备份存储目标</label>
-            <div className="grid gap-2 sm:grid-cols-2">
+            <label className="mb-1.5 block text-[12px] font-medium text-ink-2">存储目标</label>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {TARGET_OPTIONS.map((opt) => {
                 const active = (cfg.target || 'off') === opt.value
                 return (
@@ -208,14 +203,13 @@ export default function BackupPanel() {
                     type="button"
                     onClick={() => patch({ target: opt.value })}
                     className={cn(
-                      'flex cursor-pointer flex-col items-start rounded-xl border p-3 text-left transition-all',
+                      'flex h-10 cursor-pointer items-center justify-center rounded-lg border px-3 text-[13px] font-medium transition-all',
                       active
-                        ? 'border-accent bg-accent-softer ring-1 ring-accent/30'
-                        : 'border-line-subtle bg-surface hover:border-line hover:bg-hover',
+                        ? 'border-accent bg-accent-softer text-accent ring-1 ring-accent/25'
+                        : 'border-line-subtle bg-surface text-ink-2 hover:border-line hover:bg-hover hover:text-ink',
                     )}
                   >
-                    <span className="text-[13px] font-semibold text-ink">{opt.label}</span>
-                    <span className="mt-0.5 text-[11.5px] text-ink-3">{opt.desc}</span>
+                    {opt.label}
                   </button>
                 )
               })}
@@ -341,21 +335,18 @@ export default function BackupPanel() {
           {isTargetOn && (
             <>
               {/* End-to-End AES-256-GCM Encryption */}
-              <div className="rounded-xl border border-line-subtle bg-inset/50 p-4">
+              <div className="rounded-xl border border-line-subtle bg-inset/50 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
                     <input
                       type="checkbox"
                       checked={Boolean(cfg.encryption_enabled)}
                       onChange={(e) => patch({ encryption_enabled: e.target.checked })}
                     />
                     <IconLock width={14} height={14} className="text-accent" />
-                    <span>开启 AES-256-GCM 客户端级信封加密 (CAIRNENC1)</span>
+                    <span>端到端 AES-256-GCM 加密</span>
                   </label>
-                  {cfg.encryption_enabled && <Badge tone="accent">PBKDF2-SHA256 · 端到端加密</Badge>}
-                </div>
-                <div className="mt-1 text-[12px] text-ink-3">
-                  开启后，数据库快照与所有去重附件块在上传至云端前均使用 AES-256-GCM 分块认证加密；即使云存储桶泄露也无法解密你的笔记。请务必牢记加密密码！
+                  {cfg.encryption_enabled && <Badge tone="accent">已启用</Badge>}
                 </div>
                 {cfg.encryption_enabled && (
                   <div className="mt-3 max-w-md">
@@ -363,7 +354,7 @@ export default function BackupPanel() {
                       type="password"
                       value={cfg.encryption_password ?? ''}
                       placeholder={
-                        cfg.has_encryption_password ? '已保存加密主密码（留空保持不变）' : '设置高强度备份加密主密码…'
+                        cfg.has_encryption_password ? '已保存加密密码（留空保持不变）' : '设置备份加密密码…'
                       }
                       onChange={(e) => patch({ encryption_password: e.target.value })}
                     />
@@ -447,9 +438,7 @@ export default function BackupPanel() {
           {loadingSnaps ? (
             <Loading className="py-8" />
           ) : snapshots.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-ink-4">
-              远端存储尚无快照记录，点击上方「立即执行热备份」创建首个时间点快照
-            </div>
+            <div className="py-8 text-center text-[13px] text-ink-4">暂无远端快照</div>
           ) : (
             snapshots.map((snap) => (
               <div

@@ -137,7 +137,7 @@ export default function Trash() {
   }
 
   return (
-    <div>
+    <div className="min-h-dvh bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb to="/">首页</Crumb>
@@ -146,7 +146,6 @@ export default function Trash() {
       </PageHeader>
       <PageBody>
         <PageTitle
-          sub={trashDays > 0 ? `移入回收站的内容将在保留 ${trashDays} 天后自动彻底清理，恢复后将回到原目录位置。` : undefined}
           action={
             !!items?.length && (
               <Button variant="danger-ghost" icon={<IconTrash width={14} height={14} />} onClick={emptyAll}>

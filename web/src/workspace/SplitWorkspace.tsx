@@ -106,7 +106,7 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
           data-split-primary
           style={{ '--split-left-w': `${(ws.ratio * 100).toFixed(2)}%` } as React.CSSProperties}
           className={cn(
-            'h-full min-w-0 overflow-y-auto bg-editor lg:w-(--split-left-w) lg:shrink-0',
+            '@container h-full min-w-0 overflow-y-auto bg-editor lg:w-(--split-left-w) lg:shrink-0',
             ws.mobilePane === 'primary' ? 'w-full' : 'max-lg:hidden',
             ws.resizing && 'select-none',
           )}
@@ -137,7 +137,7 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
           data-split-secondary
           onClickCapture={handleSecondaryClickCapture}
           className={cn(
-            'h-full min-w-0 flex-1 overflow-y-auto bg-editor',
+            '@container h-full min-w-0 flex-1 overflow-y-auto bg-editor',
             ws.mobilePane === 'secondary' ? 'w-full' : 'max-lg:hidden',
             ws.resizing && 'select-none',
           )}

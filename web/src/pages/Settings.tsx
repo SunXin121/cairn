@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
-import { api, formatSize, formatTime, getConfig, type ClientConfig, type MCPGrant, type MCPScope, type StorageStats } from '../api'
+import { api, formatSize, formatTime, type MCPGrant, type MCPScope, type StorageStats } from '../api'
 import { confirmDialog, copyText, toast } from '../components/dialog'
 import {
   IconArchive,
-  IconBot,
   IconCheck,
-  IconClipper,
   IconCloudUpload,
   IconCopy,
   IconDatabase,
   IconDisk,
   IconDoc,
-  IconInfo,
   IconKey,
   IconPlus,
   IconShield,
@@ -28,20 +25,15 @@ import { Badge, Button, cn, inputClass, Loading } from '../components/ui'
 const SECTIONS = [
   { id: 'security', label: '安全与认证', icon: <IconShield /> },
   { id: 'backup', label: '云端备份', icon: <IconCloudUpload /> },
-  { id: 'clipper', label: '网页剪藏', icon: <IconClipper /> },
-  { id: 'mcp', label: 'MCP', icon: <IconBot /> },
+  { id: 'mcp', label: '接口与密钥', icon: <IconKey /> },
   { id: 'storage', label: '存储空间', icon: <IconDisk /> },
-  { id: 'about', label: '关于', icon: <IconInfo /> },
 ] as const
 type SectionId = (typeof SECTIONS)[number]['id']
 
-function Row({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children?: ReactNode; className?: string }) {
+function Row({ label, children, className }: { label: ReactNode; children?: ReactNode; className?: string }) {
   return (
-    <div className={cn('flex flex-col gap-3 border-b border-line-subtle py-4 last:border-b-0 sm:flex-row sm:items-center sm:gap-6', className)}>
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink">{label}</div>
-        {hint && <div className="mt-1 text-[12px] leading-relaxed text-ink-3">{hint}</div>}
-      </div>
+    <div className={cn('flex flex-col gap-3 border-b border-line-subtle py-3.5 last:border-b-0 sm:flex-row sm:items-center sm:gap-6', className)}>
+      <div className="min-w-0 flex-1 text-[13px] font-medium text-ink">{label}</div>
       {children && <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
@@ -51,21 +43,22 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
   return (
     <section className="animate-rise">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-[18px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+        <h2 className="m-0 text-[17px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
         {action}
       </div>
-      <div className="mt-4 rounded-xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
+      <div className="mt-3.5 rounded-xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
     </section>
   )
 }
 
 export default function Settings() {
   const [params, setParams] = useSearchParams()
-  const tab: SectionId = SECTIONS.some((x) => x.id === params.get('tab')) ? (params.get('tab') as SectionId) : 'security'
+  const rawTab = params.get('tab') === 'clipper' ? 'mcp' : params.get('tab')
+  const tab: SectionId = SECTIONS.some((x) => x.id === rawTab) ? (rawTab as SectionId) : 'security'
   const select = (id: SectionId) => setParams(id === 'security' ? {} : { tab: id }, { replace: true })
 
   return (
-    <div>
+    <div className="min-h-dvh bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb to="/">首页</Crumb>
@@ -97,10 +90,8 @@ export default function Settings() {
         <div className="min-w-0 flex-1">
           {tab === 'security' && <SecurityPanel />}
           {tab === 'backup' && <BackupPanel />}
-          {tab === 'clipper' && <ClipperPanel />}
-          {tab === 'mcp' && <MCPPanel />}
+          {tab === 'mcp' && <IntegrationKeysPanel />}
           {tab === 'storage' && <StoragePanel />}
-          {tab === 'about' && <AboutPanel />}
         </div>
       </PageBody>
     </div>
@@ -110,6 +101,7 @@ export default function Settings() {
 const SCOPE_OPTS: { scope: MCPScope; label: string }[] = [
   { scope: 'mcp:read', label: '读取' },
   { scope: 'mcp:write', label: '写入' },
+  { scope: 'clipper:write', label: '网页剪藏' },
   { scope: 'mcp:trash', label: '回收站' },
 ]
 
@@ -120,127 +112,10 @@ const SCOPE_NAME: Record<MCPScope, string> = {
   'clipper:write': '网页剪藏',
 }
 
-function ClipperPanel() {
+function IntegrationKeysPanel() {
   const [grants, setGrants] = useState<MCPGrant[] | null>(null)
   const [name, setName] = useState('')
-  const [freshToken, setFreshToken] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  const load = useCallback(() => api.mcpGrants().then(setGrants).catch((e) => toast(e.message)), [])
-  useEffect(() => {
-    load()
-  }, [load])
-
-  const clipperGrants = grants?.filter((g) => g.scopes.includes('clipper:write')) ?? []
-
-  const createKey = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    try {
-      const res = await api.createMCPKey(name.trim() || '浏览器网页剪藏', ['clipper:write'])
-      setFreshToken(res.token)
-      setName('')
-      await load()
-      toast('已生成专用剪藏密钥')
-    } catch (err: any) {
-      toast(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const revoke = async (g: MCPGrant) => {
-    if (!(await confirmDialog(`确定撤销剪藏密钥「${g.name}」吗？使用该密钥的浏览器扩展将无法继续剪藏。`, { danger: true, okText: '撤销' }))) return
-    try {
-      await api.revokeMCPGrant(g.id)
-      await load()
-      toast('已撤销')
-    } catch (err: any) {
-      toast(err.message)
-    }
-  }
-
-  const siteURL = location.origin
-
-  return (
-    <div className="flex flex-col gap-7">
-      <Panel title="网页剪藏扩展连接">
-        <Row label="站点地址" hint="填入 Cairn Web Clipper 浏览器扩展「设置 → 站点地址」">
-          <code className="rounded-md bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink">{siteURL}</code>
-          <Button size="sm" icon={<IconCopy width={13} height={13} />} onClick={() => copyText(siteURL, '已复制站点地址')}>
-            复制地址
-          </Button>
-        </Row>
-
-        <form onSubmit={createKey} className="border-b border-line-subtle py-4 last:border-b-0">
-          <div className="mb-2.5 text-[12.5px] leading-relaxed text-ink-3">
-            推荐为每台电脑的浏览器签发独立的<strong>专用剪藏密钥</strong>（直接粘贴到扩展的「管理密码」输入框即可使用，权限仅限剪藏入库，可随时单独撤销，无需在浏览器本地保存主登录密码）。
-          </div>
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <input
-              className={cn(inputClass, 'h-9 sm:w-64')}
-              value={name}
-              placeholder="密钥备注（如 MacBook Edge 扩展）"
-              aria-label="剪藏密钥名称"
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Button type="submit" variant="primary" size="sm" loading={busy} icon={<IconPlus width={14} height={14} />}>
-              生成专用剪藏密钥
-            </Button>
-          </div>
-        </form>
-
-        {freshToken && (
-          <div className="flex flex-wrap items-center gap-2 py-3.5">
-            <IconKey width={15} height={15} className="shrink-0 text-accent" />
-            <input
-              className={cn(inputClass, 'h-9 min-w-0 flex-1 bg-inset font-mono text-[12px]')}
-              readOnly
-              value={freshToken}
-              aria-label="新生成的专用剪藏密钥"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <Button variant="primary" size="sm" icon={<IconCopy width={13} height={13} />} onClick={() => copyText(freshToken, '已复制剪藏密钥，请粘贴到扩展密码框')}>
-              复制密钥
-            </Button>
-          </div>
-        )}
-      </Panel>
-
-      <Panel title="已签发的剪藏密钥">
-        {!grants ? (
-          <Loading className="py-10" />
-        ) : clipperGrants.length === 0 ? (
-          <div className="py-10 text-center text-[13px] text-ink-4">暂无专用剪藏密钥，点击上方「生成专用剪藏密钥」即可创建</div>
-        ) : (
-          clipperGrants.map((g) => (
-            <div key={g.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle py-3.5 last:border-b-0">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="truncate text-[13px] font-medium text-ink">{g.name}</span>
-                  <Badge tone="accent">网页剪藏</Badge>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-ink-4">
-                  <span className="font-mono">{g.prefix}</span>
-                  <span>创建于 {formatTime(g.created_at)}</span>
-                  {g.last_used_at && <span>最近剪藏 {formatTime(g.last_used_at)}</span>}
-                </div>
-              </div>
-              <Button size="sm" variant="danger-ghost" onClick={() => revoke(g)}>
-                撤销
-              </Button>
-            </div>
-          ))
-        )}
-      </Panel>
-    </div>
-  )
-}
-
-function MCPPanel() {
-  const [grants, setGrants] = useState<MCPGrant[] | null>(null)
-  const [name, setName] = useState('')
-  const [scopes, setScopes] = useState<Set<MCPScope>>(() => new Set(['mcp:read', 'mcp:write']))
+  const [scopes, setScopes] = useState<Set<MCPScope>>(() => new Set(['mcp:read', 'mcp:write', 'clipper:write']))
   const [freshToken, setFreshToken] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -289,7 +164,8 @@ function MCPPanel() {
     }
   }
 
-  const mcpURL = `${location.origin}/mcp`
+  const siteURL = location.origin
+  const mcpURL = `${siteURL}/mcp`
   const mcpConfigJSON = JSON.stringify(
     {
       mcpServers: {
@@ -309,14 +185,21 @@ function MCPPanel() {
 
   return (
     <div className="flex flex-col gap-7">
-      <Panel title="远程 MCP">
-        <Row label="服务端地址">
+      <Panel title="MCP 与网页剪藏接入">
+        <Row label="远程 MCP 地址">
           <code className="rounded-md bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink">{mcpURL}</code>
-          <Button size="sm" icon={<IconCopy width={13} height={13} />} onClick={() => copyText(mcpURL, '已复制地址')}>
+          <Button size="sm" icon={<IconCopy width={13} height={13} />} onClick={() => copyText(mcpURL, '已复制 MCP 地址')}>
             复制
           </Button>
-          <Button size="sm" onClick={() => copyText(mcpConfigJSON, '已复制 MCP 配置')}>
+          <Button size="sm" onClick={() => copyText(mcpConfigJSON, '已复制 MCP JSON 配置')}>
             复制 JSON 配置
+          </Button>
+        </Row>
+
+        <Row label="网页剪藏站点地址">
+          <code className="rounded-md bg-inset px-2.5 py-1.5 font-mono text-[12px] text-ink">{siteURL}</code>
+          <Button size="sm" icon={<IconCopy width={13} height={13} />} onClick={() => copyText(siteURL, '已复制站点地址')}>
+            复制
           </Button>
         </Row>
 
@@ -325,7 +208,7 @@ function MCPPanel() {
             <input
               className={cn(inputClass, 'h-9 sm:w-52')}
               value={name}
-              placeholder="密钥名称（如 Claude Code）"
+              placeholder="密钥备注（如 Claude / 浏览器剪藏）"
               aria-label="密钥名称"
               onChange={(e) => setName(e.target.value)}
             />
@@ -374,11 +257,11 @@ function MCPPanel() {
         )}
       </Panel>
 
-      <Panel title="授权与密钥">
+      <Panel title="已签发授权与密钥">
         {!grants ? (
           <Loading className="py-10" />
         ) : grants.length === 0 ? (
-          <div className="py-10 text-center text-[13px] text-ink-4">暂无已授权客户端或密钥</div>
+          <div className="py-10 text-center text-[13px] text-ink-4">暂无授权或密钥</div>
         ) : (
           grants.map((g) => (
             <div key={g.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle py-3.5 last:border-b-0">
@@ -459,32 +342,9 @@ function StoragePanel() {
   )
 }
 
-function AboutPanel() {
-  const [config, setConfig] = useState<ClientConfig | null>(null)
-  useEffect(() => {
-    getConfig().then(setConfig).catch(() => {})
-  }, [])
-  const rows: [string, string][] = [
-    ['版本', config?.version ?? '—'],
-    ['附件上限', config ? `${config.max_upload_mb} MB` : '—'],
-    ['回收站保留', config ? `${config.trash_days} 天` : '—'],
-    ['公开站点索引', config ? (config.public_site_index ? '已开启' : '未开启') : '—'],
-    ['draw.io', config?.drawio_url ?? '—'],
-  ]
-  return (
-    <Panel title="关于">
-      {rows.map(([k, v]) => (
-        <Row key={k} label={k}>
-          <span className="max-w-72 truncate font-mono text-[12px] text-ink-2">{v}</span>
-        </Row>
-      ))}
-    </Panel>
-  )
-}
-
 function Stat({ icon, label, value, sub }: { icon: React.ReactNode; label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-xl border border-line-subtle bg-editor p-3.5">
+    <div className="rounded-xl border border-line-subtle bg-base p-3.5">
       <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
         {icon}
         {label}

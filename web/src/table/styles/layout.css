@@ -7,6 +7,10 @@
   height: 100dvh;
   min-height: 0;
 }
+[data-split-primary] .page.table-page,
+[data-split-secondary] .page.table-page {
+  height: 100%;
+}
 .share-shell .table-page {
   display: flex;
   flex-direction: column;

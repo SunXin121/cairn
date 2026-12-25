@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api, formatSize, formatTime, type Version } from '../api'
 import { confirmDialog, toast } from './dialog'
 import { IconClose, IconHistory } from './icons'
@@ -84,8 +85,8 @@ export default function VersionsPanel({
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-60 flex animate-fade flex-col bg-editor">
+  return createPortal(
+    <div className="fixed inset-0 z-[195] flex animate-fade flex-col bg-editor">
       <div className="flex h-[calc(var(--header-h)+var(--safe-t))] shrink-0 items-center gap-2 border-b border-line-subtle px-3 pt-(--safe-t) md:px-4">
         <IconHistory width={16} height={16} className="shrink-0 text-ink-3 max-sm:hidden" />
         <strong className="mr-2 text-[13.5px] font-semibold text-ink max-sm:hidden">历史版本</strong>
@@ -130,6 +131,7 @@ export default function VersionsPanel({
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto">{content}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

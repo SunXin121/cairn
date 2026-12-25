@@ -957,6 +957,11 @@ export class TableModel {
     this.emit()
   }
 
+  setIcon(icon: string | undefined) {
+    this.state = { ...this.state, icon: icon || undefined }
+    this.emit()
+  }
+
   setDefaultTemplateId(defaultTemplateId: string | undefined) {
     this.state = { ...this.state, default_template_id: defaultTemplateId || undefined }
     this.emit()

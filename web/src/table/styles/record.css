@@ -109,7 +109,7 @@
 .bt-sheet-body {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px calc(40px + var(--safe-b));
+  padding: 20px 24px calc(40px + var(--safe-b)) 30px;
 }
 .bt-sheet-content {
   width: 100%;

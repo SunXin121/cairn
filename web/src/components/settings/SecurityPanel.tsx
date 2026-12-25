@@ -323,15 +323,10 @@ export default function SecurityPanel() {
           )}
         </div>
 
-        <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-              <IconGlobe width={14} height={14} className="text-ink-3" />
-              <span>公开站点索引汇总 (/sitemap.xml & /llms.txt)</span>
-            </div>
-            <div className="mt-1 text-[12px] leading-relaxed text-ink-3">
-              开启后，勾选了「允许搜索引擎与 AI 索引」的公开分享链接将自动汇总至根路径 <code>/sitemap.xml</code> 与 <code>/llms.txt</code>；未开启公开分享或未授权索引的私有文档永不暴露。
-            </div>
+        <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <IconGlobe width={14} height={14} className="text-ink-3" />
+            <span>公开站点索引 (/sitemap.xml & /llms.txt)</span>
           </div>
           <Button
             size="sm"
@@ -339,14 +334,14 @@ export default function SecurityPanel() {
             loading={siteIndexSaving}
             onClick={() => void handleToggleSiteIndex(!siteIndex)}
           >
-            {siteIndex ? '已开启（点击关闭）' : '已关闭（点击开启）'}
+            {siteIndex ? '已开启' : '未开启'}
           </Button>
         </div>
       </Panel>
 
       {/* 2. Passkey WebAuthn */}
       <Panel
-        title="Passkey 免密登录 (WebAuthn)"
+        title="Passkey 免密登录"
         action={
           isPasskeySupported() && (
             <Button
@@ -356,19 +351,16 @@ export default function SecurityPanel() {
               icon={<IconPlus width={14} height={14} />}
               onClick={handleAddPasskey}
             >
-              注册新 Passkey
+              注册 Passkey
             </Button>
           )
         }
       >
-        <div className="border-b border-line-subtle py-3.5 text-[12.5px] leading-relaxed text-ink-3">
-          使用设备内置的生物识别（Touch ID、Face ID、Windows Hello）或 FIDO2 硬件安全密钥（YubiKey）进行抗钓鱼公私钥免密登录。
-        </div>
         {!passkeys ? (
           <Loading className="py-8" />
         ) : passkeys.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-ink-4">
-            {isPasskeySupported() ? '暂未注册任何 Passkey，点击右上角「注册新 Passkey」即可绑定当前设备' : '当前浏览器或非安全上下文不支持 WebAuthn'}
+            {isPasskeySupported() ? '暂未注册 Passkey' : '当前环境不支持 WebAuthn'}
           </div>
         ) : (
           passkeys.map((pk) => (
@@ -397,17 +389,12 @@ export default function SecurityPanel() {
       </Panel>
 
       {/* 3. TOTP 2FA */}
-      <Panel title="TOTP 两步验证 (2FA)">
-        <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-              <IconSmartphone width={15} height={15} className="text-ink-3" />
-              <span>动态口令保护 (Authenticator App)</span>
-              {me?.totp_enabled ? <Badge tone="accent">已启用</Badge> : <Badge tone="neutral">未启用</Badge>}
-            </div>
-            <div className="mt-1 text-[12px] leading-relaxed text-ink-3">
-              兼容 1Password、Google Authenticator、Microsoft Authenticator、Apple 密码等标准 RFC 6238 应用；二维码在浏览器本地离线生成，绝不经过第三方服务。
-            </div>
+      <Panel title="两步验证 (TOTP)">
+        <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <IconSmartphone width={15} height={15} className="text-ink-3" />
+            <span>动态口令保护</span>
+            {me?.totp_enabled ? <Badge tone="accent">已启用</Badge> : <Badge tone="neutral">未启用</Badge>}
           </div>
           {me?.totp_enabled ? (
             <Button size="sm" variant="danger-ghost" onClick={handleDisableTotp}>

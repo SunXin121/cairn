@@ -410,15 +410,10 @@ export default function RecordDocSection({
               <Spinner size={14} /> 正在创建记录文档…
             </span>
           ) : (
-            <>
-              <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-ink-2">
-                <IconDocPlus width={15} height={15} className="text-accent" />
-                点击此处开始撰写记录详细文档…
-              </span>
-              <span className="text-[12px] text-ink-4">
-                支持 Markdown、/ 斜杠命令、Mermaid / Excalidraw / draw.io 绘图、图片附件与 [[ 双向链接
-              </span>
-            </>
+            <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-2">
+              <IconDocPlus width={15} height={15} className="text-accent" />
+              添加记录正文…
+            </span>
           )}
         </button>
       ) : loading ? (

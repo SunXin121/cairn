@@ -36,9 +36,9 @@ describe('parseHeadings', () => {
   it('extracts ATX headings while ignoring fenced code blocks', () => {
     const md = ['# 第一章', '```bash', '# comment inside code', '```', '## 1.1 **小节**', '### 1.1.1 细节 ###'].join('\n')
     expect(parseHeadings(md)).toEqual([
-      { level: 1, text: '第一章', index: 0 },
-      { level: 2, text: '1.1 小节', index: 1 },
-      { level: 3, text: '1.1.1 细节', index: 2 },
+      { level: 1, text: '第一章', index: 0, line: 1 },
+      { level: 2, text: '1.1 小节', index: 1, line: 5 },
+      { level: 3, text: '1.1.1 细节', index: 2, line: 6 },
     ])
   })
 })

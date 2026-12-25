@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { emitAppEvent } from '../events'
-import { IconClose, IconPin } from './icons'
+import { IconClose, IconPin, IconSidebarClose } from './icons'
 import { cn, IconButton } from './ui'
 
 export interface Heading {
   level: number
   text: string
   index: number
+  line: number
 }
 
-const PIN_OUTLINE_KEY = 'qj.outlinePinned'
-function loadOutlinePinned(): boolean {
+const OUTLINE_COLLAPSED_KEY = 'qj.outlineCollapsed'
+function loadOutlineCollapsed(): boolean {
   try {
-    return localStorage.getItem(PIN_OUTLINE_KEY) === '1'
+    return localStorage.getItem(OUTLINE_COLLAPSED_KEY) === '1'
   } catch {
     return false
   }
@@ -22,11 +24,20 @@ export function parseHeadings(md: string): Heading[] {
   const out: Heading[] = []
   let fence = false
   let index = 0
-  for (const line of md.split('\n')) {
+  const lines = md.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
     if (/^\s*(```|~~~)/.test(line)) fence = !fence
     if (fence) continue
     const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
-    if (m) out.push({ level: m[1].length, text: m[2].replace(/[*_`~]|\\(?=.)/g, ''), index: index++ })
+    if (m) {
+      out.push({
+        level: m[1].length,
+        text: m[2].replace(/[*_`~]|\\(?=.)/g, ''),
+        index: index++,
+        line: i + 1,
+      })
+    }
   }
   return out
 }
@@ -58,8 +69,13 @@ function scrollToHeading(el: HTMLElement) {
 }
 
 /**
- * Right-hand outline (desktop >= 1280px sticky; medium screens 768..1279px pinnable side dock or drawer;
- * mobile < 768px slide-over drawer) with scroll-spy active section tracking.
+ * Container-aware Right-hand Document Outline:
+ * - Wide pane (`@6xl` >= 1152px): sticky docked TOC (`w-56`) by default, collapsible into a zero-squeeze
+ *   Notion/Feishu-style right-edge mini-tick rail (`w-7`) with hover-peek floating card.
+ * - Medium pane (`@3xl`..`@6xl`, 768..1151px, e.g. split-pane): auto-collapses into the non-intrusive
+ *   mini-tick hover rail so prose keeps 100% breathing room.
+ * - Any pane via header `IconList` button (`open`): full-viewport slide-over drawer via portal.
+ * - Supports both ProseMirror WYSIWYG/Readonly scroll-spy and CodeMirror 6 Source Mode line jump (`onJumpToLine`).
  */
 export default function Outline({
   headings,
@@ -67,27 +83,30 @@ export default function Outline({
   onClose,
   containerRef,
   scrollRef,
+  onJumpToLine,
 }: {
   headings: Heading[]
   open: boolean
   onClose: () => void
   containerRef?: RefObject<HTMLElement | null>
   scrollRef?: RefObject<HTMLElement | null>
+  onJumpToLine?: (line: number) => void
 }) {
   const minLevel = useMemo(() => Math.min(6, ...headings.map((h) => h.level)), [headings])
   const [activeIdx, setActiveIdx] = useState(0)
-  const [pinned, setPinned] = useState(loadOutlinePinned)
+  const [collapsed, setCollapsed] = useState(loadOutlineCollapsed)
+  const [railHover, setRailHover] = useState(false)
 
-  const togglePinned = () => {
-    setPinned((prev) => {
-      const next = !prev
+  const toggleCollapsed = (next?: boolean) => {
+    setCollapsed((prev) => {
+      const val = next !== undefined ? next : !prev
       try {
-        if (next) localStorage.setItem(PIN_OUTLINE_KEY, '1')
-        else localStorage.removeItem(PIN_OUTLINE_KEY)
+        if (val) localStorage.setItem(OUTLINE_COLLAPSED_KEY, '1')
+        else localStorage.removeItem(OUTLINE_COLLAPSED_KEY)
       } catch {
         /* ignore */
       }
-      return next
+      return val
     })
   }
 
@@ -129,7 +148,7 @@ export default function Outline({
 
   if (headings.length === 0) return null
 
-  const jumpTo = (h: Heading) => {
+  const jumpTo = (h: Heading, closeDrawer = false) => {
     emitAppEvent('qj-editor-flush')
     const scope = containerRef?.current
     const els = scope
@@ -137,88 +156,166 @@ export default function Outline({
       : document.querySelectorAll('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
     const el = els[h.index] as HTMLElement | undefined
     setActiveIdx(h.index)
-    if (el) scrollToHeading(el)
-    if (!pinned || window.innerWidth < 768) onClose()
+    if (el) {
+      scrollToHeading(el)
+    } else if (onJumpToLine) {
+      onJumpToLine(h.line)
+    }
+    setRailHover(false)
+    if (closeDrawer) onClose()
   }
 
-  // When `pinned` is enabled on medium screens (md..xl) and `open` is true, dock inline beside the editor!
-  const dockedMd = open && pinned
+  const renderList = (inDrawer: boolean) => (
+    <div className={cn(!inDrawer && 'border-l border-line-subtle')}>
+      {headings.map((h) => {
+        const active = h.index === activeIdx
+        const depth = Math.min(4, Math.max(0, h.level - minLevel))
+        return (
+          <button
+            key={h.index}
+            type="button"
+            title={h.text}
+            aria-current={active ? 'location' : undefined}
+            className={cn(
+              'relative block w-full truncate pr-3 text-left text-[12.5px] leading-relaxed transition-colors duration-(--dur-fast)',
+              inDrawer
+                ? cn('rounded-md py-1.5', active ? 'bg-active font-medium text-ink' : 'text-ink-3 hover:bg-hover hover:text-ink')
+                : cn(
+                    'py-1 before:absolute before:inset-y-1 before:-left-px before:w-[2px] before:rounded-full before:transition-colors',
+                    active
+                      ? 'font-medium text-ink before:bg-ink'
+                      : cn(
+                          'text-ink-3 before:bg-transparent hover:text-ink hover:before:bg-line-strong',
+                          h.level === minLevel && 'font-medium text-ink-2',
+                        ),
+                  ),
+            )}
+            style={{ paddingLeft: 12 + depth * 11 }}
+            onClick={() => jumpTo(h, inDrawer)}
+          >
+            {h.text}
+          </button>
+        )
+      })}
+    </div>
+  )
 
   return (
-    <aside
-      aria-label="文档大纲"
-      className={cn(
-        dockedMd
-          ? 'max-md:fixed max-md:inset-0 max-md:z-40 max-md:bg-scrim md:sticky md:top-(--header-h) md:max-h-[calc(100dvh-var(--header-h)-var(--statusbar-h))] md:w-54 md:shrink-0 md:overflow-y-auto md:pt-10 md:pr-4 md:pb-8'
-          : 'max-xl:fixed max-xl:inset-0 max-xl:z-40 max-xl:bg-scrim',
-        open ? (dockedMd ? 'max-md:block max-md:animate-fade' : 'max-xl:block max-xl:animate-fade') : 'max-xl:hidden',
-        'xl:sticky xl:top-(--header-h) xl:block xl:max-h-[calc(100dvh-var(--header-h)-var(--statusbar-h))] xl:w-60 xl:shrink-0 xl:overflow-y-auto xl:pt-14 xl:pr-5 xl:pb-8',
+    <>
+      {/* Wide-pane (`@6xl` >= 1152px) docked TOC when NOT collapsed */}
+      {!collapsed && (
+        <aside
+          aria-label="文档大纲"
+          className="qj-no-print sticky top-(--header-h) hidden max-h-[calc(100dvh-var(--header-h))] w-56 shrink-0 overflow-y-auto pt-12 pr-4 pb-10 @6xl:block"
+        >
+          <nav aria-label="章节目录">
+            <div className="mb-2.5 flex items-center justify-between px-3 text-[11.5px] font-semibold tracking-wider text-ink-4 uppercase">
+              <span>大纲</span>
+              <span className="flex items-center gap-1">
+                <span className="tabular font-normal">{headings.length}</span>
+                <IconButton
+                  label="收起大纲侧栏（改为悬浮刻度）"
+                  size="sm"
+                  onClick={() => toggleCollapsed(true)}
+                >
+                  <IconSidebarClose width={13} height={13} style={{ transform: 'scaleX(-1)' }} />
+                </IconButton>
+              </span>
+            </div>
+            {renderList(false)}
+          </nav>
+        </aside>
       )}
-      onClick={(e) => e.target === e.currentTarget && onClose()}
-    >
-      <nav
-        aria-label="章节目录"
+
+      {/* Compact Floating Tick Rail: shown on `@3xl`..`@6xl` panes automatically, OR on `@6xl` when `collapsed` */}
+      <aside
+        aria-label="悬浮章节导航刻度"
+        onMouseEnter={() => setRailHover(true)}
+        onMouseLeave={() => setRailHover(false)}
         className={cn(
-          dockedMd
-            ? 'max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:w-[min(300px,82vw)] max-md:animate-slide-right max-md:overflow-y-auto max-md:bg-overlay max-md:px-3 max-md:pt-[calc(20px+var(--safe-t))] max-md:pb-[calc(20px+var(--safe-b))] max-md:shadow-modal'
-            : 'max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:w-[min(300px,82vw)] max-xl:animate-slide-right max-xl:overflow-y-auto max-xl:bg-overlay max-xl:px-3 max-xl:pt-[calc(20px+var(--safe-t))] max-xl:pb-[calc(20px+var(--safe-b))] max-xl:shadow-modal',
+          'qj-no-print sticky top-(--header-h) z-25 hidden h-[calc(100dvh-var(--header-h))] w-8 shrink-0 flex-col items-end justify-center pr-2 select-none',
+          collapsed ? '@3xl:flex' : '@3xl:flex @6xl:hidden',
         )}
       >
-        <div className="mb-2.5 flex items-center justify-between px-3 text-[11.5px] font-semibold tracking-wider text-ink-4 uppercase">
-          <span>大纲</span>
-          <span className="flex items-center gap-1">
-            <span className="tabular font-normal">{headings.length}</span>
-            <IconButton
-              label={pinned ? '取消固定大纲侧栏' : '固定大纲在右侧边栏'}
-              size="sm"
-              active={pinned}
-              className="max-md:hidden xl:hidden"
-              onClick={togglePinned}
-            >
-              <IconPin width={12} height={12} />
-            </IconButton>
-            {dockedMd && (
-              <IconButton label="关闭大纲" size="sm" className="max-md:hidden xl:hidden" onClick={onClose}>
-                <IconClose width={12} height={12} />
-              </IconButton>
-            )}
-          </span>
-        </div>
-        <div className={cn(dockedMd ? 'md:border-l md:border-line-subtle' : 'xl:border-l xl:border-line-subtle')}>
-          {headings.map((h) => {
+        {/* Subtle horizontal tick indicators */}
+        <div className="flex max-h-[65vh] flex-col items-end gap-2 overflow-hidden py-3">
+          {headings.slice(0, 28).map((h) => {
             const active = h.index === activeIdx
+            const depth = Math.min(3, Math.max(0, h.level - minLevel))
+            const tickW = Math.max(7, 16 - depth * 3)
             return (
               <button
                 key={h.index}
                 type="button"
+                aria-label={h.text}
                 title={h.text}
-                aria-current={active ? 'location' : undefined}
-                className={cn(
-                  'relative block w-full truncate py-1 pr-3 text-left text-[12.5px] leading-relaxed transition-colors duration-(--dur-fast)',
-                  dockedMd ? 'max-md:rounded-md max-md:py-2 max-md:hover:bg-hover' : 'max-xl:rounded-md max-xl:py-2 max-xl:hover:bg-hover',
-                  dockedMd
-                    ? 'md:before:absolute md:before:inset-y-1 md:before:-left-px md:before:w-[2px] md:before:rounded-full md:before:transition-colors'
-                    : 'xl:before:absolute xl:before:inset-y-1 xl:before:-left-px xl:before:w-[2px] xl:before:rounded-full xl:before:transition-colors',
-                  active
-                    ? cn(
-                        'font-medium text-ink',
-                        dockedMd ? 'max-md:bg-active md:before:bg-ink' : 'max-xl:bg-active xl:before:bg-ink',
-                      )
-                    : cn(
-                        'text-ink-3 hover:text-ink',
-                        dockedMd ? 'md:before:bg-transparent md:hover:before:bg-line-strong' : 'xl:before:bg-transparent xl:hover:before:bg-line-strong',
-                        h.level === minLevel && 'font-medium text-ink-2',
-                      ),
-                )}
-                style={{ paddingLeft: 12 + (h.level - minLevel) * 12 }}
-                onClick={() => jumpTo(h)}
+                onClick={() => jumpTo(h, false)}
+                className="group/tick flex h-2.5 items-center justify-end px-0.5"
               >
-                {h.text}
+                <span
+                  style={{ width: active ? tickW + 3 : tickW }}
+                  className={cn(
+                    'block h-[2px] rounded-full transition-all duration-(--dur-fast)',
+                    active ? 'bg-ink' : 'bg-line-strong/80 group-hover/tick:bg-ink-2',
+                  )}
+                />
               </button>
             )
           })}
         </div>
-      </nav>
-    </aside>
+
+        {/* Hover-peek floating TOC popover */}
+        {railHover && (
+          <nav
+            aria-label="悬浮章节目录"
+            className="absolute top-1/2 right-2 z-35 flex max-h-[min(68vh,500px)] w-60 -translate-y-1/2 animate-pop flex-col overflow-hidden rounded-xl border border-line bg-[color-mix(in_oklab,var(--bg-overlay)_94%,transparent)] p-2.5 shadow-pop backdrop-blur-md"
+          >
+            <div className="mb-1.5 flex shrink-0 items-center justify-between px-2.5 text-[11.5px] font-semibold tracking-wider text-ink-3 uppercase">
+              <span>大纲 · {headings.length}</span>
+              {collapsed && (
+                <IconButton
+                  label="固定大纲在右侧栏"
+                  size="sm"
+                  className="@max-6xl:hidden"
+                  onClick={() => {
+                    setRailHover(false)
+                    toggleCollapsed(false)
+                  }}
+                >
+                  <IconPin width={12} height={12} />
+                </IconButton>
+              )}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">{renderList(false)}</div>
+          </nav>
+        )}
+      </aside>
+
+      {/* Explicit Slide-Over Drawer (when user clicks top-bar Outline button on any narrow/split/collapsed view) */}
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-modal
+            aria-label="文档大纲抽屉"
+            className="qj-no-print fixed inset-0 z-[190] animate-fade bg-scrim"
+            onClick={(e) => e.target === e.currentTarget && onClose()}
+          >
+            <nav
+              aria-label="章节目录"
+              className="absolute inset-y-0 right-0 flex w-[min(300px,82vw)] animate-slide-right flex-col bg-overlay px-3 pt-[calc(16px+var(--safe-t))] pb-[calc(20px+var(--safe-b))] shadow-modal"
+            >
+              <div className="mb-2.5 flex shrink-0 items-center justify-between px-2.5 text-[12px] font-semibold text-ink-2">
+                <span>文档大纲 ({headings.length})</span>
+                <IconButton label="关闭大纲" size="sm" onClick={onClose}>
+                  <IconClose width={14} height={14} />
+                </IconButton>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">{renderList(true)}</div>
+            </nav>
+          </div>,
+          document.body,
+        )}
+    </>
   )
 }

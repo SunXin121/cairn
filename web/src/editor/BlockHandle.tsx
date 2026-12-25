@@ -18,6 +18,7 @@ interface HoveredBlock {
   endPos: number
   top: number
   left: number
+  compact: boolean
 }
 
 function resolveTopBlocks(view: EditorView): { index: number; pos: number; endPos: number; dom: HTMLElement; rect: DOMRect }[] {
@@ -50,17 +51,24 @@ export default function BlockHandle({
 
   const findBlockNearY = useCallback(
     (clientY: number): HoveredBlock | null => {
-      if (!view || !view.editable || view.isDestroyed || !containerRef.current) return null
-      const containerRect = containerRef.current.getBoundingClientRect()
+      const container = containerRef.current
+      if (!view || !view.editable || view.isDestroyed || !container) return null
+      const containerRect = container.getBoundingClientRect()
+      const clipHost = container.closest('.bt-sheet-body, [data-split-primary], [data-split-secondary], article, main')
+      const clipLeft = clipHost ? clipHost.getBoundingClientRect().left : 0
       const blocks = resolveTopBlocks(view)
       for (const b of blocks) {
         if (clientY >= b.rect.top - 4 && clientY <= b.rect.bottom + 4) {
+          const availGutter = b.rect.left - clipLeft
+          const compact = availGutter < 52
+          const offset = compact ? Math.min(22, Math.max(16, availGutter - 3)) : 48
           return {
             index: b.index,
             pos: b.pos,
             endPos: b.endPos,
             top: b.rect.top - containerRect.top,
-            left: Math.max(-52, b.rect.left - containerRect.left - 50),
+            left: b.rect.left - containerRect.left - offset,
+            compact,
           }
         }
       }
@@ -107,22 +115,21 @@ export default function BlockHandle({
 
   if (!view || !view.editable || typeof window === 'undefined') return null
 
-  const insertSlashBelow = () => {
-    if (!hovered) return
+  const insertSlashBelowBlock = (block: HoveredBlock) => {
     const { state } = view
     const paraType = state.schema.nodes.paragraph
     if (!paraType) return
-    const node = state.doc.nodeAt(hovered.pos)
+    const node = state.doc.nodeAt(block.pos)
     if (!node) return
     // If current block is already an empty paragraph, just type `/` into it
     if (node.type === paraType && node.content.size === 0) {
-      const tr = state.tr.insertText('/', hovered.pos + 1)
-      tr.setSelection(TextSelection.create(tr.doc, hovered.pos + 2))
+      const tr = state.tr.insertText('/', block.pos + 1)
+      tr.setSelection(TextSelection.create(tr.doc, block.pos + 2))
       view.dispatch(tr.scrollIntoView())
       view.focus()
       return
     }
-    const insertAt = Math.min(hovered.endPos, state.doc.content.size)
+    const insertAt = Math.min(block.endPos, state.doc.content.size)
     const newPara = paraType.create(null, state.schema.text('/'))
     const tr = state.tr.insert(insertAt, newPara)
     tr.setSelection(TextSelection.create(tr.doc, insertAt + 2))
@@ -149,7 +156,12 @@ export default function BlockHandle({
       btnEl,
       [
         {
+          label: '在下方插入块 (/)',
+          onClick: () => insertSlashBelowBlock(targetBlock),
+        },
+        {
           label: '转换为…',
+          divider: true,
           onClick: () => openTurnIntoMenu(view, btnEl),
         },
         {
@@ -184,7 +196,7 @@ export default function BlockHandle({
           },
         },
       ],
-      { align: 'left', width: 152 },
+      { align: 'left', width: 164 },
     )
   }
 
@@ -254,26 +266,32 @@ export default function BlockHandle({
           style={{ top: hovered.top + 2, left: hovered.left }}
           className="absolute z-20 flex items-center gap-0.5 select-none max-md:hidden"
         >
-          <button
-            type="button"
-            title="在下方插入块 (/)"
-            aria-label="在下方插入块"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={insertSlashBelow}
-            className="grid size-6 place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink"
-          >
-            <IconPlus width={14} height={14} />
-          </button>
+          {!hovered.compact && (
+            <button
+              type="button"
+              title="在下方插入块 (/)"
+              aria-label="在下方插入块"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertSlashBelowBlock(hovered)}
+              className="grid size-6 place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink"
+            >
+              <IconPlus width={14} height={14} />
+            </button>
+          )}
           <button
             type="button"
             draggable
-            title="拖拽移动块 · 点击打开块菜单"
+            title={hovered.compact ? '点击插入或转换块 · 拖拽移动块' : '拖拽移动块 · 点击打开块菜单'}
             aria-label="块操作与拖拽手柄"
             onDragStart={onDragStart}
             onClick={(e) => openBlockActions(e.currentTarget)}
-            className="grid size-6 cursor-grab place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink active:cursor-grabbing"
+            className={
+              hovered.compact
+                ? 'grid size-5 cursor-grab place-items-center rounded text-ink-4 transition-colors hover:bg-hover hover:text-ink active:cursor-grabbing'
+                : 'grid size-6 cursor-grab place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink active:cursor-grabbing'
+            }
           >
-            <IconGrip width={14} height={14} />
+            <IconGrip width={hovered.compact ? 13 : 14} height={hovered.compact ? 13 : 14} />
           </button>
         </div>
       )}

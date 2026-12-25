@@ -97,7 +97,7 @@ function Shell() {
       />
       <div
         className={cn(
-          'min-w-0 flex-1',
+          '@container min-w-0 flex-1',
           !sidebarResizing && 'transition-[margin] duration-(--dur-base) ease-out',
           !sidebarCollapsed && 'md:ml-(--side-w)',
         )}

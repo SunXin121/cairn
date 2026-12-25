@@ -69,7 +69,7 @@ export default function Shares() {
     ])
 
   return (
-    <div>
+    <div className="min-h-dvh bg-base">
       <PageHeader>
         <Crumbs>
           <Crumb to="/">首页</Crumb>

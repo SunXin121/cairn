@@ -34,7 +34,7 @@
   /* Fixed Notion reading & writing metrics; only --prose-width toggles (708px / 100%). */
   --prose-font: var(--font-ui);
   --prose-size: 16px;
-  --prose-line: 2;
+  --prose-line: 1.82;
   --prose-width: 708px;
 
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -89,15 +89,15 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg-sunken: #f7f7f5;
-  --bg-base: #fbfbfa;
+  --bg-sunken: #f6f6f4;
+  --bg-base: #fafaf8;
   --bg-editor: #ffffff;
   --bg-surface: #ffffff;
   --bg-raised: #ffffff;
   --bg-overlay: #ffffff;
-  --bg-inset: #f7f6f3;
+  --bg-inset: #f5f4f1;
   --bg-hover: rgba(55, 53, 47, 0.055);
-  --bg-active: rgba(55, 53, 47, 0.08);
+  --bg-active: rgba(55, 53, 47, 0.085);
 
   --border-subtle: rgba(55, 53, 47, 0.09);
   --border-default: rgba(55, 53, 47, 0.14);
@@ -110,7 +110,7 @@
   --text-inverse: #ffffff;
 
   --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.04);
-  --shadow-card: 0 1px 2px rgba(15, 15, 15, 0.04);
+  --shadow-card: 0 1px 3px rgba(15, 15, 15, 0.045), 0 1px 1px rgba(15, 15, 15, 0.025);
   --shadow-pop: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 3px 6px,
     rgba(15, 15, 15, 0.2) 0 9px 24px;
   --shadow-modal: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 5px 10px,
@@ -171,8 +171,8 @@
 .dark {
   color-scheme: dark;
 
-  --bg-sunken: #202020;
-  --bg-base: #191919;
+  --bg-sunken: #1d1d1d;
+  --bg-base: #151515;
   --bg-editor: #191919;
   --bg-surface: #202020;
   --bg-raised: #2c2c2c;
