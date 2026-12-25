@@ -2,7 +2,7 @@
 // shared by the in-table visual builder (`FormView.tsx`) and standalone `/f/:token` (`FormPage.tsx`).
 
 import type { PublicFormField } from '../api'
-import { makeMatcher } from './engine'
+import { fmtDateTime, makeMatcher } from './engine'
 import type {
   Field,
   FieldType,
@@ -276,4 +276,32 @@ export function toHtmlDateInput(stored: unknown, withTime?: boolean): string {
   if (s.includes('T')) return s.slice(0, 16)
   if (s.includes(' ')) return s.replace(' ', 'T').slice(0, 16)
   return `${s.slice(0, 10)}T00:00`
+}
+
+/** Formats a Unix millisecond timestamp into local `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`. */
+export function epochMsToHtmlDateTimeLocal(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+  return toHtmlDateInput(fmtDateTime(ms, true), true)
+}
+
+/** Parses a local `YYYY-MM-DDTHH:mm` string from `<input type="datetime-local">` back into Unix ms without UTC drift. */
+export function htmlDateTimeLocalToEpochMs(raw: string): number | null {
+  const s = raw.trim()
+  if (!s) return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(s)
+  if (m) {
+    const dt = new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      m[4] ? Number(m[4]) : 0,
+      m[5] ? Number(m[5]) : 0,
+      0,
+      0,
+    )
+    const t = dt.getTime()
+    return Number.isNaN(t) ? null : t
+  }
+  const fallback = new Date(s).getTime()
+  return Number.isNaN(fallback) ? null : fallback
 }

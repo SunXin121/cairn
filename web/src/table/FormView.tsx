@@ -19,8 +19,10 @@ import {
 import { Button, cn, Input } from '../components/ui'
 import { defaultCondValue, filterOps } from './engine'
 import {
+  epochMsToHtmlDateTimeLocal,
   FORM_COVER_PRESETS,
   fromHtmlDateInput,
+  htmlDateTimeLocalToEpochMs,
   resolveFormFields,
   serializeFormFields,
   toHtmlDateInput,
@@ -281,7 +283,12 @@ export default function FormView({ model, table, view, readOnly }: Props) {
       )}
 
       {/* Main Three-Pane Visual Designer */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[256px_minmax(0,1fr)_316px] lg:overflow-hidden">
+      <div
+        className={cn(
+          'grid min-h-0 flex-1 grid-cols-1 overflow-y-auto',
+          !readOnly && 'lg:grid-cols-[256px_minmax(0,1fr)_316px] lg:overflow-hidden',
+        )}
+      >
         {/* Left: Writable Field Checklist & Order */}
         {!readOnly && (
           <aside className="flex flex-col border-b border-line-subtle bg-surface lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-b-0">
@@ -996,9 +1003,7 @@ function FormSecurityPanel({
 }) {
   const [password, setPassword] = useState(info.password ?? '')
   const [clearPwd, setClearPwd] = useState(false)
-  const [expiresStr, setExpiresStr] = useState(() =>
-    info.expires_at ? toHtmlDateInput(new Date(info.expires_at).toISOString().slice(0, 16), true) : '',
-  )
+  const [expiresStr, setExpiresStr] = useState(() => epochMsToHtmlDateTimeLocal(info.expires_at))
   const [maxSub, setMaxSub] = useState(() => (info.max_submissions ? String(info.max_submissions) : ''))
   const [rateLimit, setRateLimit] = useState(() => String(info.rate_limit_min || 10))
   const [saving, setSaving] = useState(false)
@@ -1006,13 +1011,13 @@ function FormSecurityPanel({
   const save = async () => {
     setSaving(true)
     try {
-      const expiresAt = expiresStr ? new Date(expiresStr).getTime() : null
+      const expiresAt = htmlDateTimeLocalToEpochMs(expiresStr)
       const maxSubmissions = maxSub.trim() ? Math.max(1, Math.round(Number(maxSub))) : null
       const rateLimitMin = Math.max(1, Math.min(600, Math.round(Number(rateLimit) || 10)))
       const res = await api.updateForm(tableId, viewId, {
         enabled: info.enabled,
         ...(clearPwd ? { clear_password: true } : password.trim() ? { password: password.trim() } : {}),
-        expires_at: expiresAt && !Number.isNaN(expiresAt) ? expiresAt : null,
+        expires_at: expiresAt,
         max_submissions: maxSubmissions,
         rate_limit_min: rateLimitMin,
       })
