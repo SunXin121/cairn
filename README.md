@@ -242,7 +242,7 @@ Cairn 提供支持 **Chrome / Edge / Brave / Arc** 与 **Firefox** 的浏览器�
 
 ## 🤖 私有远程 MCP 与 AI 接入
 
-Cairn 原生内置 `/mcp` **Streamable HTTP** 服务端，可在「设置 → MCP 与剪藏密钥」中统一管理客户端授权：
+Cairn 原生内置 `/mcp` **Streamable HTTP** 服务端，可在「设置 → 接口与密钥」中统一管理客户端授权：
 
 1. **两种安全认证方式**：
    - **OAuth 2.1 + PKCE 动态授权**：支持兼容远程 MCP OAuth 发现协议（`/.well-known/oauth-authorization-server`）的客户端直接在浏览器弹窗确认权限范围后接入。
