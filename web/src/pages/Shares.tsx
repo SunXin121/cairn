@@ -108,6 +108,7 @@ export default function Shares() {
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-4">
                       <Badge tone={SHARE_TONE[st.cls] ?? 'neutral'}>{st.text}</Badge>
                       {sh.allow_indexing && <Badge tone="success">SEO</Badge>}
+                      {sh.slug && <Badge tone="accent">/s/{sh.slug}</Badge>}
                       <span>{sh.target_type === 'repo' ? '知识库' : sh.repo_name}</span>
                       <span>{formatExpiry(sh)}</span>
                       {sh.password && (

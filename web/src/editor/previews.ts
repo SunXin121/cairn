@@ -1,8 +1,8 @@
-// Rendering of diagram code blocks into previews: Mermaid text diagrams (used by
-// textDiagram.ts) and drawing blocks (excalidraw / drawio, via Crepe's renderPreview).
-// Heavy libraries are loaded lazily the first time they are needed.
+// Rendering of diagram code blocks into previews: Mermaid text diagrams and drawing blocks
+// (excalidraw / drawio). Heavy libraries load lazily on first use, and Mermaid hot-reloads
+// its theme in place on light/dark toggles without unmounting the editor!
 
-import { isDark } from '../theme'
+import { isDark, onThemeModeChange } from '../theme'
 import { imageSize, rememberImageSize } from './sizeMemo'
 
 export interface DrawingRef {
@@ -41,19 +41,48 @@ export const DIAGRAM_TEMPLATES: Record<'mermaid', string> = {
   mermaid: 'graph TD\n  A[开始] --> B{条件判断}\n  B -->|是| C[处理 A]\n  B -->|否| D[处理 B]\n  C --> E[结束]\n  D --> E',
 }
 
-// ---------- mermaid ----------
-let mermaidP: Promise<typeof import('mermaid').default> | null = null
+// ---------- mermaid (with 0ms-transaction live theme hot-reload) ----------
+type MermaidApi = typeof import('mermaid').default
+let mermaidP: Promise<MermaidApi> | null = null
+let mermaidInst: MermaidApi | null = null
+const mermaidThemeListeners = new Set<() => void>()
+
+function configureMermaid(m: MermaidApi) {
+  m.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: prefersDark() ? 'dark' : 'default',
+    fontFamily: 'inherit',
+  })
+}
+
 function getMermaid() {
   mermaidP ??= import('mermaid').then((m) => {
-    m.default.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: prefersDark() ? 'dark' : 'default',
-      fontFamily: 'inherit',
-    })
-    return m.default
+    mermaidInst = m.default
+    configureMermaid(mermaidInst)
+    return mermaidInst
   })
   return mermaidP
+}
+
+let themeSubscribed = false
+function ensureMermaidThemeSubscription() {
+  if (themeSubscribed || typeof window === 'undefined') return
+  themeSubscribed = true
+  onThemeModeChange(() => {
+    cache.clear()
+    if (mermaidInst) configureMermaid(mermaidInst)
+    for (const fn of mermaidThemeListeners) fn()
+  })
+}
+
+/** Subscribe a mounted Mermaid diagram view to re-render its `<svg>` in place on theme flip. */
+export function onMermaidThemeRefresh(fn: () => void): () => void {
+  ensureMermaidThemeSubscription()
+  mermaidThemeListeners.add(fn)
+  return () => {
+    mermaidThemeListeners.delete(fn)
+  }
 }
 
 let seq = 0
@@ -73,7 +102,9 @@ export function textDiagramLang(language: string | null | undefined): TextDiagra
 }
 
 async function renderMermaid(code: string): Promise<string> {
+  ensureMermaidThemeSubscription()
   const mermaid = await getMermaid()
+  configureMermaid(mermaid)
   const id = `ink-mmd-${++seq}`
   try {
     const { svg } = await mermaid.render(id, code)
@@ -94,7 +125,7 @@ export function warmTextDiagram(lang: TextDiagramLang) {
 
 /** Render a Mermaid text diagram to (unsanitised) HTML; rejects with the syntax error. */
 export async function renderTextDiagram(lang: TextDiagramLang, code: string): Promise<string> {
-  const key = lang + ':' + (prefersDark() ? 'dark:' : '') + code
+  const key = lang + ':' + (prefersDark() ? 'dark:' : 'light:') + code
   if (cache.has(key)) return cache.get(key)!
   const html = await renderMermaid(code)
   return remember(key, html)
@@ -110,7 +141,7 @@ export function parseDrawing(content: string): DrawingRef {
   }
 }
 
-function drawingPreview(content: string, kind: DrawingKind): HTMLElement {
+export function drawingPreviewElement(content: string, kind: DrawingKind): HTMLElement {
   const ref = parseDrawing(content)
   const meta = DRAWINGS[kind]
   const wrap = document.createElement('div')
@@ -123,7 +154,7 @@ function drawingPreview(content: string, kind: DrawingKind): HTMLElement {
     img.src = src
     img.alt = meta.label
     img.loading = 'lazy'
-    // reserve the picture's space before it loads (CSS keeps it within the column)
+    img.decoding = 'async'
     const size = imageSize(src)
     if (size) [img.width, img.height] = size
     img.addEventListener('load', () => rememberImageSize(img), { once: true })
@@ -135,24 +166,4 @@ function drawingPreview(content: string, kind: DrawingKind): HTMLElement {
     wrap.appendChild(empty)
   }
   return wrap
-}
-
-export function renderPreview(
-  language: string,
-  content: string,
-  apply: (value: null | string | HTMLElement) => void,
-): void | null | string | HTMLElement {
-  const lang = (language || '').toLowerCase()
-  switch (lang) {
-    case 'excalidraw':
-    case 'drawio':
-      return drawingPreview(content, lang)
-    case 'table':
-      import('../table/embed').then((m) => {
-        const r = m.renderTableEmbed(content, apply)
-        if (r !== undefined) apply(r)
-      })
-      return undefined
-  }
-  return null
 }

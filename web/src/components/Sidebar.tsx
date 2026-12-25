@@ -42,6 +42,7 @@ import {
   IconUp,
   IconUpload,
   Logo,
+  NodeIcon,
   RepoMark,
 } from './icons'
 
@@ -602,6 +603,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const i = siblings.findIndex((s) => s.id === n.id)
     const parent = n.parent_id ? byId.get(n.parent_id) : undefined
     const pinned = pinnedIds.has(n.id)
+    const isHomeDoc = n.type === 'doc' && repo?.home_doc_id === n.id
     openMenu(
       anchor,
       [
@@ -615,6 +617,16 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           onClick: async () => {
             const on = await togglePin(n.id)
             toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
+          },
+        },
+        {
+          label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
+          icon: <IconHome />,
+          hidden: n.type !== 'doc',
+          onClick: async () => {
+            await api.updateRepo(repoId, { home_doc_id: isHomeDoc ? '' : n.id })
+            await loadRepos()
+            toast(isHomeDoc ? '已取消导读首页' : `已将「${nodeTitle(n)}」设为导读首页`)
           },
         },
         {
@@ -732,7 +744,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const isRenaming = renamingId === n.id
     const isPinned = pinnedIds.has(n.id)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
-    const Icon = n.type === 'table' ? IconTable : IconDoc
     const label = nodeTitle(n)
     const activate = () => {
       if (isRenaming) return
@@ -813,7 +824,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         >
           <IconChevron width={13} height={13} />
         </button>
-        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
+        <NodeIcon icon={n.icon} type={n.type} size={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
         {isRenaming ? (
           <input
             autoFocus

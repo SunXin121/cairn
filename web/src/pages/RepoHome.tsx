@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { api, formatTime, nodePath, type NodeType, type Repo, type TreeNode } from '../api'
-import { openMenu } from '../components/dialog'
+import { api, formatTime, nodePath, type Doc, type NodeType, type Repo, type TreeNode } from '../api'
+import { openMenu, toast } from '../components/dialog'
 import {
   IconChevron,
   IconClose,
   IconDoc,
   IconDocPlus,
+  IconEdit,
+  IconHome,
   IconList,
   IconMore,
   IconPlus,
@@ -15,6 +17,7 @@ import {
   IconStar,
   IconTable,
   IconUpload,
+  NodeIcon,
   RepoMark,
 } from '../components/icons'
 import { pickImport, runImport } from '../components/ImportDialog'
@@ -22,6 +25,7 @@ import { Crumb, PageBody, RowIcon, Section } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { repoMenu } from '../components/RepoDialog'
 import { openShareDialog } from '../components/ShareDialog'
+import ShareMarkdownView from '../components/ShareMarkdownView'
 import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
 import { setPageMeta } from '../seo'
@@ -31,6 +35,7 @@ export default function RepoHome() {
   const { repoId } = useParams() as { repoId: string }
   const { tree, treeRepoId, loadTree, loadRepos, repos, pinnedIds } = useStore()
   const [repo, setRepo] = useState<Repo | null>(null)
+  const [homeDoc, setHomeDoc] = useState<Doc | null>(null)
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const listed = repos.find((r) => r.id === repoId)
@@ -47,12 +52,33 @@ export default function RepoHome() {
       .catch((e) => setError(e.message))
   useEffect(() => {
     setRepo(null)
+    setHomeDoc(null)
     setFilter('')
     setCollapsed(new Set())
     reload()
     if (treeRepoId !== repoId) loadTree(repoId).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId])
+
+  useEffect(() => {
+    const homeId = repo?.home_doc_id
+    if (!homeId) {
+      setHomeDoc(null)
+      return
+    }
+    let alive = true
+    api
+      .doc(homeId)
+      .then((d) => {
+        if (alive) setHomeDoc(d)
+      })
+      .catch(() => {
+        if (alive) setHomeDoc(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [repo?.home_doc_id])
 
   useEffect(() => {
     if (repo) setPageMeta({ title: `${repo.name} - Cairn`, description: repo.description })
@@ -73,6 +99,17 @@ export default function RepoHome() {
 
   const newDoc = () => createIn(null, 'doc')
   const newTable = () => createIn(null, 'table')
+
+  const setAsHomeDoc = async (docId: string) => {
+    try {
+      const updated = await api.updateRepo(repoId, { home_doc_id: docId })
+      setRepo(updated)
+      await loadRepos()
+      toast(docId ? '已更新知识库导读首页' : '已取消导读首页')
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
 
   const importFrom = async (folder: boolean) => {
     const picked = await pickImport(folder)
@@ -99,7 +136,9 @@ export default function RepoHome() {
     const keep = trimmed ? new Set<string>() : null
     if (keep) {
       for (const n of nodes) {
-        if (nodeTitle(n).toLowerCase().includes(trimmed)) {
+        const matchTitle = nodeTitle(n).toLowerCase().includes(trimmed)
+        const matchTag = (n.tags ?? []).some((t) => `#${t.toLowerCase()}`.includes(trimmed))
+        if (matchTitle || matchTag) {
           let cur: TreeNode | undefined = n
           while (cur) {
             keep.add(cur.id)
@@ -128,6 +167,7 @@ export default function RepoHome() {
     const childCount = (kids.get(n.id) ?? []).length
     const isOpen = Boolean(trimmed) || !collapsed.has(n.id)
     const pinned = pinnedIds.has(n.id)
+    const isHome = repo?.home_doc_id === n.id
     return (
       <div
         key={n.id}
@@ -150,8 +190,20 @@ export default function RepoHome() {
           </button>
         )}
         <Link to={nodePath(n)} className="flex min-w-0 flex-1 items-center gap-3 self-stretch pr-2">
-          <RowIcon accent={n.type === 'table'}>{n.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+          <RowIcon accent={n.type === 'table'}>
+            <NodeIcon icon={n.icon} type={n.type} />
+          </RowIcon>
           <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(n)}</span>
+          {isHome && (
+            <Badge tone="accent" className="max-sm:hidden">
+              导读首页
+            </Badge>
+          )}
+          {(n.tags ?? []).slice(0, 2).map((t) => (
+            <span key={t} className="shrink-0 rounded-full bg-accent-softer px-2 py-0.5 text-[11px] text-accent max-md:hidden">
+              #{t}
+            </span>
+          ))}
           {pinned && <IconStar width={12} height={12} fill="currentColor" className="shrink-0 text-warning opacity-85" />}
           {childCount > 0 && (
             <span className="tabular shrink-0 rounded-full bg-inset px-2 py-0.5 text-[11px] font-normal text-ink-3 max-sm:hidden">
@@ -166,7 +218,7 @@ export default function RepoHome() {
           <span className="tabular shrink-0 text-[11.5px] text-ink-4">{formatTime(n.updated_at)}</span>
         </Link>
         <IconButton
-          label="在此页面下新建"
+          label="操作"
           size="sm"
           className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
           onClick={(e) => {
@@ -176,8 +228,15 @@ export default function RepoHome() {
               [
                 { label: '新建子文档', icon: <IconDocPlus />, onClick: () => createIn(n.id, 'doc') },
                 { label: '新建子多维表格', icon: <IconTable />, onClick: () => createIn(n.id, 'table') },
+                {
+                  label: isHome ? '取消设为导读首页' : '设为知识库导读首页',
+                  icon: <IconHome />,
+                  divider: true,
+                  hidden: n.type !== 'doc',
+                  onClick: () => setAsHomeDoc(isHome ? '' : n.id),
+                },
               ],
-              { align: 'right', width: 172 },
+              { align: 'right', width: 184 },
             )
           }}
         >
@@ -271,6 +330,33 @@ export default function RepoHome() {
             </div>
           </section>
 
+          {homeDoc && (
+            <Section
+              title={homeDoc.title.trim() || '导读首页'}
+              icon={<NodeIcon icon={homeDoc.icon} type="doc" size={15} />}
+              className="mt-8"
+              action={
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<IconEdit width={13} height={13} />}
+                    onClick={() => navigate(`/r/${repoId}/d/${homeDoc.id}`)}
+                  >
+                    编辑导读
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setAsHomeDoc('')}>
+                    取消置顶导读
+                  </Button>
+                </div>
+              }
+            >
+              <div className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-8">
+                <ShareMarkdownView markdown={homeDoc.markdown} />
+              </div>
+            </Section>
+          )}
+
           <Section
             title="目录"
             icon={<IconList />}
@@ -283,7 +369,7 @@ export default function RepoHome() {
                   <input
                     value={filter}
                     aria-label="在目录中搜索"
-                    placeholder="筛选标题…"
+                    placeholder="筛选标题或 #标签…"
                     className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
                     onChange={(e) => setFilter(e.target.value)}
                     onKeyDown={(e) => e.key === 'Escape' && setFilter('')}

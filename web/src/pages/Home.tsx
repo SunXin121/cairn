@@ -15,7 +15,7 @@ import {
   IconSearch,
   IconSparkles,
   IconStar,
-  IconTable,
+  NodeIcon,
   RepoMark,
 } from '../components/icons'
 import { Crumb, PageBody, RowIcon, RowList, rowClass, Section } from '../components/page'
@@ -176,7 +176,9 @@ export default function Home() {
                     to={nodePath(p)}
                     className="group relative flex items-center gap-3 rounded-lg border border-line-subtle bg-surface px-3.5 py-3 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
                   >
-                    <RowIcon accent={p.type === 'table'}>{p.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                    <RowIcon accent={p.type === 'table'}>
+                      <NodeIcon icon={p.icon} type={p.type} />
+                    </RowIcon>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium text-ink">{nodeTitle(p)}</div>
                       <div className="mt-0.5 truncate text-[11.5px] text-ink-4" title={loc}>
@@ -310,7 +312,9 @@ export default function Home() {
                 const loc = d.path ? `${d.repo_name} / ${d.path}` : d.repo_name
                 return (
                   <Link key={d.id} to={nodePath(d)} className={rowClass}>
-                    <RowIcon accent={d.type === 'table'}>{d.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                    <RowIcon accent={d.type === 'table'}>
+                      <NodeIcon icon={d.icon} type={d.type} />
+                    </RowIcon>
                     <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(d)}</span>
                     {d.clipped && (
                       <Badge tone="neutral" className="max-sm:hidden">

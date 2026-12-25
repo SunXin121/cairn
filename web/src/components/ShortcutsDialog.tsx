@@ -18,6 +18,7 @@ const GROUPS: { title: string; items: { label: string; keys: string[] }[] }[] = 
     title: '文档编辑',
     items: [
       { label: '立即保存并生成版本快照', keys: [MOD, 'S'] },
+      { label: '切换所见即所得 / Markdown 源码编辑模式', keys: [MOD, '/'] },
       { label: '唤起块插入菜单（标题、代码、流程图、画板、嵌入表格）', keys: ['/'] },
       { label: '搜索并双向链接其他文档或多维表格', keys: ['[', '['] },
       { label: '插入提示块（或选中文字后点击工具栏「转换为」）', keys: ['>', '[!INFO]'] },

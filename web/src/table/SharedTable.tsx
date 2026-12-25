@@ -47,7 +47,23 @@ export default function SharedTable({ token, tableId, header }: { token: string;
         ) : !model ? (
           <Loading />
         ) : (
-          <TableView model={model} readOnly viewId={params.get('view') ?? undefined} onViewChange={(id) => setParams({ view: id }, { replace: true })} />
+          <TableView
+            model={model}
+            readOnly
+            viewId={params.get('view') ?? undefined}
+            openRecordId={params.get('record') ?? undefined}
+            onRecordClosed={() => {
+              if (!params.has('record')) return
+              const next = new URLSearchParams(params)
+              next.delete('record')
+              setParams(next, { replace: true })
+            }}
+            onViewChange={(id) => {
+              const next = new URLSearchParams(params)
+              next.set('view', id)
+              setParams(next, { replace: true })
+            }}
+          />
         )}
       </main>
     </>

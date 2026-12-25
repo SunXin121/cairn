@@ -16,12 +16,12 @@
 // back as standard `<details>` markdown without rewriting to another dialect. Collapse
 // state is per-view (seeded from the `open` attribute) and never dirties the document.
 
-import type { Ctx } from '@milkdown/kit/ctx'
-import { InputRule } from '@milkdown/kit/prose/inputrules'
-import type { Node as PMNode } from '@milkdown/kit/prose/model'
-import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/kit/prose/state'
-import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
-import { $inputRule, $nodeSchema, $prose, $remark } from '@milkdown/kit/utils'
+import type { Ctx } from '@milkdown/ctx'
+import { InputRule } from '@milkdown/prose/inputrules'
+import type { Node as PMNode } from '@milkdown/prose/model'
+import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
+import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
+import { $inputRule, $nodeSchema, $prose, $remark } from '@milkdown/utils'
 
 interface MdNode {
   type: string

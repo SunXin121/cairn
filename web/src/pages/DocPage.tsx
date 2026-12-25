@@ -3,42 +3,53 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { api, ApiError, formatTime, nodePath, type Doc, type NodeType, type TreeNode } from '../api'
 import Backlinks from '../components/Backlinks'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
+import DocMetaBar, { type DocMetadataPatch } from '../components/DocMetaBar'
 import { exportMarkdown } from '../components/ExportDialog'
 import {
   IconCamera,
   IconCards,
   IconCopy,
   IconCopyPlus,
-  IconDoc,
   IconDocPlus,
   IconDownload,
   IconForward,
   IconFullWidth,
   IconHistory,
+  IconHome,
   IconList,
   IconMore,
+  IconPrinter,
   IconShare,
   IconStandardWidth,
   IconStar,
   IconTable,
   IconTrash,
+  NodeIcon,
   RepoMark,
 } from '../components/icons'
 import Outline, { parseHeadings, type Heading } from '../components/Outline'
 import { Crumb, RowIcon } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
-import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
+import ShareMarkdownView from '../components/ShareMarkdownView'
+import { Badge, Button, cn, EmptyState, IconButton, Loading, Segmented } from '../components/ui'
 import VersionsPanel from '../components/VersionsPanel'
 import { makeLineDelta, utf8ByteLength } from '../delta'
-import Editor from '../editor/Editor'
+import Editor, { type EditorHandle } from '../editor/Editor'
+import {
+  blockIndexForSourceLine,
+  extractBlockLineOffsets,
+  sourceLineForBlockIndex,
+} from '../editor/lineSync'
+import SourceEditor, { type SourceEditorHandle } from '../editor/SourceEditor'
 import { setPageMeta } from '../seo'
 import { childrenMap, nodeTitle, useStore } from '../store'
-import { onThemeModeChange, toggleFullWidth, useFullWidth } from '../theme'
+import { toggleFullWidth, useFullWidth } from '../theme'
 
 const DiffView = lazy(() => import('../components/DiffView'))
 
 type Status = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
+type EditMode = 'wysiwyg' | 'split' | 'source'
 
 export default function DocPage() {
   const { repoId, docId } = useParams() as { repoId: string; docId: string }
@@ -51,6 +62,15 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const [doc, setDoc] = useState<Doc | null>(null)
   const [error, setError] = useState('')
   const [title, setTitle] = useState('')
+  const [docIcon, setDocIcon] = useState('')
+  const [docTags, setDocTags] = useState<string[]>([])
+  const [docProps, setDocProps] = useState<Record<string, any>>({})
+
+  const [editMode, setEditMode] = useState<EditMode>('wysiwyg')
+  const [syncBlockIndex, setSyncBlockIndex] = useState(0)
+  const [syncSourceLine, setSyncSourceLine] = useState(1)
+  const [livePreviewMd, setLivePreviewMd] = useState('')
+
   const [status, setStatusState] = useState<Status>('saved')
   const statusRef = useRef<Status>('saved')
   const setStatus = useCallback((s: Status) => {
@@ -64,15 +84,23 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [mountKey, setMountKey] = useState(0)
 
+  const editorHandleRef = useRef<EditorHandle | null>(null)
+  const sourceHandleRef = useRef<SourceEditorHandle | null>(null)
   const md = useRef('')
   const getMd = useRef<() => string>(() => md.current)
   const savedMd = useRef('')
   const savedTitle = useRef('')
   const titleRef = useRef('')
+  const metaRef = useRef<{ icon: string; tags: string[]; properties: Record<string, any> }>({
+    icon: '',
+    tags: [],
+    properties: {},
+  })
   const base = useRef(0)
   const dirty = useRef(false)
   const saving = useRef<Promise<void> | null>(null)
   const timer = useRef<number>(0)
+  const previewTimer = useRef<number>(0)
   const titleEl = useRef<HTMLTextAreaElement>(null)
   const active = useRef(true)
   const loadRequest = useRef(0)
@@ -88,6 +116,8 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
   const isEmptyDoc = !stats.trim()
   const isPinned = pinnedIds.has(docId)
   const fullWidth = useFullWidth()
+  const repo = repos.find((r) => r.id === repoId)
+  const isHomeDoc = repo?.home_doc_id === docId
 
   useLayoutEffect(() => {
     active.current = true
@@ -111,10 +141,19 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       setDoc(d)
       setTitle(d.title)
       titleRef.current = d.title
+      const nextIcon = d.icon ?? ''
+      const nextTags = d.tags ?? []
+      const nextProps = d.properties ?? {}
+      setDocIcon(nextIcon)
+      setDocTags(nextTags)
+      setDocProps(nextProps)
+      metaRef.current = { icon: nextIcon, tags: nextTags, properties: nextProps }
+
       md.current = d.markdown
       getMd.current = () => d.markdown
       savedMd.current = d.markdown
       savedTitle.current = d.title
+      setLivePreviewMd(d.markdown)
       base.current = d.content_updated_at
       dirty.current = false
       setStatus('saved')
@@ -142,10 +181,11 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       clearTimeout(timer.current)
       dirty.current = false
       const markdown = (md.current = getMd.current())
-      const title = titleRef.current
+      const curTitle = titleRef.current
+      const curMeta = metaRef.current
       setHeadings(parseHeadings(markdown))
       setStats(markdown)
-      if (markdown === savedMd.current && title === savedTitle.current && !opts.snapshot && !opts.force) {
+      if (markdown === savedMd.current && curTitle === savedTitle.current && !opts.snapshot && !opts.force) {
         setStatus('saved')
         return
       }
@@ -159,25 +199,42 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
                 delta,
                 delta_base_len: utf8ByteLength(savedMd.current),
                 delta_target_len: utf8ByteLength(markdown),
-                title,
+                title: curTitle,
+                icon: curMeta.icon,
+                tags: curMeta.tags,
+                properties: curMeta.properties,
                 base_updated_at: base.current,
-                ...opts,
+                force: opts.force,
+                snapshot: opts.snapshot,
               })
             } catch (e) {
-              // 412 indicates delta precondition mismatch; fall back to sending full markdown
               if (!(e instanceof ApiError && e.status === 412)) throw e
             }
           }
         }
-        return api.saveDoc(docId, { markdown, title, base_updated_at: base.current, ...opts })
+        return api.saveDoc(docId, {
+          markdown,
+          title: curTitle,
+          icon: curMeta.icon,
+          tags: curMeta.tags,
+          properties: curMeta.properties,
+          base_updated_at: base.current,
+          force: opts.force,
+          snapshot: opts.snapshot,
+        })
       }
       const p = sendSave()
         .then((r) => {
           savedMd.current = markdown
-          savedTitle.current = title
+          savedTitle.current = curTitle
           base.current = r.updated_at
           setSavedAt(r.updated_at)
-          patchNode(docId, { title: r.title, updated_at: r.updated_at })
+          patchNode(docId, {
+            title: r.title,
+            icon: r.icon ?? curMeta.icon,
+            tags: r.tags ?? curMeta.tags,
+            updated_at: r.updated_at,
+          })
           setStatus(dirty.current ? 'dirty' : 'saved')
         })
         .catch((e) => {
@@ -208,11 +265,73 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
     }, delay)
   }, [save, setStatus])
 
+  const handleMetaUpdate = useCallback(
+    (patch: DocMetadataPatch) => {
+      const next = {
+        icon: patch.icon !== undefined ? patch.icon : metaRef.current.icon,
+        tags: patch.tags !== undefined ? patch.tags : metaRef.current.tags,
+        properties: patch.properties !== undefined ? patch.properties : metaRef.current.properties,
+      }
+      metaRef.current = next
+      setDocIcon(next.icon)
+      setDocTags(next.tags)
+      setDocProps(next.properties)
+      patchNode(docId, { icon: next.icon, tags: next.tags })
+      if (dirty.current) {
+        schedule()
+        return
+      }
+      // Metadata-only update: preserves backend `content_updated_at` so `base.current` never races with prose autosaves
+      api
+        .saveDoc(docId, patch)
+        .then((r) => {
+          patchNode(docId, {
+            icon: r.icon ?? next.icon,
+            tags: r.tags ?? next.tags,
+            updated_at: r.updated_at,
+          })
+        })
+        .catch((e: any) => toast(e.message || '保存文档属性失败'))
+    },
+    [docId, patchNode, schedule],
+  )
+
+  // Bidirectional `< 16ms` mode switch with top-level block <-> source line synchronization
+  const switchEditMode = useCallback(
+    (nextMode: EditMode) => {
+      if (nextMode === editMode) return
+      const currentMarkdown = getMd.current()
+      md.current = currentMarkdown
+      getMd.current = () => currentMarkdown
+      setLivePreviewMd(currentMarkdown)
+      setHeadings(parseHeadings(currentMarkdown))
+      setStats(currentMarkdown)
+
+      const offsets = extractBlockLineOffsets(currentMarkdown)
+      if (editMode === 'wysiwyg' && (nextMode === 'source' || nextMode === 'split')) {
+        const bIdx = editorHandleRef.current?.getActiveBlockIndex() ?? 0
+        setSyncBlockIndex(bIdx)
+        setSyncSourceLine(sourceLineForBlockIndex(offsets, bIdx))
+        editorHandleRef.current = null
+      } else if ((editMode === 'source' || editMode === 'split') && nextMode === 'wysiwyg') {
+        const lineNo = sourceHandleRef.current?.getActiveLine() ?? syncSourceLine
+        setSyncSourceLine(lineNo)
+        setSyncBlockIndex(blockIndexForSourceLine(offsets, lineNo))
+        sourceHandleRef.current = null
+      }
+      setEditMode(nextMode)
+    },
+    [editMode, syncSourceLine],
+  )
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
         save({ snapshot: true }).then(() => toast('已保存'))
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
+        e.preventDefault()
+        switchEditMode(editMode === 'wysiwyg' ? 'source' : 'wysiwyg')
       }
     }
     const onUnload = (e: BeforeUnloadEvent) => {
@@ -231,21 +350,14 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       document.removeEventListener('visibilitychange', onHide)
       window.removeEventListener('pagehide', onHide)
       clearTimeout(timer.current)
+      clearTimeout(previewTimer.current)
       if (dirty.current && statusRef.current !== 'conflict') save()
     }
-  }, [save])
+  }, [save, editMode, switchEditMode])
 
   useEffect(() => {
     if (doc) setPageMeta({ title: `${title.trim() || '无标题文档'} - Cairn` })
   }, [title, doc])
-
-  useEffect(
-    () =>
-      onThemeModeChange(() => {
-        if (statusRef.current !== 'conflict') save().then(load)
-      }),
-    [save, load],
-  )
 
   useEffect(() => {
     const el = titleEl.current
@@ -255,12 +367,26 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
     }
   }, [title, doc])
 
-  const onChange = useCallback(
+  const onWysiwygChange = useCallback(
     (get: () => string) => {
       getMd.current = get
       schedule()
     },
     [schedule],
+  )
+
+  const onSourceChange = useCallback(
+    (get: () => string) => {
+      getMd.current = get
+      schedule()
+      if (editMode === 'split') {
+        clearTimeout(previewTimer.current)
+        previewTimer.current = window.setTimeout(() => {
+          setLivePreviewMd(get())
+        }, 90)
+      }
+    },
+    [schedule, editMode],
   )
 
   const createSubpage = async (type: NodeType) => {
@@ -270,6 +396,17 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       await loadTree(repoId)
       loadRepos().catch(() => {})
       navigate(nodePath(child))
+    } catch (e: any) {
+      toast(e.message)
+    }
+  }
+
+  const toggleHomeDoc = async () => {
+    try {
+      const nextHomeId = isHomeDoc ? '' : docId
+      await api.updateRepo(repoId, { home_doc_id: nextHomeId })
+      await loadRepos()
+      toast(nextHomeId ? '已设为知识库导读首页' : '已取消导读首页')
     } catch (e: any) {
       toast(e.message)
     }
@@ -295,7 +432,6 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       toast(e.message)
     }
   }
-  const repo = repos.find((r) => r.id === repoId)
 
   const share = () => openShareDialog({ target_type: 'node', target_id: docId, title: titleRef.current || '无标题文档' })
 
@@ -303,6 +439,15 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
     const heading = titleRef.current.trim() || '无标题文档'
     const body = getMd.current().trim()
     void copyText(body ? `# ${heading}\n\n${body}\n` : `# ${heading}\n`, '已复制 Markdown 原文')
+  }
+
+  const printDocument = () => {
+    if (editMode === 'source') {
+      switchEditMode('wysiwyg')
+      setTimeout(() => window.print(), 120)
+    } else {
+      window.print()
+    }
   }
 
   const more = (el: HTMLElement) =>
@@ -316,14 +461,24 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         },
       },
       {
+        label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
+        icon: <IconHome />,
+        onClick: toggleHomeDoc,
+      },
+      {
         label: fullWidth ? '切换为标准宽度' : '切换为全宽显示',
         icon: fullWidth ? <IconStandardWidth /> : <IconFullWidth />,
         onClick: () => {
           toggleFullWidth()
         },
       },
-      { label: '分享文档', icon: <IconShare />, onClick: share },
+      { label: '分享文档', icon: <IconShare />, divider: true, onClick: share },
       { label: '复制 Markdown 原文', icon: <IconCopy />, onClick: copyMarkdown },
+      {
+        label: '打印 / 导出 PDF',
+        icon: <IconPrinter />,
+        onClick: printDocument,
+      },
       {
         label: '导出 Markdown 文件',
         icon: <IconDownload />,
@@ -335,6 +490,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       {
         label: '创建副本',
         icon: <IconCopyPlus />,
+        divider: true,
         onClick: async () => {
           await save()
           const copy = await api.duplicateNode(docId)
@@ -411,9 +567,26 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             {repo?.name}
           </Crumb>
           <AncestorCrumbs repoId={repoId} parentId={doc.parent_id} />
-          <Crumb current>{title.trim() || '无标题文档'}</Crumb>
+          <Crumb current icon={docIcon ? <NodeIcon icon={docIcon} type="doc" size={15} /> : undefined}>
+            {title.trim() || '无标题文档'}
+          </Crumb>
+          {isHomeDoc && <Badge tone="accent" className="max-md:hidden">导读首页</Badge>}
           <SaveState status={status} label={statusText[status]} />
         </Crumbs>
+
+        <Segmented<EditMode>
+          size="sm"
+          label="编辑模式切换 (Ctrl+/)"
+          className="max-sm:hidden"
+          value={editMode}
+          onChange={switchEditMode}
+          options={[
+            { value: 'wysiwyg', label: '所见即所得' },
+            { value: 'split', label: '分栏' },
+            { value: 'source', label: '源码' },
+          ]}
+        />
+
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
           className={cn('max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
@@ -424,20 +597,22 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
         >
           <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
         </IconButton>
-        {headings.length > 0 && (
+        {headings.length > 0 && editMode !== 'split' && (
           <IconButton label="文档大纲" className="xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
             <IconList width={16} height={16} />
           </IconButton>
         )}
-        <IconButton
-          label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
-          className="max-sm:hidden"
-          active={fullWidth}
-          onClick={toggleFullWidth}
-        >
-          {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
-        </IconButton>
-        <IconButton label="复制 Markdown" className="max-md:hidden" onClick={copyMarkdown}>
+        {editMode !== 'split' && (
+          <IconButton
+            label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
+            className="max-md:hidden"
+            active={fullWidth}
+            onClick={toggleFullWidth}
+          >
+            {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
+          </IconButton>
+        )}
+        <IconButton label="复制 Markdown" className="max-lg:hidden" onClick={copyMarkdown}>
           <IconCopy width={15} height={15} />
         </IconButton>
         <IconButton label="分享文档" className="max-md:hidden" onClick={share}>
@@ -477,7 +652,22 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
 
       <div className="flex flex-1 items-start">
         <main id="main-content" data-doc-id={doc.id} data-save-status={status} className="doc-main min-w-0 flex-1">
-          <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] px-5 pt-8 pb-[30vh] md:px-16 md:pt-14">
+          <article
+            className={cn(
+              'mx-auto w-full px-5 pt-8 pb-[30vh] md:pt-12',
+              editMode === 'split'
+                ? 'max-w-[1520px] md:px-8'
+                : 'max-w-[calc(var(--prose-width)+128px)] md:px-16',
+            )}
+          >
+            <DocMetaBar
+              repoId={repoId}
+              icon={docIcon}
+              tags={docTags}
+              properties={docProps}
+              onUpdate={handleMetaUpdate}
+            />
+
             <textarea
               ref={titleEl}
               aria-label="文档标题"
@@ -495,19 +685,63 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
-                  ;(document.querySelector('.doc-main .ProseMirror') as HTMLElement | null)?.focus()
+                  if (editMode === 'wysiwyg') {
+                    ;(document.querySelector('.doc-main .ProseMirror') as HTMLElement | null)?.focus()
+                  } else {
+                    sourceHandleRef.current?.focus()
+                  }
                 }
               }}
             />
-            <Editor
-              key={doc.id + ':' + mountKey}
-              value={doc.markdown}
-              compact={hasChildren && isEmptyDoc}
-              onChange={onChange}
-              onReady={({ getMarkdown }) => {
-                getMd.current = getMarkdown
-              }}
-            />
+
+            {editMode === 'wysiwyg' ? (
+              <Editor
+                key={doc.id + ':wysiwyg:' + mountKey}
+                value={md.current}
+                initialBlockIndex={syncBlockIndex}
+                compact={hasChildren && isEmptyDoc}
+                onChange={onWysiwygChange}
+                onReady={(handle) => {
+                  editorHandleRef.current = handle
+                  getMd.current = handle.getMarkdown
+                }}
+              />
+            ) : editMode === 'source' ? (
+              <SourceEditor
+                key={doc.id + ':source:' + mountKey}
+                value={md.current}
+                initialLine={syncSourceLine}
+                onChange={onSourceChange}
+                onReady={(handle) => {
+                  sourceHandleRef.current = handle
+                  getMd.current = handle.getMarkdown
+                }}
+              />
+            ) : (
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+                <div className="min-w-0">
+                  <div className="mb-1.5 flex items-center justify-between px-1 text-[11.5px] font-medium text-ink-3">
+                    <span>Markdown 源码</span>
+                    <span className="font-mono text-[11px] text-ink-4">Ctrl + / 切换回所见即所得</span>
+                  </div>
+                  <SourceEditor
+                    key={doc.id + ':split:' + mountKey}
+                    value={md.current}
+                    initialLine={syncSourceLine}
+                    onChange={onSourceChange}
+                    onReady={(handle) => {
+                      sourceHandleRef.current = handle
+                      getMd.current = handle.getMarkdown
+                    }}
+                  />
+                </div>
+                <div className="min-w-0 rounded-xl border border-line-subtle bg-surface/40 p-5 md:p-7">
+                  <div className="mb-3 border-b border-line-subtle pb-2 text-[11.5px] font-medium text-ink-3">实时渲染预览</div>
+                  <ShareMarkdownView markdown={livePreviewMd} />
+                </div>
+              </div>
+            )}
+
             {hasChildren && (
               <SubpagesSection
                 items={childNodes}
@@ -521,7 +755,7 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
             <Backlinks nodeId={doc.id} repoId={repoId} />
           </article>
         </main>
-        <Outline headings={headings} open={outlineOpen} onClose={() => setOutlineOpen(false)} />
+        {editMode !== 'split' && <Outline headings={headings} open={outlineOpen} onClose={() => setOutlineOpen(false)} />}
       </div>
 
       <DocStats markdown={stats} headingCount={headings.length} updatedAt={savedAt} />
@@ -586,7 +820,9 @@ function SubpagesSection({
               to={nodePath(child)}
               className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
             >
-              <RowIcon accent={child.type === 'table'}>{child.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+              <RowIcon accent={child.type === 'table'}>
+                <NodeIcon icon={child.icon} type={child.type} />
+              </RowIcon>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</span>

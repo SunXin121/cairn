@@ -6,6 +6,7 @@ export interface Repo {
   name: string
   description: string
   icon: string
+  home_doc_id?: string | null
   sort: number
   doc_count: number
   created_at: number
@@ -20,6 +21,8 @@ export interface TreeNode {
   parent_id: string | null
   type: NodeType
   title: string
+  icon?: string
+  tags?: string[]
   sort: number
   created_at: number
   updated_at: number
@@ -27,7 +30,13 @@ export interface TreeNode {
 
 export interface Doc extends TreeNode {
   markdown: string
+  properties?: Record<string, any>
   content_updated_at: number
+}
+
+export interface TagCount {
+  tag: string
+  count: number
 }
 
 export interface Version {
@@ -45,6 +54,8 @@ export interface RecentDoc {
   repo_name: string
   path?: string
   title: string
+  icon?: string
+  tags?: string[]
   type: NodeType
   clipped?: boolean
   updated_at: number
@@ -60,6 +71,8 @@ export interface TableSummary {
 
 export interface SearchHit extends RecentDoc {
   snippet: string
+  record_id?: string
+  record_title?: string
 }
 
 export interface TrashItem {
@@ -83,6 +96,7 @@ export interface Attachment {
 
 export interface Share {
   token: string
+  slug?: string
   target_type: 'node' | 'repo'
   target_id: string
   view_id: string | null
@@ -108,10 +122,24 @@ export interface ShareInfo {
   expires_at: number | null
   allow_indexing?: boolean
   doc_id?: string
+  home_doc_id?: string | null
   node_type?: string
   has_children?: boolean
   share_subtree?: boolean
-  repo?: { name: string; description: string; updated_at: number }
+  repo?: { name: string; description: string; home_doc_id?: string | null; updated_at: number }
+}
+
+export interface PublicSearchHit {
+  id: string
+  title: string
+  icon?: string
+  tags?: string[]
+  type: NodeType
+  path?: string
+  snippet: string
+  updated_at: number
+  record_id?: string
+  record_title?: string
 }
 
 export type MCPScope = 'mcp:read' | 'mcp:write' | 'mcp:trash' | 'clipper:write'
@@ -140,6 +168,8 @@ export interface PublicNode {
   parent_id: string | null
   type: NodeType
   title: string
+  icon?: string
+  tags?: string[]
   sort: number
   updated_at: number
 }
@@ -147,6 +177,8 @@ export interface PublicNode {
 export interface PublicDoc {
   id: string
   title: string
+  icon?: string
+  tags?: string[]
   markdown: string
   updated_at: number
 }
@@ -245,7 +277,7 @@ export const api = {
   repos: () => request<Repo[]>('GET', '/api/repos'),
   repo: (id: string) => request<Repo>('GET', `/api/repos/${id}`),
   createRepo: (name: string, description = '', icon = '') => request<Repo>('POST', '/api/repos', { name, description, icon }),
-  updateRepo: (id: string, patch: Partial<Pick<Repo, 'name' | 'description' | 'icon'>>) =>
+  updateRepo: (id: string, patch: Partial<Pick<Repo, 'name' | 'description' | 'icon' | 'home_doc_id'>>) =>
     request<Repo>('PATCH', `/api/repos/${id}`, patch),
   deleteRepo: (id: string) => request('DELETE', `/api/repos/${id}`),
   tree: (repoId: string) => request<TreeNode[]>('GET', `/api/repos/${repoId}/tree`),
@@ -278,11 +310,18 @@ export const api = {
       delta_base_len?: number
       delta_target_len?: number
       title?: string
+      icon?: string
+      tags?: string[]
+      properties?: Record<string, any>
       base_updated_at?: number
       force?: boolean
       snapshot?: boolean
     },
-  ) => request<{ updated_at: number; title: string }>('PUT', `/api/docs/${id}`, body),
+  ) => request<{ updated_at: number; title: string; icon?: string; tags?: string[] }>('PUT', `/api/docs/${id}`, body),
+  tags: (repoId?: string) =>
+    request<{ tags: TagCount[] } | TagCount[]>('GET', `/api/tags${repoId ? `?repo_id=${encodeURIComponent(repoId)}` : ''}`).then((r) =>
+      Array.isArray(r) ? r : (r?.tags ?? []),
+    ),
   versions: (id: string) => request<Version[]>('GET', `/api/docs/${id}/versions`),
   version: (vid: number) => request<Version>('GET', `/api/versions/${vid}`),
   restoreVersion: (vid: number) => request<{ updated_at: number }>('POST', `/api/versions/${vid}/restore`),
@@ -294,11 +333,15 @@ export const api = {
     request<{ entries: HistoryEntry[]; more: boolean }>('GET', `/api/tables/${id}/records/${rec}/history${before ? `?before=${before}` : ''}`),
 
   recent: () => request<RecentDoc[]>('GET', '/api/recent'),
-  search: (q: string, opts?: { repo_id?: string; type?: 'doc' | 'table' }) => {
-    const sp = new URLSearchParams({ q })
+  search: (q: string, opts?: { repo_id?: string; type?: 'doc' | 'table'; tag?: string }) => {
+    const sp = new URLSearchParams()
+    sp.set('q', q)
     if (opts?.repo_id) sp.set('repo_id', opts.repo_id)
     if (opts?.type) sp.set('type', opts.type)
-    return request<SearchHit[]>('GET', `/api/search?${sp.toString()}`)
+    if (opts?.tag) sp.set('tag', opts.tag)
+    return request<SearchHit[] | { hits: SearchHit[] }>('GET', `/api/search?${sp.toString()}`).then((r) =>
+      Array.isArray(r) ? r : (r?.hits ?? []),
+    )
   },
 
   trash: () => request<TrashItem[]>('GET', '/api/trash'),
@@ -308,10 +351,19 @@ export const api = {
 
   shares: (target?: { target_type: string; target_id: string }) =>
     request<Share[]>('GET', '/api/shares' + (target ? `?target_type=${target.target_type}&target_id=${target.target_id}` : '')),
-  createShare: (body: { target_type: 'node' | 'repo'; target_id: string; password?: string; allow_indexing?: boolean; expires_at?: number | null; view_id?: string | null }) =>
-    request<Share>('POST', '/api/shares', body),
-  updateShare: (token: string, patch: { password?: string; allow_indexing?: boolean; expires_at?: number | null; enabled?: boolean; view_id?: string | null }) =>
-    request<Share>('PATCH', `/api/shares/${token}`, patch),
+  createShare: (body: {
+    target_type: 'node' | 'repo'
+    target_id: string
+    slug?: string
+    password?: string
+    allow_indexing?: boolean
+    expires_at?: number | null
+    view_id?: string | null
+  }) => request<Share>('POST', '/api/shares', body),
+  updateShare: (
+    token: string,
+    patch: { slug?: string; password?: string; allow_indexing?: boolean; expires_at?: number | null; enabled?: boolean; view_id?: string | null },
+  ) => request<Share>('PATCH', `/api/shares/${token}`, patch),
   regenerateShare: (token: string) => request<Share>('POST', `/api/shares/${token}/regenerate`),
   deleteShare: (token: string) => request('DELETE', `/api/shares/${token}`),
 
@@ -336,11 +388,17 @@ export const api = {
 
 /** Visitor-side API for share links (no admin session). */
 export const shareApi = {
-  info: (token: string) => request<ShareInfo>('GET', `/api/s/${token}`),
-  auth: (token: string, password: string) => request('POST', `/api/s/${token}/auth`, { password }),
-  tree: (token: string) => request<PublicNode[]>('GET', `/api/s/${token}/tree`),
-  doc: (token: string, id: string) => request<PublicDoc>('GET', `/api/s/${token}/docs/${id}`),
-  table: (token: string, id: string, viewId?: string) => request<TableData>('GET', `/api/s/${token}/tables/${id}${viewId ? `?view=${encodeURIComponent(viewId)}` : ''}`),
+  info: (token: string) => request<ShareInfo>('GET', `/api/s/${encodeURIComponent(token)}`),
+  auth: (token: string, password: string) => request('POST', `/api/s/${encodeURIComponent(token)}/auth`, { password }),
+  tree: (token: string) => request<PublicNode[]>('GET', `/api/s/${encodeURIComponent(token)}/tree`),
+  doc: (token: string, id: string) => request<PublicDoc>('GET', `/api/s/${encodeURIComponent(token)}/docs/${encodeURIComponent(id)}`),
+  table: (token: string, id: string, viewId?: string) =>
+    request<TableData>(`GET`, `/api/s/${encodeURIComponent(token)}/tables/${encodeURIComponent(id)}${viewId ? `?view=${encodeURIComponent(viewId)}` : ''}`),
+  search: (token: string, q: string) =>
+    request<PublicSearchHit[] | { hits: PublicSearchHit[] }>(
+      'GET',
+      `/api/s/${encodeURIComponent(token)}/search?q=${encodeURIComponent(q)}`,
+    ).then((r) => (Array.isArray(r) ? r : (r?.hits ?? []))),
   markdown: async (token: string, docId?: string) => {
     const url = docId
       ? `/s/${encodeURIComponent(token)}/${encodeURIComponent(docId)}.md`
@@ -383,10 +441,10 @@ export function resetConfig() {
   configP = null
 }
 
-export const shareURL = (token: string) => `${location.origin}/s/${token}`
+export const shareURL = (tokenOrSlug: string) => `${typeof location !== 'undefined' ? location.origin : ''}/s/${tokenOrSlug}`
 
-export function shareCopyText(sh: Pick<Share, 'token' | 'password'>) {
-  const url = shareURL(sh.token)
+export function shareCopyText(sh: Pick<Share, 'token' | 'slug' | 'password'>) {
+  const url = shareURL(sh.slug || sh.token)
   return sh.password ? `${url}\n访问密码：${sh.password}` : url
 }
 

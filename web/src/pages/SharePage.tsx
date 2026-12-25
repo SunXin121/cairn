@@ -1,6 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError, formatTime, shareApi, type PublicDoc, type PublicNode, type ShareInfo } from '../api'
+import {
+  ApiError,
+  formatTime,
+  shareApi,
+  type PublicDoc,
+  type PublicNode,
+  type PublicSearchHit,
+  type ShareInfo,
+} from '../api'
 import { copyText, toast } from '../components/dialog'
 import {
   IconBack,
@@ -15,20 +23,21 @@ import {
   IconLock,
   IconMenu,
   IconMoon,
+  IconPrinter,
   IconSearch,
   IconSidebarClose,
   IconSidebarOpen,
   IconStandardWidth,
   IconSun,
-  IconTable,
   Logo,
+  NodeIcon,
   RepoMark,
 } from '../components/icons'
 import Outline, { parseHeadings } from '../components/Outline'
 import ShareMarkdownView from '../components/ShareMarkdownView'
 import { Crumb, RowIcon } from '../components/page'
 import { Crumbs } from '../components/PageHeader'
-import { Badge, Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
+import { Badge, Button, cn, EmptyState, IconButton, Input, Kbd, Loading, Spinner } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
 import { onAppEvent } from '../events'
 import { plainExcerpt, setPageMeta } from '../seo'
@@ -38,6 +47,164 @@ import { isDark, onThemeModeChange, setThemeMode, toggleFullWidth, useFullWidth 
 const SharedTable = lazy(() => import('../table/SharedTable'))
 
 const reInternalDoc = /^\/r\/[^/]+\/[dt]\/([0-9a-z]+)\/?$/
+
+function PublicSnippet({ text }: { text: string }) {
+  const parts = text.replace(/\s+/g, ' ').split(/(\x01[^\x02]*\x02)/)
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.startsWith('\x01') ? (
+          <mark key={i} className="rounded-[3px] bg-accent-soft px-0.5 text-accent">
+            {p.slice(1, -1)}
+          </mark>
+        ) : (
+          <span key={i}>{p}</span>
+        ),
+      )}
+    </>
+  )
+}
+
+function ShareSearchModal({
+  token,
+  repoName,
+  onClose,
+}: {
+  token: string
+  repoName: string
+  onClose: () => void
+}) {
+  const [q, setQ] = useState('')
+  const [hits, setHits] = useState<PublicSearchHit[]>([])
+  const [loading, setLoading] = useState(false)
+  const [sel, setSel] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const query = q.trim()
+    if (!query) {
+      setHits([])
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    let cancelled = false
+    const t = window.setTimeout(() => {
+      shareApi
+        .search(token, query)
+        .then((res) => {
+          if (cancelled) return
+          setHits(res)
+          setSel(0)
+        })
+        .catch(() => !cancelled && setHits([]))
+        .finally(() => !cancelled && setLoading(false))
+    }, 150)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+  }, [token, q])
+
+  const openHit = (h: PublicSearchHit) => {
+    onClose()
+    const path = h.record_id
+      ? `/s/${token}/${h.id}?record=${encodeURIComponent(h.record_id)}`
+      : `/s/${token}/${h.id}`
+    navigate(path)
+  }
+
+  const safeSel = Math.min(sel, Math.max(0, hits.length - 1))
+
+  return (
+    <div
+      data-modal
+      className="fixed inset-0 z-[200] flex animate-fade justify-center bg-scrim sm:items-start sm:px-4 sm:pt-[10vh]"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`搜索「${repoName}」`}
+        className="flex w-full animate-modal flex-col overflow-hidden bg-overlay pt-(--safe-t) shadow-modal sm:max-h-[72vh] sm:max-w-[600px] sm:rounded-2xl sm:pt-0"
+      >
+        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-line-subtle px-4">
+          {loading ? <Spinner size={16} className="text-ink-3" /> : <IconSearch width={17} height={17} className="shrink-0 text-ink-3" />}
+          <input
+            ref={inputRef}
+            autoFocus
+            value={q}
+            placeholder={`在「${repoName}」中全文搜索文档或表格记录…`}
+            className="h-full min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-4"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onClose()
+              else if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSel((i) => Math.min(i + 1, Math.max(0, hits.length - 1)))
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSel((i) => Math.max(i - 1, 0))
+              } else if (e.key === 'Enter' && hits[safeSel] && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                openHit(hits[safeSel])
+              }
+            }}
+          />
+          <Kbd keys={['Esc']} className="max-sm:hidden" />
+          <button type="button" className="h-8 rounded-md px-2 text-[13px] text-ink-2 sm:hidden" onClick={onClose}>
+            取消
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          {!q.trim() ? (
+            <div className="px-4 py-8 text-center text-[12.5px] text-ink-3">输入关键词搜索分享范围内的所有文档与多维表格记录</div>
+          ) : !loading && hits.length === 0 ? (
+            <div className="px-4 py-8 text-center text-[12.5px] text-ink-3">没有找到匹配的内容</div>
+          ) : (
+            hits.map((h, i) => {
+              const active = i === safeSel
+              const heading = h.record_id
+                ? `${nodeTitle(h)} › ${h.record_title?.trim() || '记录详情'}`
+                : nodeTitle(h)
+              return (
+                <button
+                  key={h.record_id ? `${h.id}:${h.record_id}` : h.id}
+                  type="button"
+                  onMouseEnter={() => setSel(i)}
+                  onClick={() => openHit(h)}
+                  className={cn(
+                    'flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
+                    active ? 'bg-active' : 'hover:bg-hover',
+                  )}
+                >
+                  <NodeIcon icon={h.icon} type={h.type} size={15} className="mt-0.5 shrink-0 text-ink-3" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{heading}</span>
+                      <span className="tabular shrink-0 text-[11px] text-ink-4">{formatTime(h.updated_at)}</span>
+                    </span>
+                    {h.snippet && (
+                      <span className="mt-0.5 line-clamp-2 block text-[12px] leading-relaxed text-ink-3">
+                        <PublicSnippet text={h.snippet} />
+                      </span>
+                    )}
+                  </span>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export default function SharePage() {
   const { token = '' } = useParams()
@@ -111,6 +278,7 @@ function ShareHeader({
   onMenu,
   sidebarCollapsed,
   onExpandSidebar,
+  onOpenSearch,
 }: {
   children: React.ReactNode
   token: string
@@ -118,6 +286,7 @@ function ShareHeader({
   onMenu?: () => void
   sidebarCollapsed?: boolean
   onExpandSidebar?: () => void
+  onOpenSearch?: () => void
 }) {
   const [dark, setDark] = useState(isDark)
   const [copying, setCopying] = useState(false)
@@ -149,6 +318,14 @@ function ShareHeader({
         </IconButton>
       )}
       {children}
+      {onOpenSearch && (
+        <IconButton label="在分享中搜索 (Ctrl+K)" onClick={onOpenSearch}>
+          <IconSearch width={15} height={15} />
+        </IconButton>
+      )}
+      <IconButton label="打印 / 导出 PDF" className="max-sm:hidden" onClick={() => window.print()}>
+        <IconPrinter width={15} height={15} />
+      </IconButton>
       <IconButton label="复制 Markdown" disabled={copying} onClick={copyMd}>
         <IconCopy width={15} height={15} />
       </IconButton>
@@ -326,18 +503,28 @@ function SharedDoc({
         <div className="flex flex-1 items-start">
           <main id="main-content" className="doc-main min-w-0 flex-1" onClickCapture={onClick}>
             <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-8 pb-24 md:px-16 md:pt-14">
+              {doc.icon && (
+                <div className="mb-3 inline-flex size-11 items-center justify-center rounded-xl border border-line-subtle bg-surface shadow-2xs">
+                  <NodeIcon icon={doc.icon} type="doc" size={26} />
+                </div>
+              )}
               <h1 className="mt-0 mb-2 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink md:text-[40px]" style={{ fontFamily: 'var(--prose-font)' }}>
                 {untitled(doc.title)}
               </h1>
-              <div className="mb-8 flex items-center gap-3 text-[12px] text-ink-4">
+              <div className="mb-8 flex flex-wrap items-center gap-2 text-[12px] text-ink-4">
                 <time dateTime={new Date(doc.updated_at).toISOString()}>更新于 {formatTime(doc.updated_at)}</time>
+                {(doc.tags ?? []).map((t) => (
+                  <span key={t} className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                    #{t}
+                  </span>
+                ))}
               </div>
               {(!isEmptyDoc || !hasChildren) && <ShareMarkdownView key={doc.id} markdown={doc.markdown} shareToken={token} />}
 
               {hasChildren && (
                 <section
                   aria-label="子页面目录"
-                  className={cn(isEmptyDoc ? 'mt-2' : 'mt-14 border-t border-line-subtle pt-6')}
+                  className={cn('qj-no-print', isEmptyDoc ? 'mt-2' : 'mt-14 border-t border-line-subtle pt-6')}
                 >
                   <div className="mb-3 flex items-center gap-2">
                     <IconCards width={14} height={14} className="shrink-0 text-ink-3" />
@@ -353,7 +540,9 @@ function SharedDoc({
                           to={`/s/${token}/${child.id}`}
                           className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
                         >
-                          <RowIcon accent={child.type === 'table'}>{child.type === 'table' ? <IconTable /> : <IconDoc />}</RowIcon>
+                          <RowIcon accent={child.type === 'table'}>
+                            <NodeIcon icon={child.icon} type={child.type} />
+                          </RowIcon>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</div>
                             <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
@@ -371,7 +560,7 @@ function SharedDoc({
               )}
 
               {(prevDoc || nextDoc) && (
-                <nav aria-label="上下篇文档导航" className="mt-16 grid gap-3 border-t border-line-subtle pt-6 sm:grid-cols-2">
+                <nav aria-label="上下篇文档导航" className="qj-no-print mt-16 grid gap-3 border-t border-line-subtle pt-6 sm:grid-cols-2">
                   {prevDoc ? (
                     <Link
                       to={`/s/${token}/${prevDoc.id}`}
@@ -411,11 +600,13 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
   const { docId: paramDocId } = useParams()
   const navigate = useNavigate()
   const [nodes, setNodes] = useState<PublicNode[] | null>(null)
+  const [homeDoc, setHomeDoc] = useState<PublicDoc | null>(null)
   const [error, setError] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set())
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [filter, setFilter] = useState('')
 
   useEffect(() => {
@@ -424,6 +615,37 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
       .then(setNodes)
       .catch((e) => setError(e.message))
   }, [token])
+
+  useEffect(() => {
+    const homeId = info.home_doc_id || info.repo?.home_doc_id
+    if (!homeId) {
+      setHomeDoc(null)
+      return
+    }
+    let alive = true
+    shareApi
+      .doc(token, homeId)
+      .then((d) => {
+        if (alive) setHomeDoc(d)
+      })
+      .catch(() => {
+        if (alive) setHomeDoc(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [token, info.home_doc_id, info.repo?.home_doc_id])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const repoName = info.repo?.name ?? (info.title || (info.type === 'repo' ? '未命名知识库' : '无标题文档'))
   const allowIndexing = Boolean(info.allow_indexing)
@@ -436,7 +658,11 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
   const rootNodeId = info.type === 'node' ? info.doc_id : undefined
   const effectiveDocId = paramDocId ?? rootNodeId
   const isRootTarget = Boolean(rootNodeId && effectiveDocId === rootNodeId && !ids.has(rootNodeId))
-  const current = isRootTarget ? ({ id: rootNodeId!, parent_id: null, type: (info.node_type === 'table' ? 'table' : 'doc'), title: repoName, sort: 0, updated_at: 0 } as PublicNode) : effectiveDocId ? nodes?.find((n) => n.id === effectiveDocId) : undefined
+  const current = isRootTarget
+    ? ({ id: rootNodeId!, parent_id: null, type: info.node_type === 'table' ? 'table' : 'doc', title: repoName, sort: 0, updated_at: 0 } as PublicNode)
+    : effectiveDocId
+      ? nodes?.find((n) => n.id === effectiveDocId)
+      : undefined
 
   useEffect(() => {
     setSidebarOpen(false)
@@ -524,7 +750,6 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
     const children = kids.get(n.id) ?? []
     const open = Boolean(trimmedFilter) || !collapsed.has(n.id)
     const active = n.id === effectiveDocId
-    const Icon = n.type === 'table' ? IconTable : IconDoc
     return (
       <div
         key={n.id}
@@ -569,7 +794,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         >
           <IconChevron width={13} height={13} />
         </button>
-        <Icon width={15} height={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
+        <NodeIcon icon={n.icon} type={n.type} size={15} className={cn('shrink-0', active ? 'text-ink' : 'text-ink-3')} />
         <span className="min-w-0 flex-1 truncate pl-1">{nodeTitle(n)}</span>
       </div>
     )
@@ -600,7 +825,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           </button>
         )}
         <Link to={`${base}/${n.id}`} className="flex min-w-0 flex-1 items-center gap-3 self-stretch">
-          <span className="shrink-0 text-ink-3 [&>svg]:size-[15px]">{n.type === 'table' ? <IconTable /> : <IconDoc />}</span>
+          <NodeIcon icon={n.icon} type={n.type} size={15} className="shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate font-medium group-hover:text-accent">{nodeTitle(n)}</span>
           {childCount > 0 && (
             <span className="tabular shrink-0 rounded-full bg-inset px-2 py-0.5 text-[11px] font-normal text-ink-3 max-sm:hidden">
@@ -625,6 +850,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
       onMenu={() => setSidebarOpen(true)}
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={() => setSidebarCollapsed(false)}
+      onOpenSearch={() => setSearchOpen(true)}
     >
       {extra}
     </ShareHeader>
@@ -655,9 +881,19 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           </IconButton>
         </div>
 
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          className="mx-2.5 mb-2 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_76%,transparent)] px-2.5 text-[12px] text-ink-3 transition-colors hover:border-line hover:bg-surface hover:text-ink"
+        >
+          <IconSearch width={13} height={13} className="shrink-0 text-ink-4" />
+          <span className="flex-1 text-left">全文搜索…</span>
+          <Kbd keys={['Ctrl', 'K']} className="max-md:hidden" />
+        </button>
+
         {(nodes?.length ?? 0) > 5 && (
           <div className="mx-2.5 mb-2 flex h-7.5 shrink-0 items-center gap-1.5 rounded-md border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_65%,transparent)] px-2 text-[12px] focus-within:border-line-strong focus-within:bg-surface">
-            <IconSearch width={12} height={12} className="shrink-0 text-ink-4" />
+            <IconDoc width={12} height={12} className="shrink-0 text-ink-4" />
             <input
               value={filter}
               aria-label="筛选分享目录"
@@ -745,6 +981,22 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
                   </div>
                 </div>
               </section>
+
+              {homeDoc && (
+                <section aria-label="知识库导读首页" className="mt-8 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-8">
+                  <div className="mb-4 flex items-center justify-between gap-2 border-b border-line-subtle pb-3">
+                    <div className="flex items-center gap-2">
+                      <NodeIcon icon={homeDoc.icon} type="doc" size={16} className="text-accent" />
+                      <h2 className="m-0 text-[15px] font-semibold text-ink">{untitled(homeDoc.title)}</h2>
+                    </div>
+                    <Link to={`${base}/${homeDoc.id}`} className="text-[12px] text-accent hover:underline">
+                      单独打开 →
+                    </Link>
+                  </div>
+                  <ShareMarkdownView markdown={homeDoc.markdown} shareToken={token} />
+                </section>
+              )}
+
               <h2 className="mt-8 mb-3 text-[13.5px] font-semibold text-ink">目录</h2>
               {error && <EmptyState title="目录加载失败">{error}</EmptyState>}
               <div className="overflow-hidden rounded-xl border border-line-subtle bg-surface shadow-card" ref={tocWin.listRef}>
@@ -757,6 +1009,8 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
           </>
         )}
       </div>
+
+      {searchOpen && <ShareSearchModal token={token} repoName={repoName} onClose={() => setSearchOpen(false)} />}
     </div>
   )
 }

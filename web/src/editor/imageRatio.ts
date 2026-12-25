@@ -7,7 +7,7 @@
 // This runs on the parsed markdown and keeps an alt only when it looks like a ratio Milkdown
 // wrote itself (a decimal within a sane range); any other alt becomes the default ratio of 1.
 
-import { $remark } from '@milkdown/kit/utils'
+import { $remark } from '@milkdown/utils'
 
 interface MdNode {
   type: string
