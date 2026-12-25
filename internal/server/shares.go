@@ -447,11 +447,18 @@ func (s *Server) shareSig(sh *Share, exp string) string {
 	return s.sign("share|" + sh.Token + "|" + sh.passwordHash + "|" + exp)
 }
 
+func shareCookieName(token string) string {
+	return shareCookie + "_" + token
+}
+
 func (s *Server) shareAuthorized(r *http.Request, sh *Share) bool {
 	if !sh.HasPassword || s.isAdmin(r) {
 		return true
 	}
-	c, err := r.Cookie(shareCookie)
+	c, err := r.Cookie(shareCookieName(sh.Token))
+	if err != nil {
+		c, err = r.Cookie(shareCookie)
+	}
 	if err != nil {
 		return false
 	}
@@ -497,9 +504,9 @@ func (s *Server) shareAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := strconv.FormatInt(exp.Unix(), 10)
 	http.SetCookie(w, &http.Cookie{
-		Name:     shareCookie,
+		Name:     shareCookieName(sh.Token),
 		Value:    payload + "." + s.shareSig(sh, payload),
-		Path:     "/api/s/" + sh.Token,
+		Path:     "/",
 		Expires:  exp,
 		HttpOnly: true,
 		Secure:   s.isSecure(r),
