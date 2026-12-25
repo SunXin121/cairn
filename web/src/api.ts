@@ -1,5 +1,6 @@
 import { emitAppEvent } from './events'
-import type { HistoryEntry, Op, TableData } from './table/types'
+import { broadcastLocalSync, CLIENT_ID } from './sync/realtime'
+import type { HistoryEntry, Op, Rec, TableData, ViewConfig, SortRule } from './table/types'
 
 export interface Repo {
   id: string
@@ -71,6 +72,7 @@ export interface TableSummary {
 
 export interface SearchHit extends RecentDoc {
   snippet: string
+  table_id?: string
   record_id?: string
   record_title?: string
 }
@@ -134,10 +136,11 @@ export interface PublicSearchHit {
   title: string
   icon?: string
   tags?: string[]
-  type: NodeType
+  type: NodeType | 'record_doc'
   path?: string
   snippet: string
   updated_at: number
+  table_id?: string
   record_id?: string
   record_title?: string
 }
@@ -201,8 +204,10 @@ export interface NodeRef {
   id: string
   repo_id: string
   repo_name: string
-  type: 'doc' | 'table'
+  type: 'doc' | 'table' | 'record_doc'
   title: string
+  table_id?: string
+  record_id?: string
   updated_at: number
 }
 
@@ -219,6 +224,9 @@ export interface Backlink {
   id: string
   repo_id: string
   repo_name: string
+  type?: string
+  table_id?: string
+  record_id?: string
   title: string
   updated_at: number
   snippet: string
@@ -247,9 +255,12 @@ export class ApiError extends Error {
 export const authEvents = new EventTarget()
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (method !== 'GET' && method !== 'HEAD') headers['X-Client-ID'] = CLIENT_ID
   const res = await fetch(url, {
     method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: 'same-origin',
   })
@@ -282,18 +293,33 @@ export const api = {
   deleteRepo: (id: string) => request('DELETE', `/api/repos/${id}`),
   tree: (repoId: string) => request<TreeNode[]>('GET', `/api/repos/${repoId}/tree`),
 
-  createNode: (repo_id: string, parent_id: string | null, type: NodeType, title = '', markdown?: string) =>
-    request<TreeNode>('POST', '/api/nodes', { repo_id, parent_id, type, title, markdown }),
+  createNode: async (repo_id: string, parent_id: string | null, type: NodeType, title = '', markdown?: string) => {
+    const n = await request<TreeNode>('POST', '/api/nodes', { repo_id, parent_id, type, title, markdown })
+    broadcastLocalSync({ type: 'tree.changed', repo_id })
+    return n
+  },
   /** Renames a node; with `prev`, editors showing links to it follow (see Editor.tsx). */
   renameNode: async (id: string, title: string, prev?: { type: NodeType; title: string }) => {
     const n = await request<TreeNode>('PATCH', `/api/nodes/${id}`, { title })
     if (prev && prev.title !== n.title)
       emitAppEvent('qj-node-renamed', { id, type: prev.type, from: prev.title, to: n.title })
+    broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })
     return n
   },
-  moveNode: (id: string, parent_id: string | null, sort?: number, repo_id?: string) =>
-    request('POST', `/api/nodes/${id}/move`, { parent_id, ...(sort !== undefined ? { sort } : {}), ...(repo_id ? { repo_id } : {}) }),
-  duplicateNode: (id: string) => request<TreeNode>('POST', `/api/nodes/${id}/duplicate`),
+  moveNode: async (id: string, parent_id: string | null, sort?: number, repo_id?: string) => {
+    const res = await request('POST', `/api/nodes/${id}/move`, {
+      parent_id,
+      ...(sort !== undefined ? { sort } : {}),
+      ...(repo_id ? { repo_id } : {}),
+    })
+    if (repo_id) broadcastLocalSync({ type: 'tree.changed', repo_id })
+    return res
+  },
+  duplicateNode: async (id: string) => {
+    const n = await request<TreeNode>('POST', `/api/nodes/${id}/duplicate`)
+    broadcastLocalSync({ type: 'tree.changed', repo_id: n.repo_id })
+    return n
+  },
   deleteNode: (id: string) => request('DELETE', `/api/nodes/${id}`),
   findNodes: (q: string) => request<NodeRef[]>('GET', `/api/nodes/find?q=${encodeURIComponent(q)}`),
   backlinks: (id: string) => request<Backlink[]>('GET', `/api/nodes/${id}/backlinks`),
@@ -317,7 +343,11 @@ export const api = {
       force?: boolean
       snapshot?: boolean
     },
-  ) => request<{ updated_at: number; title: string; icon?: string; tags?: string[] }>('PUT', `/api/docs/${id}`, body),
+  ) =>
+    request<{ updated_at: number; title: string; rev?: number; icon?: string; tags?: string[] }>('PUT', `/api/docs/${id}`, body).then((r) => {
+      broadcastLocalSync({ type: 'doc.updated', doc_id: id, title: r.title, updated_at: r.updated_at, rev: r.rev })
+      return r
+    }),
   tags: (repoId?: string) =>
     request<{ tags: TagCount[] } | TagCount[]>('GET', `/api/tags${repoId ? `?repo_id=${encodeURIComponent(repoId)}` : ''}`).then((r) =>
       Array.isArray(r) ? r : (r?.tags ?? []),
@@ -328,7 +358,41 @@ export const api = {
 
   tables: () => request<TableSummary[]>('GET', '/api/tables'),
   table: (id: string) => request<TableData>('GET', `/api/tables/${id}`),
-  tableOps: (id: string, ops: Op[]) => request<{ updated_at: number }>('POST', `/api/tables/${id}/ops`, { ops }),
+  tableOps: (id: string, payload: Op[] | { batch_id?: string; base_rev?: number; ops: Op[] }) => {
+    const body = Array.isArray(payload) ? { ops: payload } : payload
+    return request<{ ok?: boolean; rev?: number; dedup?: boolean; updated_at?: number }>('POST', `/api/tables/${id}/ops`, body).then((res) => {
+      broadcastLocalSync({
+        type: 'table.ops',
+        table_id: id,
+        rev: res.rev,
+        batch_id: body.batch_id,
+        ops: body.ops,
+      })
+      return res
+    })
+  },
+  queryTable: (
+    id: string,
+    query: { view_id?: string; where_expr?: string; filter?: ViewConfig['filter']; sorts?: SortRule[]; offset?: number; limit?: number },
+  ) =>
+    request<{ total: number; records: Rec[]; computed?: Record<string, Record<string, any>> }>(
+      'POST',
+      `/api/tables/${encodeURIComponent(id)}/query`,
+      query,
+    ),
+  initRecordDoc: (tableId: string, recordId: string, markdown?: string) =>
+    request<Doc>(
+      'POST',
+      `/api/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/doc`,
+      markdown !== undefined ? { markdown } : {},
+    ).then((doc) => {
+      broadcastLocalSync({
+        type: 'table.ops',
+        table_id: tableId,
+        record_doc: { record_id: recordId, doc_id: doc.id },
+      })
+      return doc
+    }),
   recordHistory: (id: string, rec: string, before?: number) =>
     request<{ entries: HistoryEntry[]; more: boolean }>('GET', `/api/tables/${id}/records/${rec}/history${before ? `?before=${before}` : ''}`),
 
@@ -424,8 +488,22 @@ export const shareApi = {
   },
 }
 
-/** Path of a node's page in the admin UI. */
-export const nodePath = (n: { id: string; repo_id: string; type?: string }) => `/r/${n.repo_id}/${n.type === 'table' ? 't' : 'd'}/${n.id}`
+/** Path of a node's page in the admin UI (including `record_doc` -> table `?record=<id>`). */
+export const nodePath = (n: {
+  id: string
+  repo_id: string
+  type?: string
+  table_id?: string
+  record_id?: string
+}) => {
+  if (n.table_id && n.record_id) {
+    return `/r/${n.repo_id}/t/${n.table_id}?record=${encodeURIComponent(n.record_id)}`
+  }
+  if (n.type === 'table' && n.record_id) {
+    return `/r/${n.repo_id}/t/${n.id}?record=${encodeURIComponent(n.record_id)}`
+  }
+  return `/r/${n.repo_id}/${n.type === 'table' ? 't' : 'd'}/${n.id}`
+}
 
 let configP: Promise<ClientConfig> | null = null
 export function getConfig() {
@@ -454,6 +532,7 @@ export function uploadFile(file: Blob, name?: string, onProgress?: (ratio: numbe
     fd.append('file', file, name ?? (file instanceof File ? file.name : 'file'))
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/files')
+    xhr.setRequestHeader('X-Client-ID', CLIENT_ID)
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
     xhr.onload = () => {
       let data: any = null

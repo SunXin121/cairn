@@ -13,6 +13,7 @@ import RepoHome from './pages/RepoHome'
 import Trash from './pages/Trash'
 import { setPageMeta } from './seo'
 import { StoreProvider, useStore, useStoreUI } from './store'
+import { startRealtimeStream, stopRealtimeStream } from './sync/realtime'
 
 const DocPage = lazy(() => import('./pages/DocPage'))
 const TablePage = lazy(() => import('./pages/TablePage'))
@@ -112,6 +113,14 @@ function AuthGate() {
     authEvents.addEventListener('unauthorized', onUnauth)
     return () => authEvents.removeEventListener('unauthorized', onUnauth)
   }, [])
+
+  useEffect(() => {
+    if (state === 'in') {
+      startRealtimeStream()
+      return () => stopRealtimeStream()
+    }
+    stopRealtimeStream()
+  }, [state])
 
   if (state === 'loading') return <Loading className="min-h-dvh" />
   if (location.pathname === '/login') {

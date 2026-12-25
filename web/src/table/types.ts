@@ -216,6 +216,7 @@ export interface Rec {
   id: string
   seq: number
   data: Record<string, any>
+  doc_id?: string
   sort: number
   created_at: number
   updated_at: number
@@ -226,6 +227,7 @@ export interface TableData {
   repo_id?: string
   parent_id?: string | null
   title: string
+  rev?: number
   updated_at: number
   fields: Field[]
   views: View[]
@@ -258,6 +260,7 @@ export interface HistoryChange {
 export interface HistoryEntry {
   id: number
   action: 'create' | 'update' | 'delete' | 'restore'
+  actor?: string
   changes: HistoryChange[]
   created_at: number
   updated_at: number

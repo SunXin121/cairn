@@ -1,4 +1,4 @@
-/* ---------- Feishu-style record detail drawer ---------- */
+/* ---------- 3-Mode Notion-style Record Workspace (`drawer` | `modal` | `full`) ---------- */
 .bt-sheet-backdrop {
   position: fixed;
   inset: 0;
@@ -8,15 +8,73 @@
   background: var(--c-overlay-soft);
   animation: qj-fade 0.15s ease-out;
 }
+.bt-sheet-backdrop.mode-modal {
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+.bt-sheet-backdrop.mode-full {
+  justify-content: stretch;
+  align-items: stretch;
+}
 .bt-sheet {
   display: flex;
   flex-direction: column;
-  width: min(580px, 100vw);
+  width: min(640px, 100vw);
   height: 100%;
   background: var(--c-panel);
   border-left: 1px solid var(--c-border);
   box-shadow: var(--shadow-modal);
   animation: bt-slide 0.2s var(--ease-out);
+}
+.bt-sheet.mode-modal {
+  width: min(920px, calc(100vw - 24px));
+  height: min(88dvh, 920px);
+  border: 1px solid var(--c-border);
+  border-radius: 14px;
+  overflow: hidden;
+  animation: qj-modal 0.18s var(--ease-out);
+}
+.bt-sheet.mode-full {
+  width: 100vw;
+  height: 100dvh;
+  border-left: 0;
+  animation: qj-fade 0.14s ease-out;
+}
+.bt-sheet-layout-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+  padding: 2px;
+  border: 1px solid var(--c-border);
+  border-radius: 7px;
+  background: var(--c-surface);
+}
+.bt-sheet-layout-seg > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--c-text-3);
+  transition: background-color 0.12s, color 0.12s;
+}
+.bt-sheet-layout-seg > button:hover {
+  color: var(--c-text);
+}
+.bt-sheet-layout-seg > button.active {
+  background: var(--c-panel);
+  color: var(--c-text);
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 639px) {
+  .bt-sheet-layout-seg {
+    display: none;
+  }
 }
 @keyframes bt-slide {
   from {
@@ -51,10 +109,133 @@
 .bt-sheet-body {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px calc(32px + var(--safe-b));
+  padding: 20px 24px calc(40px + var(--safe-b));
+}
+.bt-sheet-content {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.bt-sheet.mode-full .bt-sheet-content {
+  max-width: 880px;
+  margin: 0 auto;
+  padding-top: 12px;
+}
+.bt-sheet-props-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bt-sheet-props-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 8px;
+  margin-left: -6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-3);
+  transition: background-color 0.12s, color 0.12s;
+}
+.bt-sheet-props-toggle:hover {
+  background: var(--c-hover);
+  color: var(--c-text-2);
+}
+.bt-sheet-props-hint {
+  font-weight: 400;
+  opacity: 0.75;
+}
+.bt-sheet-props-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (min-width: 720px) {
+  .bt-sheet-fields.wide-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 20px;
+  }
+}
+
+/* Record Embedded Markdown Document Workspace */
+.bt-record-doc {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bt-record-doc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+.bt-record-doc-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.bt-record-doc-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 1px dashed var(--c-border-strong);
+  border-radius: 10px;
+  background: var(--c-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+.bt-record-doc-placeholder:hover:not(:disabled) {
+  border-color: var(--bt-blue);
+  background: var(--c-hover);
+}
+.bt-record-doc-surface {
+  min-height: 180px;
+}
+.bt-record-doc-surface .ink-editor.compact .ProseMirror {
+  min-height: 180px;
+}
+
+/* Record doc micro-indicator on Kanban / Gallery / Mobile cards */
+.bt-doc-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent-softer, rgba(59, 130, 246, 0.12));
+  color: var(--bt-blue);
+  vertical-align: -1px;
+}
+
+/* AI / MCP history actor badge */
+.bt-history-actor {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-softer, rgba(59, 130, 246, 0.12));
+  color: var(--bt-blue);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
 }
 .bt-sheet-hero {
   display: flex;

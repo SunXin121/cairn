@@ -44,6 +44,8 @@ import {
 import SourceEditor, { type SourceEditorHandle } from '../editor/SourceEditor'
 import { setPageMeta } from '../seo'
 import { childrenMap, nodeTitle, useStore } from '../store'
+import { merge3 } from '../sync/diff3'
+import { onDocUpdated } from '../sync/realtime'
 import { toggleFullWidth, useFullWidth } from '../theme'
 
 const DiffView = lazy(() => import('../components/DiffView'))
@@ -237,10 +239,37 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
           })
           setStatus(dirty.current ? 'dirty' : 'saved')
         })
-        .catch((e) => {
+        .catch(async (e) => {
           dirty.current = true
-          if (e instanceof ApiError && e.status === 409) setStatus('conflict')
-          else {
+          if (e instanceof ApiError && e.status === 409) {
+            try {
+              const remote = await api.doc(docId)
+              if (!active.current) return
+              const m = merge3(savedMd.current, getMd.current(), remote.markdown)
+              if (!m.conflict) {
+                savedMd.current = remote.markdown
+                savedTitle.current = remote.title
+                base.current = remote.content_updated_at
+                md.current = m.merged
+                getMd.current = () => m.merged
+                setLivePreviewMd(m.merged)
+                setHeadings(parseHeadings(m.merged))
+                setStats(m.merged)
+                setMountKey((k) => k + 1)
+                dirty.current = m.merged !== remote.markdown || titleRef.current !== remote.title
+                toast('已自动合并外部更新')
+                if (dirty.current) {
+                  timer.current = window.setTimeout(() => void save(), 150)
+                } else {
+                  setStatus('saved')
+                }
+                return
+              }
+            } catch {
+              /* fall through to conflict banner */
+            }
+            setStatus('conflict')
+          } else {
             setStatus('error')
             timer.current = window.setTimeout(() => save(), 5000)
           }
@@ -354,6 +383,92 @@ function DocPageInstance({ repoId, docId }: { repoId: string; docId: string }) {
       if (dirty.current && statusRef.current !== 'conflict') save()
     }
   }, [save, editMode, switchEditMode])
+
+  // Live SSE / Cross-tab `doc.updated` subscription with 3-way line merge (`merge3`)
+  useEffect(() => {
+    return onDocUpdated(async (ev) => {
+      if (ev.doc_id !== docId || !active.current || deleted.current) return
+      if (ev.updated_at && ev.updated_at <= base.current && !dirty.current) return
+      while (saving.current) await saving.current
+      if (!active.current || deleted.current) return
+
+      try {
+        const remote = await api.doc(docId)
+        if (!active.current || deleted.current) return
+
+        // Sync metadata if changed externally
+        if (remote.icon !== undefined && remote.icon !== metaRef.current.icon) {
+          setDocIcon(remote.icon)
+          metaRef.current.icon = remote.icon
+        }
+        if (remote.tags && JSON.stringify(remote.tags) !== JSON.stringify(metaRef.current.tags)) {
+          setDocTags(remote.tags)
+          metaRef.current.tags = remote.tags
+        }
+        if (remote.properties && JSON.stringify(remote.properties) !== JSON.stringify(metaRef.current.properties)) {
+          setDocProps(remote.properties)
+          metaRef.current.properties = remote.properties
+        }
+
+        if (!dirty.current) {
+          if (remote.markdown === savedMd.current && remote.title === savedTitle.current) {
+            base.current = remote.content_updated_at
+            return
+          }
+          const scrollY = window.scrollY
+          setDoc(remote)
+          setTitle(remote.title)
+          titleRef.current = remote.title
+          md.current = remote.markdown
+          getMd.current = () => remote.markdown
+          savedMd.current = remote.markdown
+          savedTitle.current = remote.title
+          base.current = remote.content_updated_at
+          setSavedAt(remote.content_updated_at)
+          setLivePreviewMd(remote.markdown)
+          setHeadings(parseHeadings(remote.markdown))
+          setStats(remote.markdown)
+          setMountKey((k) => k + 1)
+          requestAnimationFrame(() => window.scrollTo(0, scrollY))
+          return
+        }
+
+        // Local has unsaved edits: run 3-way line merge against `savedMd.current`
+        const localNow = getMd.current()
+        const m = merge3(savedMd.current, localNow, remote.markdown)
+        if (!m.conflict) {
+          const scrollY = window.scrollY
+          savedMd.current = remote.markdown
+          savedTitle.current = remote.title
+          base.current = remote.content_updated_at
+          if (titleRef.current === doc?.title && remote.title !== titleRef.current) {
+            setTitle(remote.title)
+            titleRef.current = remote.title
+          }
+          md.current = m.merged
+          getMd.current = () => m.merged
+          setLivePreviewMd(m.merged)
+          setHeadings(parseHeadings(m.merged))
+          setStats(m.merged)
+          if (m.merged !== localNow) {
+            setMountKey((k) => k + 1)
+            requestAnimationFrame(() => window.scrollTo(0, scrollY))
+          }
+          dirty.current = m.merged !== remote.markdown || titleRef.current !== remote.title
+          toast('已自动合并外部更新')
+          if (dirty.current) {
+            void save()
+          } else {
+            setStatus('saved')
+          }
+        } else {
+          setStatus('conflict')
+        }
+      } catch {
+        /* ignore transient fetch failure */
+      }
+    })
+  }, [docId, doc?.title, save, setStatus])
 
   useEffect(() => {
     if (doc) setPageMeta({ title: `${title.trim() || '无标题文档'} - Cairn` })

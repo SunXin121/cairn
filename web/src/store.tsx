@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type RecentDoc, type Repo, type TreeNode } from './api'
+import { onDocUpdated, onTreeChanged } from './sync/realtime'
 
 const COLLAPSED_KEY = 'qj.sidebarCollapsed'
 const WIDTH_KEY = 'qj.sidebarWidth'
@@ -57,6 +58,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [sidebarResizing, setSidebarResizing] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const treeRequest = useRef(0)
+  const treeRepoIdRef = useRef<string | null>(null)
+  treeRepoIdRef.current = treeRepoId
 
   useEffect(() => {
     document.documentElement.style.setProperty('--side-w', `${sidebarWidth}px`)
@@ -140,6 +143,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setPins((p) => p.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
     }
   }, [])
+
+  // Live SSE & cross-tab synchronization for sidebar tree, repo counts, and remote doc renames
+  useEffect(() => {
+    const offTree = onTreeChanged((ev) => {
+      loadRepos().catch(() => {})
+      loadPins().catch(() => {})
+      if (ev.repo_id && ev.repo_id === treeRepoIdRef.current) {
+        loadTree(ev.repo_id).catch(() => {})
+      }
+    })
+    const offDoc = onDocUpdated((ev) => {
+      if (ev.title !== undefined) {
+        patchNode(ev.doc_id, { title: ev.title, ...(ev.updated_at ? { updated_at: ev.updated_at } : {}) })
+      }
+    })
+    return () => {
+      offTree()
+      offDoc()
+    }
+  }, [loadRepos, loadPins, loadTree, patchNode])
 
   const value = useMemo(
     () => ({

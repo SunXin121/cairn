@@ -28,6 +28,7 @@ export interface IndexData {
   checked?: boolean
   anyChecked?: boolean
   rowHovered?: boolean
+  hasDoc?: boolean
 }
 
 /** Hit-test zones inside the 76px index column: [0..GRIP_W] drag, [GRIP_W..CHECK_END] checkbox, [CHECK_END..INDEX_W] expand. */
@@ -483,7 +484,7 @@ export const indexRenderer: CustomRenderer<IndexCell> = {
   needsHoverPosition: true,
   draw: (args, cell) => {
     const { ctx, rect, theme, hoverAmount, hoverX } = args
-    const { n, grip, checked, anyChecked, rowHovered } = cell.data
+    const { n, grip, checked, anyChecked, rowHovered, hasDoc } = cell.data
     const cy = rect.y + rect.height / 2
     const active = hoverAmount > 0.05 || !!rowHovered || !!checked || !!anyChecked
     ctx.textBaseline = 'middle'
@@ -492,7 +493,21 @@ export const indexRenderer: CustomRenderer<IndexCell> = {
 
     if (!active) {
       ctx.fillStyle = theme.textLight
-      ctx.fillText(String(n), rect.x + rect.width / 2 - 2, cy)
+      ctx.fillText(String(n), hasDoc ? rect.x + 28 : rect.x + rect.width / 2 - 2, cy)
+      if (hasDoc) {
+        const dx = rect.x + 56
+        ctx.save()
+        ctx.strokeStyle = palette.accent
+        ctx.lineWidth = 1.25
+        ctx.beginPath()
+        roundedRect(ctx, dx - 4.5, cy - 5.5, 9, 11, 1.8)
+        ctx.moveTo(dx - 2.3, cy - 1.5)
+        ctx.lineTo(dx + 2.3, cy - 1.5)
+        ctx.moveTo(dx - 2.3, cy + 1.8)
+        ctx.lineTo(dx + 1.2, cy + 1.8)
+        ctx.stroke()
+        ctx.restore()
+      }
       ctx.textAlign = 'start'
       return true
     }
@@ -528,7 +543,7 @@ export const indexRenderer: CustomRenderer<IndexCell> = {
         roundedRect(ctx, ex - 11, cy - 10, 22, 20, 5)
         ctx.fill()
       }
-      ctx.strokeStyle = expHover ? palette.accent : theme.textMedium
+      ctx.strokeStyle = expHover || hasDoc ? palette.accent : theme.textMedium
       ctx.lineWidth = 1.45
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'

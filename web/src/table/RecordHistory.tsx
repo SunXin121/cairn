@@ -73,10 +73,19 @@ const ACTION: Record<HistoryEntry['action'], string> = {
 
 function HistoryItem({ entry, table }: { entry: HistoryEntry; table: TableData }) {
   const one = entry.action === 'update' && entry.changes.length === 1 ? entry.changes[0] : undefined
+  const isMcp = Boolean(entry.actor && (entry.actor === 'mcp' || entry.actor.startsWith('mcp:')))
+  const mcpName = entry.actor?.startsWith('mcp:') ? entry.actor.slice(4).trim() : ''
   return (
     <li className={'bt-history-item ' + entry.action}>
       <div className="bt-history-head">
-        <span className="bt-history-action">{one ? <>修改了「{fieldOf(table, one).name}」</> : ACTION[entry.action]}</span>
+        <span className="bt-history-action">
+          {one ? <>修改了「{fieldOf(table, one).name}」</> : ACTION[entry.action]}
+          {isMcp && (
+            <span className="bt-history-actor" title={entry.actor}>
+              AI / MCP{mcpName ? ` · ${mcpName}` : ''}
+            </span>
+          )}
+        </span>
         <time title={fmtDateTime(entry.updated_at)}>{formatTime(entry.updated_at)}</time>
       </div>
       {entry.changes.length > 0 && (

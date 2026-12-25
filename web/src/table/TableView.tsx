@@ -1,6 +1,17 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { confirmDialog, openMenu, openPopover, toast } from '../components/dialog'
-import { IconCards, IconClose, IconCopy, IconDown, IconEdit, IconPlus, IconSearch, IconTrash, IconUp } from '../components/icons'
+import {
+  IconCards,
+  IconClose,
+  IconCopy,
+  IconDoc,
+  IconDown,
+  IconEdit,
+  IconPlus,
+  IconSearch,
+  IconTrash,
+  IconUp,
+} from '../components/icons'
 import { activeConds, cellMatches, cellValue, displayText, primaryField, searchNeedle, viewRecords, visibleFields } from './engine'
 import {
   IconBoard,
@@ -30,6 +41,7 @@ const GridView = lazy(() => import('./GridView'))
 interface Props {
   model: TableModel
   readOnly: boolean
+  shareToken?: string
   viewId?: string
   onViewChange?: (id: string) => void
   openRecordId?: string
@@ -52,7 +64,7 @@ export const viewIcon = (t: ViewType) => (
   </span>
 )
 
-export default function TableView({ model, readOnly, viewId, onViewChange, openRecordId, onRecordClosed }: Props) {
+export default function TableView({ model, readOnly, shareToken, viewId, onViewChange, openRecordId, onRecordClosed }: Props) {
   const table = useTable(model)
   const [localView, setLocalView] = useState<string | undefined>(viewId)
   const active: View = table.views.find((v) => v.id === (viewId ?? localView)) ?? table.views[0]
@@ -510,7 +522,18 @@ export default function TableView({ model, readOnly, viewId, onViewChange, openR
         )}
       </div>
 
-      {card && <RecordCard model={model} viewId={active.id} recordId={card.id} list={card.list} readOnly={readOnly} onNavigate={navCard} onClose={closeCard} />}
+      {card && (
+        <RecordCard
+          model={model}
+          viewId={active.id}
+          recordId={card.id}
+          list={card.list}
+          readOnly={readOnly}
+          shareToken={shareToken}
+          onNavigate={navCard}
+          onClose={closeCard}
+        />
+      )}
     </div>
   )
 }
@@ -559,7 +582,14 @@ function MobileRecordCards({
           <div key={r.id} className="bt-card bt-mobile-card" onClick={() => onOpenRecord(r.id, allIds)}>
             <div className="bt-mobile-card-head">
               <span className="bt-mobile-card-idx">#{idx + 1}</span>
-              <span className={'bt-card-title' + (title ? '' : ' muted')}>{title || '未命名记录'}</span>
+              <span className={'bt-card-title' + (title ? '' : ' muted')}>
+                {title || '未命名记录'}
+                {r.doc_id && (
+                  <span className="bt-doc-indicator" title="包含记录详细文档">
+                    <IconDoc width={11} height={11} />
+                  </span>
+                )}
+              </span>
             </div>
             {cardFields.map((f) => (
               <CardLine key={f.id} field={f} rec={r} />

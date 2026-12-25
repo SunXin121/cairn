@@ -122,23 +122,26 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
   }, [table.title])
 
   useEffect(() => {
+    const disconnect = model.connectRealtime()
+    void model.hydrateOutbox()
     const onUnload = (e: BeforeUnloadEvent) => {
       if (model.pending) {
-        model.flush()
+        void model.flush()
         e.preventDefault()
       }
     }
     const onHide = () => {
-      if (document.visibilityState === 'hidden') model.flush()
+      if (document.visibilityState === 'hidden') void model.flush()
     }
     window.addEventListener('beforeunload', onUnload)
     document.addEventListener('visibilitychange', onHide)
     window.addEventListener('pagehide', onHide)
     return () => {
+      disconnect()
       window.removeEventListener('beforeunload', onUnload)
       document.removeEventListener('visibilitychange', onHide)
       window.removeEventListener('pagehide', onHide)
-      model.flush()
+      void model.flush()
     }
   }, [model])
 
@@ -237,7 +240,14 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
       },
     ])
 
-  const status = sync === 'saving' ? '保存中…' : sync === 'error' ? '保存失败' : `已保存 · ${formatTime(table.updated_at)}`
+  const status =
+    sync === 'saving'
+      ? '保存中…'
+      : sync === 'offline'
+        ? '离线已暂存，联网后自动同步'
+        : sync === 'error'
+          ? '保存失败'
+          : `已保存 · ${formatTime(table.updated_at)}`
 
   return (
     <div className="page table-page">
@@ -259,8 +269,19 @@ function TableScreen({ model, repoId }: { model: TableModel; repoId: string }) {
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
           />
           <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite">
-            <span className={cn('size-1.5 rounded-full', sync === 'saving' ? 'animate-pulse bg-accent' : sync === 'error' ? 'bg-danger' : 'bg-success')} />
-            <span className="max-sm:hidden">{status}</span>
+            <span
+              className={cn(
+                'size-1.5 rounded-full',
+                sync === 'saving'
+                  ? 'animate-pulse bg-accent'
+                  : sync === 'offline'
+                    ? 'animate-pulse bg-warning'
+                    : sync === 'error'
+                      ? 'bg-danger'
+                      : 'bg-success',
+              )}
+            />
+            <span className={cn('max-sm:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
           </span>
         </Crumbs>
         <IconButton

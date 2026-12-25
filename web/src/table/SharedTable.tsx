@@ -50,6 +50,7 @@ export default function SharedTable({ token, tableId, header }: { token: string;
           <TableView
             model={model}
             readOnly
+            shareToken={token}
             viewId={params.get('view') ?? undefined}
             openRecordId={params.get('record') ?? undefined}
             onRecordClosed={() => {
