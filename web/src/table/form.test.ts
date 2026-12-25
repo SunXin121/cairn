@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { PublicFormField } from '../api'
 import {
+  epochMsToHtmlDateTimeLocal,
   evalFormShowIf,
   fromHtmlDateInput,
+  htmlDateTimeLocalToEpochMs,
   initialFormAnswers,
   isWritableFormFieldType,
   resolveFormFields,
@@ -161,10 +163,18 @@ describe('Public Form Configuration, Conditional Visibility (show_if) & Validati
     expect(badEmail.ok).toBe(false)
   })
 
-  it('converts HTML date / datetime-local values cleanly to Cairn date strings', () => {
+  it('converts HTML date / datetime-local values and expires_at epoch timestamps cleanly in local time without UTC drift', () => {
     expect(fromHtmlDateInput('2026-05-01', false)).toBe('2026-05-01')
     expect(fromHtmlDateInput('2026-05-01T14:30', true)).toBe('2026-05-01 14:30')
     expect(toHtmlDateInput('2026-05-01 14:30', true)).toBe('2026-05-01T14:30')
     expect(toHtmlDateInput('2026-05-01', false)).toBe('2026-05-01')
+
+    // Local wall-clock deadline 2026-08-15 19:45:00.000 must round-trip identically without UTC offset shift
+    const localDeadline = new Date(2026, 7, 15, 19, 45, 0, 0).getTime()
+    const htmlStr = epochMsToHtmlDateTimeLocal(localDeadline)
+    expect(htmlStr).toBe('2026-08-15T19:45')
+    expect(htmlDateTimeLocalToEpochMs(htmlStr)).toBe(localDeadline)
+    expect(epochMsToHtmlDateTimeLocal(null)).toBe('')
+    expect(htmlDateTimeLocalToEpochMs('')).toBeNull()
   })
 })
