@@ -1169,6 +1169,21 @@ func remapArbitraryJSONValue(v any, idMap, fieldIDMap map[string]string) any {
 	}
 }
 
+var reRecordQueryParam = regexp.MustCompile(`([?&]record=)([0-9a-z]+)`)
+
+func remapRecordQueryLinks(md string, recordIDMap map[string]string) string {
+	if len(recordIDMap) == 0 || !strings.Contains(md, "record=") {
+		return md
+	}
+	return reRecordQueryParam.ReplaceAllStringFunc(md, func(m string) string {
+		sub := reRecordQueryParam.FindStringSubmatch(m)
+		if newRID, ok := recordIDMap[sub[2]]; ok {
+			return sub[1] + newRID
+		}
+		return m
+	})
+}
+
 func remapTableEmbedsInMarkdown(md string, nodeIDMap, viewIDMap map[string]string) string {
 	remapRef := func(rawJSON string) (string, bool) {
 		var e tableEmbed
@@ -1265,16 +1280,32 @@ func (s *Server) importCairnArchive(
 			recordIDMap[rec.ID] = nr
 			allIDMap[rec.ID] = nr
 		}
+		for _, rd := range sc.RecordDocs {
+			nd := newID()
+			nodeIDMap[rd.DocID] = nd
+			allIDMap[rd.DocID] = nd
+			rw.byPathNode[strings.ToLower(".cairn/record_docs/"+rd.DocID+".md")] = mappedNodeTarget{id: nd, typ: "doc"}
+		}
 	}
 
 	// Pass 1.5: Resolve attachments, vector SVGs, Markdown links/table embeds, and Bitable schemas/records outside transaction.
 	type preparedDoc struct {
 		md string
 	}
+	type preparedRecordDoc struct {
+		newDocID   string
+		newRecID   string
+		title      string
+		icon       string
+		tags       []string
+		properties map[string]any
+		md         string
+	}
 	type preparedTable struct {
-		fields  []Field
-		views   []View
-		records []Record
+		fields     []Field
+		views      []View
+		records    []Record
+		recordDocs []preparedRecordDoc
 	}
 
 	prepDocs := map[string]preparedDoc{}
@@ -1296,7 +1327,7 @@ func (s *Server) importCairnArchive(
 			if fromPath == "" {
 				fromPath = mn.Title + ".md"
 			}
-			prepDocs[newNID] = preparedDoc{md: rw.rewrite(fromPath, rawMD)}
+			prepDocs[newNID] = preparedDoc{md: remapRecordQueryLinks(rw.rewrite(fromPath, rawMD), recordIDMap)}
 
 		case "table":
 			sc := set.cairnTables[mn.ID]
@@ -1367,8 +1398,13 @@ func (s *Server) importCairnArchive(
 
 			remappedRecords := make([]Record, 0, len(sc.Records))
 			for _, rec := range sc.Records {
+				var mappedDocID string
+				if rec.DocID != "" {
+					mappedDocID = nodeIDMap[rec.DocID]
+				}
 				nr := Record{
 					ID:        recordIDMap[rec.ID],
+					DocID:     mappedDocID,
 					Seq:       rec.Seq,
 					Sort:      rec.Sort,
 					CreatedAt: rec.CreatedAt,
@@ -1432,10 +1468,39 @@ func (s *Server) importCairnArchive(
 				nr.Data = encData
 				remappedRecords = append(remappedRecords, nr)
 			}
+
+			remappedRecDocs := make([]preparedRecordDoc, 0, len(sc.RecordDocs))
+			for _, rd := range sc.RecordDocs {
+				newDocID, ok1 := nodeIDMap[rd.DocID]
+				newRecID, ok2 := recordIDMap[rd.RecordID]
+				if !ok1 || !ok2 {
+					continue
+				}
+				rdMD := remapTableEmbedsInMarkdown(rd.Markdown, nodeIDMap, viewIDMap)
+				rdMD = remapRecordQueryLinks(rw.rewrite("record.md", rdMD), recordIDMap)
+				rdTags, _ := normalizeNodeTags(rd.Tags)
+				remappedRecDocs = append(remappedRecDocs, preparedRecordDoc{
+					newDocID:   newDocID,
+					newRecID:   newRecID,
+					title:      rd.Title,
+					icon:       rw.resolveIconRef("", rd.Icon),
+					tags:       rdTags,
+					properties: rd.Properties,
+					md:         rdMD,
+				})
+				// Ensure corresponding record has DocID bound even if sidecar record lacked it
+				for i := range remappedRecords {
+					if remappedRecords[i].ID == newRecID && remappedRecords[i].DocID == "" {
+						remappedRecords[i].DocID = newDocID
+					}
+				}
+			}
+
 			prepTables[newNID] = preparedTable{
-				fields:  remappedFields,
-				views:   remappedViews,
-				records: remappedRecords,
+				fields:     remappedFields,
+				views:      remappedViews,
+				records:    remappedRecords,
+				recordDocs: remappedRecDocs,
 			}
 		}
 	}
@@ -1591,6 +1656,33 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != n
 							return err
 						}
 					}
+					// Insert record_doc nodes BEFORE bt_records so bt_records.doc_id FK is satisfied
+					for _, rd := range pt.recordDocs {
+						rdPropsJSON := "{}"
+						if len(rd.properties) > 0 {
+							if b, merr := json.Marshal(rd.properties); merr == nil {
+								rdPropsJSON = string(b)
+							}
+						}
+						parentTbl := n.ID
+						if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, rev, created_at, updated_at)
+VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`,
+							rd.newDocID, n.RepoID, &parentTbl, rd.title, rd.icon, rdPropsJSON, t, t); err != nil {
+							return err
+						}
+						if len(rd.tags) > 0 {
+							if err := replaceNodeTagsTx(tx, rd.newDocID, rd.tags); err != nil {
+								return err
+							}
+						}
+						if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, rev, updated_at) VALUES(?, ?, 1, ?)`,
+							rd.newDocID, rd.md, t); err != nil {
+							return err
+						}
+						if err := indexDoc(tx, rd.newDocID, rd.title, rd.md, t); err != nil {
+							return err
+						}
+					}
 					for _, rec := range pt.records {
 						ct, ut := rec.CreatedAt, rec.UpdatedAt
 						if ct == 0 {
@@ -1599,8 +1691,13 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != n
 						if ut == 0 {
 							ut = t
 						}
-						if _, err := tx.Exec(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
-							rec.ID, n.ID, rec.Seq, string(rec.Data), rec.Sort, ct, ut); err != nil {
+						var docIDPtr *string
+						if rec.DocID != "" {
+							cp := rec.DocID
+							docIDPtr = &cp
+						}
+						if _, err := tx.Exec(`INSERT INTO bt_records(id, table_node_id, doc_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+							rec.ID, n.ID, docIDPtr, rec.Seq, string(rec.Data), rec.Sort, ct, ut); err != nil {
 							return err
 						}
 					}
@@ -1642,6 +1739,7 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != n
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(repoID, s.clientID(r, ""))
 	writeJSON(w, http.StatusCreated, res)
 }
 
@@ -1845,6 +1943,7 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, minPinSort-float
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(repoID, s.clientID(r, ""))
 	writeJSON(w, http.StatusCreated, res)
 }
 

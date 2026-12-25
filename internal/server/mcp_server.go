@@ -267,7 +267,7 @@ func mcpToolCatalog() []mcpToolDef {
 	rw := map[string]any{"readOnlyHint": false, "destructiveHint": false}
 	tr := map[string]any{"readOnlyHint": false, "destructiveHint": true}
 
-	return []mcpToolDef{
+	return append([]mcpToolDef{
 		{
 			Name:        "search",
 			Description: "全文搜索 Cairn 中的文档与多维表格，返回匹配的 ID、标题、所属知识库、摘要片段与链接。",
@@ -473,7 +473,7 @@ func mcpToolCatalog() []mcpToolDef {
 				"required": []string{"kind", "id"},
 			},
 		},
-	}
+	}, mcpTableToolCatalog()...)
 }
 
 func sliceBoundedLines(md string, offsetLine, maxLines int) (chunk string, startLine, endLine, totalLines int, hasMore bool, nextOffset *int) {
@@ -535,7 +535,11 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage("{}")
 	}
+	if res, handled := s.executeMCPTableTool(r, grant, name, rawArgs); handled {
+		return res, 0, ""
+	}
 	origin := s.requestOrigin(r)
+	cid := s.clientID(r, "mcp")
 
 	switch name {
 	case "search":
@@ -569,6 +573,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 			ID          string   `json:"id"`
 			Title       string   `json:"title"`
 			Type        string   `json:"type"`
+			TableID     string   `json:"table_id,omitempty"`
 			Tags        []string `json:"tags,omitempty"`
 			RepoID      string   `json:"repo_id"`
 			RepoName    string   `json:"repo_name"`
@@ -582,10 +587,14 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 		cleanHL := strings.NewReplacer("\x01", "", "\x02", "")
 		for _, h := range hits {
 			seg := "d"
+			targetID := h.ID
 			if h.Type == "table" {
 				seg = "t"
+			} else if h.Type == "record_doc" && h.TableID != "" {
+				seg = "t"
+				targetID = h.TableID
 			}
-			itemURL := fmt.Sprintf("%s/r/%s/%s/%s", origin, h.RepoID, seg, h.ID)
+			itemURL := fmt.Sprintf("%s/r/%s/%s/%s", origin, h.RepoID, seg, targetID)
 			if h.RecordID != "" {
 				itemURL += "?record=" + h.RecordID
 			}
@@ -593,6 +602,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 				ID:          h.ID,
 				Title:       shareNodeDisplayTitle(h.Type, h.Title),
 				Type:        h.Type,
+				TableID:     h.TableID,
 				Tags:        h.Tags,
 				RepoID:      h.RepoID,
 				RepoName:    h.RepoName,
@@ -623,7 +633,7 @@ func (s *Server) executeMCPTool(r *http.Request, grant *MCPGrant, name string, r
 			return mcpToolError("请提供文档或节点 ID"), 0, ""
 		}
 		n, err := s.loadNode(s.roDB(), id)
-		if err != nil || !nodeTypes[n.Type] {
+		if err != nil || (!nodeTypes[n.Type] && n.Type != "record_doc") {
 			return mcpToolError("节点不存在或已被删除"), 0, ""
 		}
 		if n.Type == "table" {
@@ -890,6 +900,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
+		s.emitTreeChanged(n.RepoID, cid)
 		return mcpToolResult(map[string]any{"node": n, "base_updated_at": n.UpdatedAt}), 0, ""
 
 	case "update_doc":
@@ -908,15 +919,16 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			return mcpToolError("markdown 与 append_markdown 不能同时传入"), 0, ""
 		}
 		errConflict := errors.New("conflict")
-		var updatedAt, currentAt int64
-		var finalTitle string
+		var updatedAt, currentAt, newRev int64
+		var finalTitle, repoID, nodeType string
 		err := s.withTx(func(tx *sql.Tx) error {
 			n, err := s.loadNode(tx, in.DocID)
-			if err != nil || n.Type != "doc" {
+			if err != nil || !isDocLikeType(n.Type) {
 				return errors.New("文档不存在")
 			}
+			repoID, nodeType = n.RepoID, n.Type
 			var md string
-			if err := tx.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, in.DocID).Scan(&md, &currentAt); err != nil {
+			if err := tx.QueryRow(`SELECT markdown, rev, updated_at FROM doc_contents WHERE node_id = ?`, in.DocID).Scan(&md, &newRev, &currentAt); err != nil {
 				return err
 			}
 			if in.BaseUpdatedAt != nil && *in.BaseUpdatedAt != currentAt {
@@ -926,6 +938,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 			if updatedAt <= currentAt {
 				updatedAt = currentAt + 1
 			}
+			newRev++
 			oldTitle := n.Title
 			if in.Title != nil {
 				n.Title = strings.TrimSpace(*in.Title)
@@ -968,7 +981,11 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		} else if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
-		return mcpToolResult(map[string]any{"doc_id": in.DocID, "title": finalTitle, "base_updated_at": updatedAt}), 0, ""
+		s.emitDocUpdated(in.DocID, repoID, finalTitle, updatedAt, newRev, cid)
+		if in.Title != nil && nodeType == "doc" {
+			s.emitTreeChanged(repoID, cid)
+		}
+		return mcpToolResult(map[string]any{"doc_id": in.DocID, "title": finalTitle, "base_updated_at": updatedAt, "rev": newRev}), 0, ""
 
 	case "move_or_rename_node":
 		var in struct {
@@ -1032,6 +1049,7 @@ VALUES(?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos), ?, ?) RETURNI
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
+		s.emitTreeChanged(outNode.RepoID, cid)
 		return mcpToolResult(outNode), 0, ""
 
 	case "list_trash":
@@ -1069,10 +1087,13 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.NodeID) == "" {
 			return mcpToolError("请提供 node_id"), 0, ""
 		}
+		var trashRepoID string
+		_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, in.NodeID).Scan(&trashRepoID)
 		err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, in.NodeID) })
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
+		s.emitTreeChanged(trashRepoID, cid)
 		return mcpToolResult(map[string]any{"trashed": in.NodeID}), 0, ""
 
 	case "restore_trash":
@@ -1082,6 +1103,12 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 		}
 		if json.Unmarshal(rawArgs, &in) != nil || in.ID == "" {
 			return mcpToolError("请提供 kind 与 id"), 0, ""
+		}
+		var restoreRepoID string
+		if in.Kind == "repo" {
+			restoreRepoID = in.ID
+		} else {
+			_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, in.ID).Scan(&restoreRepoID)
 		}
 		err := s.withTx(func(tx *sql.Tx) error {
 			switch in.Kind {
@@ -1097,6 +1124,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 		if err != nil {
 			return mcpToolError(err.Error()), 0, ""
 		}
+		s.emitTreeChanged(restoreRepoID, cid)
 		return mcpToolResult(map[string]any{"restored": in.ID, "kind": in.Kind}), 0, ""
 	}
 

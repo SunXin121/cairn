@@ -44,6 +44,7 @@ type Server struct {
 	storedHash    string
 	pwVerified    atomic.Pointer[[]byte] // keyed digest of the stored password once verified
 	limiter       *loginLimiter
+	events        *eventHub
 	blobMu        sync.Mutex // serialises blob creation against attachment cleanup
 	icons         iconSets
 	stop          chan struct{}  // closed by Close: background workers return
@@ -74,6 +75,7 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 		filesDir:  filesDir,
 		static:    static,
 		limiter:   newLoginLimiter(),
+		events:    newEventHub(),
 		stop:      make(chan struct{}),
 		indexDone: make(chan struct{}),
 	}
@@ -107,6 +109,9 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 
 func (s *Server) Close() error {
 	close(s.stop)
+	if s.events != nil {
+		s.events.closeAll()
+	}
 	s.workers.Wait()
 	var err1, err2 error
 	if s.readDB != nil {
@@ -159,8 +164,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/tables", a(s.listTables))
 	mux.Handle("GET /api/tables/{id}", a(s.getTable))
 	mux.Handle("POST /api/tables/{id}/ops", a(s.tableOps))
+	mux.Handle("POST /api/tables/{id}/query", a(s.queryTableHandler))
 	mux.Handle("GET /api/tables/{id}/records/{rid}/history", a(s.recordHistory))
+	mux.Handle("POST /api/tables/{id}/records/{rid}/doc", a(s.initRecordDoc))
 
+	mux.Handle("GET /api/events", a(s.serveEvents))
 	mux.Handle("GET /api/recent", a(s.recentDocs))
 	mux.Handle("GET /api/search", a(s.search))
 

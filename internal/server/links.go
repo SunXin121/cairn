@@ -100,22 +100,28 @@ type Backlink struct {
 	ID        string `json:"id"`
 	RepoID    string `json:"repo_id"`
 	RepoName  string `json:"repo_name"`
+	Type      string `json:"type,omitempty"`
+	TableID   string `json:"table_id,omitempty"`
+	RecordID  string `json:"record_id,omitempty"`
 	Title     string `json:"title"`
 	UpdatedAt int64  `json:"updated_at"`
 	// the text around the first link to the node
 	Snippet string `json:"snippet"`
 }
 
-// backlinks lists the documents (not in the trash) linking to a node.
+// backlinks lists the documents and record sub-documents (not in the trash) linking to a node.
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.title, n.updated_at, l.snippet,
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at, l.snippet,
   CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l
 JOIN nodes n ON n.id = l.src
 JOIN repos rp ON rp.id = n.repo_id
 JOIN doc_contents c ON c.node_id = n.id
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+LEFT JOIN nodes tn ON tn.id = br.table_node_id
 WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+  AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
 ORDER BY n.updated_at DESC LIMIT 500`, id)
 	if err != nil {
 		serverError(w, r, err)
@@ -126,7 +132,7 @@ ORDER BY n.updated_at DESC LIMIT 500`, id)
 	for rows.Next() {
 		var b Backlink
 		var md string
-		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
+		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Type, &b.TableID, &b.RecordID, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
 			serverError(w, r, err)
 			return
 		}
@@ -186,18 +192,23 @@ type NodeRef struct {
 	RepoID    string `json:"repo_id"`
 	RepoName  string `json:"repo_name"`
 	Type      string `json:"type"`
+	TableID   string `json:"table_id,omitempty"`
+	RecordID  string `json:"record_id,omitempty"`
 	Title     string `json:"title"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-// findNodes looks up documents and tables by title for linking ([[ in the editor):
+// findNodes looks up documents, tables, and record sub-documents by title for linking ([[ in the editor):
 // titles starting with the query first, then the most recently edited.
 func (s *Server) findNodes(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, n.title, n.updated_at
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at
 FROM nodes n JOIN repos rp ON rp.id = n.repo_id
-WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+LEFT JOIN nodes tn ON tn.id = br.table_node_id
+WHERE n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+  AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
   AND lower(n.title) LIKE ? ESCAPE '\'
 ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, "%"+esc+"%", esc+"%")
 	if err != nil {
@@ -208,7 +219,7 @@ ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, "
 	out := []NodeRef{}
 	for rows.Next() {
 		var n NodeRef
-		if err := rows.Scan(&n.ID, &n.RepoID, &n.RepoName, &n.Type, &n.Title, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.RepoID, &n.RepoName, &n.Type, &n.TableID, &n.RecordID, &n.Title, &n.UpdatedAt); err != nil {
 			serverError(w, r, err)
 			return
 		}

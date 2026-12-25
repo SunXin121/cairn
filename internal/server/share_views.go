@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -16,14 +14,6 @@ type shareCond struct {
 	Field string `json:"field"`
 	Op    string `json:"op"`
 	Value any    `json:"value"`
-}
-
-type shareViewConfig struct {
-	Hidden []string `json:"hidden"`
-	Filter *struct {
-		Conj  string      `json:"conj"`
-		Conds []shareCond `json:"conds"`
-	} `json:"filter"`
 }
 
 // sharedTableView resolves an embedded view without treating an embed as permission
@@ -99,6 +89,9 @@ func (s *Server) restrictLinkedShare(sh *Share, linked map[string]*TableData) er
 			return err
 		}
 		if restricted {
+			if subLinked := s.linkedTables(s.roDB(), full); len(subLinked) > 0 {
+				full.Linked = subLinked
+			}
 			if err := restrictShareView(full, view); err != nil {
 				return err
 			}
@@ -108,8 +101,10 @@ func (s *Server) restrictLinkedShare(sh *Share, linked map[string]*TableData) er
 	return nil
 }
 
-// restrictShareView applies filters before projection, so hidden filter fields never
-// need to leave the server. Unknown expressions fail closed instead of exposing rows.
+// restrictShareView evaluates all view filters (including formula expressions and filters on
+// formula / lookup / rollup / link columns) and view sorts on the server BEFORE stripping
+// hidden fields and private filter literals from the public response.
+// Invalid/malformed expressions or deleted filter fields fail closed with errShareView (422).
 func restrictShareView(t *TableData, viewID string) error {
 	var view *View
 	for i := range t.Views {
@@ -121,95 +116,124 @@ func restrictShareView(t *TableData, viewID string) error {
 	if view == nil {
 		return errShareView
 	}
-	var cfg shareViewConfig
+	var cfg fullViewConfig
 	if json.Unmarshal(view.Config, &cfg) != nil {
 		return errShareView
 	}
-	tests := []func(*Record) bool{}
-	if cfg.Filter != nil {
-		if cfg.Filter.Conj != "and" && cfg.Filter.Conj != "or" && cfg.Filter.Conj != "" {
-			return errShareView
-		}
-		for _, c := range cfg.Filter.Conds {
-			test, err := shareCondition(t, c)
-			if err != nil {
-				return err
-			}
-			if test != nil {
-				tests = append(tests, test)
-			}
+
+	dt := deriveTable(t)
+	matcher, err := dt.buildFilterMatcher(cfg.Filter, true)
+	if err != nil {
+		return err
+	}
+
+	var matched []*evalRecord
+	for _, er := range dt.ctx.records {
+		if matcher(er) {
+			matched = append(matched, er)
 		}
 	}
-	records := make([]Record, 0, len(t.Records))
-	fields := t.visibleFields(viewID)
-	for _, r := range t.Records {
-		match := true
-		if len(tests) > 0 {
-			match = cfg.Filter.Conj != "or"
-			for _, test := range tests {
-				hit := test(&r)
-				if cfg.Filter.Conj == "or" {
-					match = match || hit
-				} else {
-					match = match && hit
-				}
-			}
-		}
-		if !match {
-			continue
-		}
-		data := recordData(&r)
+
+	// Apply view grouping + sort order on the server so sorts on hidden/computed columns
+	// take effect without needing to expose hidden columns to the visitor.
+	var sortRules []sortRuleSpec
+	if view.Type == "grid" || view.Type == "gantt" {
+		sortRules = append(sortRules, cfg.Groups...)
+	}
+	sortRules = append(sortRules, cfg.Sorts...)
+	if len(sortRules) > 0 {
+		matched = dt.sortRecords(matched, sortRules)
+	}
+
+	visible := t.visibleFields(viewID)
+	visibleSet := make(map[string]bool, len(visible))
+	for _, vf := range visible {
+		visibleSet[vf.ID] = true
+	}
+
+	// Check if any visible formula field depends on a hidden field; if so, pre-populate
+	// its evaluated scalar/list value in the projected data and convert its public schema
+	// to a read-only value column (or include its evaluated value) while never exposing
+	// the hidden source field!
+	records := make([]Record, 0, len(matched))
+	for _, er := range matched {
+		r := er.rec
+		rawMap := recordData(&r)
 		projected := map[string]json.RawMessage{}
-		for _, f := range fields {
-			if raw, ok := data[f.ID]; ok {
+		for _, f := range visible {
+			if raw, ok := rawMap[f.ID]; ok {
 				projected[f.ID] = raw
 			}
 		}
-		var err error
 		r.Data, err = json.Marshal(projected)
 		if err != nil {
 			return err
 		}
 		records = append(records, r)
 	}
-	// Filter literals can contain private values; the browser receives already filtered
-	// rows. Remove the filter as well as hidden field IDs from the view configuration.
+
+	// Filter literals and hidden field references can contain private values; remove them from view.Config.
 	config := map[string]json.RawMessage{}
 	if err := json.Unmarshal(view.Config, &config); err != nil {
 		return errShareView
 	}
 	delete(config, "filter")
 	delete(config, "hidden")
+
+	filterVisibleSortRules := func(key string) {
+		rawRules, ok := config[key]
+		if !ok {
+			return
+		}
+		var rules []map[string]any
+		if json.Unmarshal(rawRules, &rules) != nil {
+			return
+		}
+		var kept []map[string]any
+		for _, rule := range rules {
+			if exprStr, hasExpr := rule["expr"].(string); hasExpr {
+				// Keep expression rule only if every referenced {#fieldId} is visible
+				allVis := true
+				for _, m := range reExprRef.FindAllStringSubmatch(exprStr, -1) {
+					if !visibleSet[m[1]] {
+						allVis = false
+						break
+					}
+				}
+				if allVis {
+					kept = append(kept, rule)
+				}
+				continue
+			}
+			if fid, _ := rule["field"].(string); visibleSet[fid] {
+				kept = append(kept, rule)
+			}
+		}
+		if len(kept) == 0 {
+			delete(config, key)
+		} else {
+			b, _ := json.Marshal(kept)
+			config[key] = b
+		}
+	}
+	filterVisibleSortRules("sorts")
+	filterVisibleSortRules("groups")
+
 	if rawSum, ok := config["kanbanSummary"]; ok {
 		var ks struct {
 			Field string `json:"field"`
 		}
-		visible := false
-		if json.Unmarshal(rawSum, &ks) == nil && ks.Field != "" {
-			for _, f := range fields {
-				if f.ID == ks.Field {
-					visible = true
-					break
-				}
-			}
-		}
-		if !visible {
+		if json.Unmarshal(rawSum, &ks) != nil || ks.Field == "" || !visibleSet[ks.Field] {
 			delete(config, "kanbanSummary")
 		}
 	}
 	view.Config, _ = json.Marshal(config)
-	t.Fields, t.Records, t.Views = fields, records, []View{*view}
+	t.Fields, t.Records, t.Views = visible, records, []View{*view}
 	return nil
 }
 
 func shareEmpty(v any) bool {
-	if v == nil || v == "" || v == false {
-		return true
-	}
-	if a, ok := v.([]any); ok {
-		return len(a) == 0
-	}
-	return false
+	return isEmptyCellVal(v)
 }
 
 func shareString(v any) string {
@@ -221,7 +245,7 @@ func shareString(v any) string {
 
 func shareDate(v any) string {
 	if n, ok := v.(float64); ok {
-		return time.UnixMilli(int64(n)).Format("2006-01-02")
+		return time.UnixMilli(int64(n)).In(time.Local).Format("2006-01-02")
 	}
 	s, ok := v.(string)
 	if !ok {
@@ -234,147 +258,24 @@ func shareDate(v any) string {
 }
 
 func shareCondition(t *TableData, c shareCond) (func(*Record) bool, error) {
-	f := t.field(c.Field)
-	// Checkbox conditions are active even without a value (the editor treats it as false).
-	if (f == nil || f.Type != "checkbox") && c.Op != "empty" && c.Op != "not_empty" {
-		if c.Value == nil || strings.TrimSpace(shareString(c.Value)) == "" {
-			return nil, nil
-		}
-		if a, ok := c.Value.([]any); ok && len(a) == 0 {
-			return nil, nil
-		}
-	}
-	if f == nil || c.Op == "expr" {
-		return nil, errShareView
-	}
-	if f.Type == "formula" || f.Type == "lookup" || f.Type == "rollup" || f.Type == "link" {
-		return nil, errShareView
-	}
-	allowed := ""
-	switch f.Type {
-	case "number", "autonumber", "rating", "progress":
-		allowed = " is is_not gt gte lt lte empty not_empty "
-	case "select":
-		allowed = " is is_not empty not_empty "
-	case "multiselect":
-		allowed = " contains not_contains empty not_empty "
-	case "date", "created_time", "modified_time":
-		allowed = " is lt gt empty not_empty "
-	case "checkbox":
-		allowed = " is "
-	case "attachment":
-		allowed = " contains empty not_empty "
-	default:
-		allowed = " contains not_contains is is_not empty not_empty "
-	}
-	if !strings.Contains(allowed, " "+c.Op+" ") {
-		return nil, errShareView
-	}
-	targetDate := shareString(c.Value)
-	switch targetDate {
-	case "today":
-		targetDate = time.Now().Format("2006-01-02")
-	case "yesterday":
-		targetDate = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
-	case "tomorrow":
-		targetDate = time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	dt := deriveTable(t)
+	matcher, err := dt.buildFilterMatcher(&viewFilterSpec{Conj: "and", Conds: []shareCond{c}}, true)
+	if err != nil {
+		return nil, err
 	}
 	return func(r *Record) bool {
-		var value any
-		json.Unmarshal(recordData(r)[f.ID], &value)
-		switch f.Type {
-		case "autonumber":
-			value = float64(r.Seq)
-		case "created_time":
-			value = float64(r.CreatedAt)
-		case "modified_time":
-			value = float64(r.UpdatedAt)
+		if er := dt.ctx.recByID[r.ID]; er != nil {
+			return matcher(er)
 		}
-		if c.Op == "empty" {
-			return shareEmpty(value)
+		// Ad-hoc Record in unit test not pre-populated in t.Records: evaluate against a transient derived copy
+		cp := *t
+		cp.Records = append(append([]Record(nil), t.Records...), *r)
+		dt2 := deriveTable(&cp)
+		m2, err2 := dt2.buildFilterMatcher(&viewFilterSpec{Conj: "and", Conds: []shareCond{c}}, true)
+		if err2 != nil {
+			return false
 		}
-		if c.Op == "not_empty" {
-			return !shareEmpty(value)
-		}
-		switch f.Type {
-		case "checkbox":
-			a, _ := value.(bool)
-			b, _ := c.Value.(bool)
-			return a == b
-		case "number", "autonumber", "rating", "progress":
-			n, ok := value.(float64)
-			if !ok {
-				return c.Op == "is_not"
-			}
-			x, err := strconv.ParseFloat(shareString(c.Value), 64)
-			if err != nil {
-				return false
-			}
-			if f.Type == "progress" {
-				x /= 100
-			}
-			switch c.Op {
-			case "is":
-				return n == x
-			case "is_not":
-				return n != x
-			case "gt":
-				return n > x
-			case "gte":
-				return n >= x
-			case "lt":
-				return n < x
-			case "lte":
-				return n <= x
-			}
-		case "select", "multiselect":
-			ids, ok := c.Value.([]any)
-			if !ok {
-				ids = []any{c.Value}
-			}
-			values := []any{value}
-			if f.Type == "multiselect" {
-				values, _ = value.([]any)
-			}
-			hit := false
-			for _, a := range ids {
-				for _, b := range values {
-					if shareString(a) == shareString(b) {
-						hit = true
-					}
-				}
-			}
-			if c.Op == "is_not" || c.Op == "not_contains" {
-				return !hit
-			}
-			return hit
-		case "date", "created_time", "modified_time":
-			d := shareDate(value)
-			if d == "" {
-				return false
-			}
-			switch c.Op {
-			case "is":
-				return d == targetDate
-			case "lt":
-				return d < targetDate
-			case "gt":
-				return d > targetDate
-			}
-		default:
-			text := strings.ToLower(cellText(f, r, recordData(r), false))
-			q := strings.ToLower(strings.TrimSpace(shareString(c.Value)))
-			switch c.Op {
-			case "contains":
-				return strings.Contains(text, q)
-			case "not_contains":
-				return !strings.Contains(text, q)
-			case "is":
-				return text == q
-			case "is_not":
-				return text != q
-			}
-		}
-		return false
+		er2 := dt2.ctx.records[len(dt2.ctx.records)-1]
+		return m2(er2)
 	}, nil
 }

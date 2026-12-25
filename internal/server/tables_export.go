@@ -190,9 +190,48 @@ func recordData(r *Record) map[string]json.RawMessage {
 
 const maxEmbedRows = 500
 
-// markdown renders a view of the table as a GFM table.
+func derivedCellExportText(dt *derivedTable, f *Field, r *Record, data map[string]json.RawMessage, markdown bool) string {
+	if dt != nil {
+		ef := dt.ctx.byID[f.ID]
+		er := dt.ctx.recByID[r.ID]
+		if ef != nil && er != nil && (isDerivedFieldType(f.Type) || f.Type == "link") {
+			return evalDisplayText(ef, rawEvalCellValue(er, ef))
+		}
+	}
+	return cellText(f, r, data, markdown)
+}
+
+// markdown renders a view of the table as a GFM table (including server-evaluated formulas, lookups, rollups, view filters, and sorts).
 func (t *TableData) markdown(viewID string) string {
+	dt := deriveTable(t)
 	fields := t.visibleFields(viewID)
+
+	recs := dt.ctx.records
+	if viewID != "" {
+		for i := range t.Views {
+			if t.Views[i].ID == viewID {
+				var vcfg fullViewConfig
+				_ = json.Unmarshal(t.Views[i].Config, &vcfg)
+				if matcher, err := dt.buildFilterMatcher(vcfg.Filter, false); err == nil && matcher != nil {
+					filtered := make([]*evalRecord, 0, len(recs))
+					for _, er := range recs {
+						if matcher(er) {
+							filtered = append(filtered, er)
+						}
+					}
+					recs = filtered
+				}
+				var rules []sortRuleSpec
+				if t.Views[i].Type == "grid" || t.Views[i].Type == "gantt" {
+					rules = append(rules, vcfg.Groups...)
+				}
+				rules = append(rules, vcfg.Sorts...)
+				recs = dt.sortRecords(recs, rules)
+				break
+			}
+		}
+	}
+
 	esc := strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\n", "<br>")
 	var b strings.Builder
 	b.WriteString("|")
@@ -203,22 +242,23 @@ func (t *TableData) markdown(viewID string) string {
 	for range fields {
 		b.WriteString(" --- |")
 	}
-	for i := range t.Records {
+	for i, er := range recs {
 		if i == maxEmbedRows {
 			break
 		}
-		r := &t.Records[i]
+		r := &er.rec
 		data := recordData(r)
 		b.WriteString("\n|")
 		for j := range fields {
-			b.WriteString(" " + esc.Replace(t.text(&fields[j], r, data, true, 0)) + " |")
+			b.WriteString(" " + esc.Replace(derivedCellExportText(dt, &fields[j], r, data, true)) + " |")
 		}
 	}
 	return b.String()
 }
 
-// csv renders every field and record (UTF-8 with BOM so Excel detects the encoding).
+// csv renders every field and record (UTF-8 with BOM so Excel detects the encoding, including server-evaluated formulas).
 func (t *TableData) csv() string {
+	dt := deriveTable(t)
 	var buf bytes.Buffer
 	buf.WriteString("\uFEFF")
 	w := csv.NewWriter(&buf)
@@ -233,7 +273,7 @@ func (t *TableData) csv() string {
 		data := recordData(r)
 		row := make([]string, len(t.Fields))
 		for j := range t.Fields {
-			row[j] = t.text(&t.Fields[j], r, data, false, 0)
+			row[j] = derivedCellExportText(dt, &t.Fields[j], r, data, false)
 		}
 		w.Write(row)
 	}

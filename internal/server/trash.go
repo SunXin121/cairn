@@ -61,6 +61,12 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL`)
 
 func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
 	kind, id := r.PathValue("kind"), r.PathValue("id")
+	var repoID string
+	if kind == "repo" {
+		repoID = id
+	} else {
+		_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID)
+	}
 	err := s.withTx(func(tx *sql.Tx) error {
 		switch kind {
 		case "repo":
@@ -76,6 +82,7 @@ func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(repoID, s.clientID(r, ""))
 	ok(w)
 }
 
@@ -110,7 +117,7 @@ func restoreNode(tx *sql.Tx, id string) error {
 			return err
 		}
 		switch typ {
-		case "doc":
+		case "doc", "record_doc":
 			var md string
 			_ = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, x).Scan(&md)
 			if err := indexDoc(tx, x, title, md, t); err != nil {

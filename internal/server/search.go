@@ -169,6 +169,7 @@ type SearchHit struct {
 	Icon        string   `json:"icon,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Type        string   `json:"type"`
+	TableID     string   `json:"table_id,omitempty"`
 	Clipped     bool     `json:"clipped,omitempty"`
 	Snippet     string   `json:"snippet"`
 	UpdatedAt   int64    `json:"updated_at"`
@@ -274,6 +275,7 @@ LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_
 			perTable[h.ID]++
 			tableRowMatched[h.ID] = true
 			h.Type = "table"
+			h.TableID = h.ID
 			h.Snippet = makeSnippetMulti(lineRaw, hlTerms)
 			candidates = append(candidates, scoredSearchHit{hit: h, score: score})
 		}
@@ -283,26 +285,31 @@ LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_
 		}
 	}
 
-	// 2. Document & table-title search via docs_fts
-	docWhere := ` WHERE docs_fts MATCH ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL`
+	// 2. Document, record_doc & table-title search via docs_fts
+	docWhere := ` WHERE docs_fts MATCH ? AND n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	docArgs := []any{ftsExpr}
 	if repoID != "" {
 		docWhere += ` AND n.repo_id = ?`
 		docArgs = append(docArgs, repoID)
 	}
-	if nodeType != "" {
-		docWhere += ` AND n.type = ?`
-		docArgs = append(docArgs, nodeType)
+	if nodeType == "doc" {
+		docWhere += ` AND n.type IN ('doc', 'record_doc')`
+	} else if nodeType == "table" {
+		docWhere += ` AND n.type IN ('table', 'record_doc')`
 	}
 	if tag != "" {
 		docWhere += ` AND EXISTS(SELECT 1 FROM node_tags nt WHERE nt.node_id = n.id AND nt.tag = ?)`
 		docArgs = append(docArgs, tag)
 	}
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.clipped, f.body_raw, n.updated_at,
+  COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), COALESCE(tn.title, ''),
   bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0)
 FROM docs_fts f
 JOIN nodes n ON n.id = f.node_id
-JOIN repos r ON r.id = n.repo_id`+docWhere+
+JOIN repos r ON r.id = n.repo_id
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+LEFT JOIN nodes tn ON tn.id = br.table_node_id`+docWhere+
 		` ORDER BY bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0) LIMIT 60`, docArgs...)
 	if err != nil {
 		return nil, err
@@ -310,15 +317,21 @@ JOIN repos r ON r.id = n.repo_id`+docWhere+
 	for rows.Next() {
 		var h SearchHit
 		var clipped int
-		var bodyRaw string
+		var bodyRaw, tableTitle string
 		var score float64
-		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Icon, &h.Type, &clipped, &bodyRaw, &h.UpdatedAt, &score); err != nil {
+		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Icon, &h.Type, &clipped, &bodyRaw, &h.UpdatedAt, &h.TableID, &h.RecordID, &tableTitle, &score); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		// Skip redundant empty table-title hit if specific rows of that table already matched
 		if h.Type == "table" && tableRowMatched[h.ID] {
 			continue
+		}
+		if h.Type == "record_doc" {
+			h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+			if tableTitle != "" {
+				h.Title = tableTitle
+			}
 		}
 		h.Clipped = clipped != 0
 		h.Snippet = makeSnippetMulti(bodyRaw, hlTerms)
@@ -359,22 +372,27 @@ JOIN repos r ON r.id = n.repo_id`+docWhere+
 }
 
 func (s *Server) searchByTagOnly(repoID, nodeType, tag string) ([]SearchHit, error) {
-	where := ` WHERE nt.tag = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL`
+	where := ` WHERE nt.tag = ? AND n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	args := []any{tag}
 	if repoID != "" {
 		where += ` AND n.repo_id = ?`
 		args = append(args, repoID)
 	}
-	if nodeType != "" {
-		where += ` AND n.type = ?`
-		args = append(args, nodeType)
+	if nodeType == "doc" {
+		where += ` AND n.type IN ('doc', 'record_doc')`
+	} else if nodeType == "table" {
+		where += ` AND n.type = 'table'`
 	}
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.clipped,
-  COALESCE(substr(dc.markdown, 1, 240), ''), n.updated_at
+  COALESCE(substr(dc.markdown, 1, 240), ''), n.updated_at,
+  COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), COALESCE(tn.title, '')
 FROM node_tags nt
 JOIN nodes n ON n.id = nt.node_id
 JOIN repos r ON r.id = n.repo_id
-LEFT JOIN doc_contents dc ON dc.node_id = n.id`+where+
+LEFT JOIN doc_contents dc ON dc.node_id = n.id
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+LEFT JOIN nodes tn ON tn.id = br.table_node_id`+where+
 		` ORDER BY n.updated_at DESC LIMIT 50`, args...)
 	if err != nil {
 		return nil, err
@@ -384,10 +402,16 @@ LEFT JOIN doc_contents dc ON dc.node_id = n.id`+where+
 	for rows.Next() {
 		var h SearchHit
 		var clipped int
-		var preview string
-		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Icon, &h.Type, &clipped, &preview, &h.UpdatedAt); err != nil {
+		var preview, tableTitle string
+		if err := rows.Scan(&h.ID, &h.RepoID, &h.RepoName, &h.Title, &h.Icon, &h.Type, &clipped, &preview, &h.UpdatedAt, &h.TableID, &h.RecordID, &tableTitle); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if h.Type == "record_doc" {
+			h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+			if tableTitle != "" {
+				h.Title = tableTitle
+			}
 		}
 		h.Clipped = clipped != 0
 		h.Snippet = makeSnippetMulti(searchableText(preview), nil)

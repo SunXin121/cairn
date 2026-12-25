@@ -71,11 +71,22 @@ func TestRestrictedShareData(t *testing.T) {
 	if code, raw := e.raw(visitor, "GET", "/api/s/"+full+"/tables/"+id, nil); code != http.StatusOK || !strings.Contains(string(raw), "secret-row") {
 		t.Fatalf("whole table: %d %s", code, raw)
 	}
-	// Unsupported browser-only expressions must fail closed at the HTTP boundary.
-	e.ops(id, map[string]any{"op": "view.update", "id": view, "config": map[string]any{"filter": map[string]any{"conj": "or", "conds": []any{map[string]any{"op": "expr", "value": "true"}}}}})
+	// Server-evaluated formula expressions work cleanly on restricted views, while invalid/broken expressions fail closed (422).
+	e.ops(id, map[string]any{"op": "view.update", "id": view, "config": map[string]any{
+		"hidden": []string{secret, date},
+		"filter": map[string]any{"conj": "and", "conds": []any{map[string]any{"op": "expr", "value": "{#" + primary + `} = "allowed"`}}},
+	}})
+	for _, tok := range []string{token, docToken} {
+		if code, raw := e.raw(visitor, "GET", "/api/s/"+tok+"/tables/"+id, nil); code != http.StatusOK || strings.Contains(string(raw), "secret-row") || !strings.Contains(string(raw), tb.Records[0].ID) {
+			t.Fatalf("server expr filter failed: %d %s", code, raw)
+		}
+	}
+	e.ops(id, map[string]any{"op": "view.update", "id": view, "config": map[string]any{
+		"filter": map[string]any{"conj": "or", "conds": []any{map[string]any{"op": "expr", "value": "UNKNOWN_FN(??)"}}},
+	}})
 	for _, tok := range []string{token, docToken} {
 		if code, raw := e.raw(visitor, "GET", "/api/s/"+tok+"/tables/"+id, nil); code != http.StatusUnprocessableEntity || strings.Contains(string(raw), "secret-row") {
-			t.Fatalf("unsupported filter: %d %s", code, raw)
+			t.Fatalf("invalid expr filter must fail closed: %d %s", code, raw)
 		}
 	}
 
@@ -118,15 +129,31 @@ func TestShareViewFilters(t *testing.T) {
 			}
 		})
 	}
-	for _, typ := range []string{"formula", "lookup", "rollup", "link"} {
-		tb := &TableData{Fields: []Field{{ID: "field", Type: typ}}}
-		if _, err := shareCondition(tb, shareCond{Field: "field", Op: "is", Value: "x"}); err == nil {
-			t.Fatalf("unsupported %s allowed", typ)
-		}
+	// Computed formula fields evaluate on the server; broken/unconfigured formula fields fail closed.
+	tbFormula := &TableData{
+		Fields: []Field{
+			{ID: "num", Name: "Num", Type: "number", Options: json.RawMessage(`{}`)},
+			{ID: "doubled", Name: "Doubled", Type: "formula", Options: json.RawMessage(`{"expr":"{#num} * 2"}`)},
+		},
 	}
-	tb := &TableData{Fields: []Field{{ID: "field", Type: "text"}}}
-	if _, err := shareCondition(tb, shareCond{Op: "expr", Value: "true"}); err == nil {
-		t.Fatal("expression allowed")
+	fnTest, err := shareCondition(tbFormula, shareCond{Field: "doubled", Op: "gte", Value: 20.0})
+	if err != nil || fnTest == nil {
+		t.Fatalf("computed formula condition should succeed: %v", err)
+	}
+	if !fnTest(&Record{ID: "r1", Data: json.RawMessage(`{"num":12}`)}) || fnTest(&Record{ID: "r2", Data: json.RawMessage(`{"num":5}`)}) {
+		t.Fatal("computed formula filter evaluation mismatch")
+	}
+	tbBroken := &TableData{Fields: []Field{{ID: "field", Type: "formula", Options: json.RawMessage(`{}`)}}}
+	if _, err := shareCondition(tbBroken, shareCond{Field: "field", Op: "is", Value: "x"}); err == nil {
+		t.Fatal("unconfigured formula field should fail closed")
+	}
+	tbExpr := &TableData{Fields: []Field{{ID: "field", Name: "标题", Type: "text", Options: json.RawMessage(`{}`)}}}
+	exprTest, err := shareCondition(tbExpr, shareCond{Op: "expr", Value: `CONTAINS({标题}, "ok")`})
+	if err != nil || !exprTest(&Record{ID: "r1", Data: json.RawMessage(`{"field":"all ok"}`)}) {
+		t.Fatalf("valid expr condition should succeed: %v", err)
+	}
+	if _, err := shareCondition(tbExpr, shareCond{Op: "expr", Value: "BROKEN_FN("}); err == nil {
+		t.Fatal("malformed expression should fail closed")
 	}
 }
 

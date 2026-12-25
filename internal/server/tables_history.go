@@ -30,6 +30,7 @@ type historyChange struct {
 
 type historyEntry struct {
 	ID        int64           `json:"id"`
+	Actor     string          `json:"actor"`
 	Action    string          `json:"action"` // create | update | delete | restore
 	Changes   []historyChange `json:"changes"`
 	CreatedAt int64           `json:"created_at"`
@@ -46,7 +47,15 @@ type historyWriter struct {
 	tx      *sql.Tx
 	tableID string
 	t       int64
+	actor   string
 	fields  map[string]fieldMeta // nil: (re)load on next use
+}
+
+func (h *historyWriter) effectiveActor() string {
+	if h.actor != "" {
+		return h.actor
+	}
+	return "admin"
 }
 
 func (h *historyWriter) invalidateFields() { h.fields = nil }
@@ -144,8 +153,8 @@ func (h *historyWriter) insert(recordID, action string, changes []historyChange)
 		changes = []historyChange{}
 	}
 	raw, _ := json.Marshal(changes)
-	_, err := h.tx.Exec(`INSERT INTO bt_record_history(table_node_id, record_id, action, changes, created_at, updated_at) VALUES(?,?,?,?,?,?)`,
-		h.tableID, recordID, action, string(raw), h.t, h.t)
+	_, err := h.tx.Exec(`INSERT INTO bt_record_history(table_node_id, record_id, actor, action, changes, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
+		h.tableID, recordID, h.effectiveActor(), action, string(raw), h.t, h.t)
 	return err
 }
 
@@ -171,16 +180,17 @@ func (h *historyWriter) logUpdate(recordID string, changes []historyChange) erro
 	// merge into the previous entry when it touched the same fields moments ago
 	var (
 		lastID     int64
+		lastActor  string
 		lastAction string
 		lastRaw    string
 		lastAt     int64
 	)
-	err := h.tx.QueryRow(`SELECT id, action, changes, updated_at FROM bt_record_history WHERE record_id = ? AND table_node_id = ? ORDER BY id DESC LIMIT 1`,
-		recordID, h.tableID).Scan(&lastID, &lastAction, &lastRaw, &lastAt)
+	err := h.tx.QueryRow(`SELECT id, actor, action, changes, updated_at FROM bt_record_history WHERE record_id = ? AND table_node_id = ? ORDER BY id DESC LIMIT 1`,
+		recordID, h.tableID).Scan(&lastID, &lastActor, &lastAction, &lastRaw, &lastAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err == nil && lastAction == "update" && h.t-lastAt <= historyMergeWindow {
+	if err == nil && lastAction == "update" && lastActor == h.effectiveActor() && h.t-lastAt <= historyMergeWindow {
 		var prev []historyChange
 		json.Unmarshal([]byte(lastRaw), &prev)
 		if sameFields(prev, changes) {
@@ -250,7 +260,7 @@ func (h *historyWriter) logDelete(recordID string) error {
 // recordHistory lists a record's change log, newest first, a page at a time.
 func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
 	tableID, recordID := r.PathValue("id"), r.PathValue("rid")
-	q := `SELECT id, action, changes, created_at, updated_at FROM bt_record_history WHERE table_node_id = ? AND record_id = ?`
+	q := `SELECT id, actor, action, changes, created_at, updated_at FROM bt_record_history WHERE table_node_id = ? AND record_id = ?`
 	args := []any{tableID, recordID}
 	if before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); before > 0 {
 		q += ` AND id < ?`
@@ -268,7 +278,7 @@ func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var e historyEntry
 		var raw string
-		if err := rows.Scan(&e.ID, &e.Action, &raw, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &raw, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			serverError(w, r, err)
 			return
 		}

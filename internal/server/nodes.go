@@ -247,6 +247,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(n.RepoID, s.clientID(r, ""))
 	writeJSON(w, http.StatusCreated, n)
 }
 
@@ -303,6 +304,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(n.RepoID, s.clientID(r, ""))
 	writeJSON(w, http.StatusOK, n)
 }
 
@@ -322,15 +324,18 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 	if in.ParentID != nil && *in.ParentID == "" {
 		in.ParentID = nil
 	}
+	var oldRepoEvt, targetRepoEvt string
 	err := s.withTx(func(tx *sql.Tx) error {
 		n, err := s.loadNode(tx, id)
 		if err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
+		oldRepoEvt = n.RepoID
 		targetRepo := n.RepoID
 		if in.RepoID != nil && strings.TrimSpace(*in.RepoID) != "" {
 			targetRepo = strings.TrimSpace(*in.RepoID)
 		}
+		targetRepoEvt = targetRepo
 		crossRepo := targetRepo != n.RepoID
 		if crossRepo {
 			var exists string
@@ -402,6 +407,11 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err, r)
 		return
+	}
+	cid := s.clientID(r, "")
+	s.emitTreeChanged(targetRepoEvt, cid)
+	if oldRepoEvt != "" && oldRepoEvt != targetRepoEvt {
+		s.emitTreeChanged(oldRepoEvt, cid)
 	}
 	ok(w)
 }
@@ -565,6 +575,7 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(copyNode.RepoID, s.clientID(r, ""))
 	writeJSON(w, http.StatusCreated, copyNode)
 }
 
@@ -734,10 +745,13 @@ func softDeleteNodeTx(tx *sql.Tx, id string) error {
 
 func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var repoID string
+	_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID)
 	if err := s.withTx(func(tx *sql.Tx) error { return softDeleteNodeTx(tx, id) }); err != nil {
 		writeError(w, err, r)
 		return
 	}
+	s.emitTreeChanged(repoID, s.clientID(r, ""))
 	ok(w)
 }
 

@@ -32,6 +32,7 @@ type View struct {
 
 type Record struct {
 	ID        string          `json:"id"`
+	DocID     string          `json:"doc_id,omitempty"`
 	Seq       int64           `json:"seq"`
 	Data      json.RawMessage `json:"data"`
 	Sort      float64         `json:"sort"`
@@ -41,6 +42,7 @@ type Record struct {
 
 type TableData struct {
 	Node
+	Rev     int64    `json:"rev"`
 	Fields  []Field  `json:"fields"`
 	Views   []View   `json:"views"`
 	Records []Record `json:"records"`
@@ -68,14 +70,17 @@ const maxTableOps = 20000
 
 // loadTableSchema returns a table node with its fields and views (no records).
 func (s *Server) loadTableSchema(q querier, id string) (*TableData, error) {
-	n, err := s.loadNode(q, id)
-	if err != nil {
+	var n Node
+	var rev int64
+	if err := q.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, sort, rev, created_at, updated_at
+FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &rev, &n.CreatedAt, &n.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if n.Type != "table" {
 		return nil, sql.ErrNoRows
 	}
-	t := &TableData{Node: *n, Fields: []Field{}, Views: []View{}, Records: []Record{}}
+	t := &TableData{Node: n, Rev: rev, Fields: []Field{}, Views: []View{}, Records: []Record{}}
 	rows, err := q.Query(`SELECT id, name, type, options, sort FROM bt_fields WHERE table_node_id = ? ORDER BY sort, rowid`, id)
 	if err != nil {
 		return nil, err
@@ -125,7 +130,7 @@ func (s *Server) loadTableDataPage(q querier, id string, offset, limit int) (*Ta
 	if offset >= total || limit <= 0 {
 		return t, total, nil
 	}
-	rows, err := q.Query(`SELECT id, seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq LIMIT ? OFFSET ?`, id, limit, offset)
+	rows, err := q.Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq LIMIT ? OFFSET ?`, id, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -134,7 +139,7 @@ func (s *Server) loadTableDataPage(q querier, id string, offset, limit int) (*Ta
 	for rows.Next() {
 		var r Record
 		var data string
-		if err := rows.Scan(&r.ID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.DocID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		r.Data = json.RawMessage(data)
@@ -149,7 +154,7 @@ func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT id, seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
+	rows, err := q.Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +162,7 @@ func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
 	for rows.Next() {
 		var r Record
 		var data string
-		if err := rows.Scan(&r.ID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.DocID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		r.Data = json.RawMessage(data)
@@ -526,6 +531,8 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		}
 	case "record.delete":
 		var res sql.Result
+		var oldDocID string
+		_ = tx.QueryRow(`SELECT COALESCE(doc_id, '') FROM bt_records WHERE id = ? AND table_node_id = ?`, op.ID, tableID).Scan(&oldDocID)
 		linksBefore, lerr := l.before(op.ID)
 		if lerr != nil {
 			return lerr
@@ -533,6 +540,11 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		if res, err = tx.Exec(`DELETE FROM bt_records WHERE id = ? AND table_node_id = ?`, op.ID, tableID); err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
 				_, _ = tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id = ?`, tableID, op.ID)
+				if oldDocID != "" {
+					_, _ = tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = 0 WHERE id = ? AND type = 'record_doc'`, t, oldDocID)
+					_, _ = tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, oldDocID)
+					_, _ = tx.Exec(`DELETE FROM fts_pending WHERE node_id = ?`, oldDocID)
+				}
 				err = h.logDelete(op.ID)
 				if err == nil && linksBefore != nil {
 					next := map[string]json.RawMessage{}
@@ -554,26 +566,71 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 
 func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var in struct {
-		Ops []tableOp `json:"ops"`
-	}
-	if err := readJSON(r, &in); err != nil {
+	var raw json.RawMessage
+	if err := readJSON(r, &raw); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if len(in.Ops) > maxTableOps {
+	var batchID string
+	var ops []tableOp
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal(raw, &ops); err != nil {
+			httpError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+	} else {
+		var in struct {
+			BatchID string    `json:"batch_id"`
+			BaseRev *int64    `json:"base_rev"`
+			Ops     []tableOp `json:"ops"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			httpError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		batchID = strings.TrimSpace(in.BatchID)
+		ops = in.Ops
+	}
+	if len(batchID) > 128 {
+		httpError(w, http.StatusBadRequest, "batch_id 过长")
+		return
+	}
+	if len(ops) > maxTableOps {
 		httpError(w, http.StatusBadRequest, fmt.Sprintf("单次最多 %d 项修改", maxTableOps))
 		return
 	}
 	t := now()
+	var (
+		repoID  string
+		newRev  int64
+		deduped bool
+	)
 	err := s.withTx(func(tx *sql.Tx) error {
 		n, err := s.loadNode(tx, id)
 		if err != nil || n.Type != "table" {
 			return errStatus(http.StatusNotFound, "表格不存在")
 		}
+		repoID = n.RepoID
+		if batchID != "" {
+			var prevTarget string
+			var prevRev int64
+			err := tx.QueryRow(`SELECT target_id, result_rev FROM applied_batches WHERE batch_id = ?`, batchID).Scan(&prevTarget, &prevRev)
+			if err == nil {
+				if prevTarget != id {
+					return errStatus(http.StatusBadRequest, "batch_id 已被其他表格使用")
+				}
+				newRev = prevRev
+				deduped = true
+				return nil
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+
 		h := &historyWriter{tx: tx, tableID: id, t: t}
 		l := &linkSync{tx: tx, tableID: id, t: t}
-		for i, op := range in.Ops {
+		for i, op := range ops {
 			if err := applyTableOp(tx, id, op, t, h, l); err != nil {
 				var oe opError
 				if errors.As(err, &oe) {
@@ -586,12 +643,18 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for other := range l.touched {
-			if _, err := tx.Exec(`UPDATE nodes SET updated_at = ? WHERE id = ?`, t, other); err != nil {
+			if _, err := tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, t, other); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`UPDATE nodes SET updated_at = ? WHERE id = ?`, t, id); err != nil {
+		if err := tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, t, id).Scan(&newRev); err != nil {
 			return err
+		}
+		if batchID != "" {
+			if _, err := tx.Exec(`INSERT INTO applied_batches(batch_id, target_id, result_rev, created_at) VALUES(?,?,?,?)`,
+				batchID, id, newRev, t); err != nil {
+				return err
+			}
 		}
 		return touchRepo(tx, n.RepoID, t)
 	})
@@ -599,5 +662,153 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"updated_at": t})
+	if deduped {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": newRev, "dedup": true, "updated_at": t})
+		return
+	}
+	s.emitTableOps(id, repoID, newRev, batchID, s.clientID(r, ""), ops, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": newRev, "updated_at": t})
+}
+
+func computeRecordPrimaryTitle(q querier, tableID string, seq int64, rawData string) string {
+	fields, err := loadIndexableFields(q, tableID)
+	if err != nil || len(fields) == 0 || !fields[0].isPrimary {
+		return "未命名记录"
+	}
+	pf := fields[0]
+	if pf.typ == "autonumber" {
+		return fmt.Sprintf("#%d", seq)
+	}
+	var data map[string]any
+	if json.Unmarshal([]byte(rawData), &data) != nil {
+		return "未命名记录"
+	}
+	switch v := data[pf.id].(type) {
+	case string:
+		if pf.choices != nil {
+			if name := strings.TrimSpace(pf.choices[v]); name != "" {
+				return name
+			}
+		} else if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	case float64:
+		if pf.typ == "progress" {
+			return fmt.Sprintf("%g%%", v*100)
+		}
+		return fmt.Sprintf("%g", v)
+	}
+	return "未命名记录"
+}
+
+// ensureRecordDocTx creates or returns the independent Markdown document (nodes.type='record_doc')
+// bound to (tableID, recordID).
+func (s *Server) ensureRecordDocTx(tx *sql.Tx, tableID, recordID, optTitle, optMarkdown string, t int64) (docID string, repoID string, tableRev int64, created bool, err error) {
+	if err = tx.QueryRow(`SELECT repo_id, rev FROM nodes WHERE id = ? AND type = 'table' AND deleted_at IS NULL`, tableID).Scan(&repoID, &tableRev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", 0, false, errStatus(http.StatusNotFound, "表格不存在")
+		}
+		return "", "", 0, false, err
+	}
+	var (
+		existingDocID string
+		seq           int64
+		rawData       string
+		recSort       float64
+	)
+	err = tx.QueryRow(`SELECT COALESCE(doc_id, ''), seq, data, sort FROM bt_records WHERE id = ? AND table_node_id = ?`,
+		recordID, tableID).Scan(&existingDocID, &seq, &rawData, &recSort)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", 0, false, errStatus(http.StatusNotFound, "记录不存在")
+		}
+		return "", "", 0, false, err
+	}
+	if existingDocID != "" {
+		var alive int
+		if qerr := tx.QueryRow(`SELECT COUNT(*) FROM nodes WHERE id = ? AND type = 'record_doc' AND deleted_at IS NULL`, existingDocID).Scan(&alive); qerr == nil && alive > 0 {
+			return existingDocID, repoID, tableRev, false, nil
+		}
+	}
+
+	title := strings.TrimSpace(optTitle)
+	if title == "" {
+		title = computeRecordPrimaryTitle(tx, tableID, seq, rawData)
+	}
+	docID = newID()
+	parentPtr := &tableID
+	if _, err = tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, sort, rev, created_at, updated_at)
+VALUES(?, ?, ?, 'record_doc', ?, ?, 1, ?, ?)`,
+		docID, repoID, parentPtr, title, recSort, t, t); err != nil {
+		return "", "", 0, false, err
+	}
+	if _, err = tx.Exec(`INSERT INTO doc_contents(node_id, markdown, rev, updated_at) VALUES(?, ?, 1, ?)`,
+		docID, optMarkdown, t); err != nil {
+		return "", "", 0, false, err
+	}
+	if err = indexDoc(tx, docID, title, optMarkdown, t); err != nil {
+		return "", "", 0, false, err
+	}
+	if optMarkdown != "" {
+		if err = addVersion(tx, docID, title, optMarkdown, t); err != nil {
+			return "", "", 0, false, err
+		}
+	}
+	if _, err = tx.Exec(`UPDATE bt_records SET doc_id = ?, rev = rev + 1, updated_at = ? WHERE id = ? AND table_node_id = ?`,
+		docID, t, recordID, tableID); err != nil {
+		return "", "", 0, false, err
+	}
+	if err = tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, t, tableID).Scan(&tableRev); err != nil {
+		return "", "", 0, false, err
+	}
+	if err = queueTableIndex(tx, tableID, t); err != nil {
+		return "", "", 0, false, err
+	}
+	if err = touchRepo(tx, repoID, t); err != nil {
+		return "", "", 0, false, err
+	}
+	return docID, repoID, tableRev, true, nil
+}
+
+// POST /api/tables/{id}/records/{rid}/doc
+func (s *Server) initRecordDoc(w http.ResponseWriter, r *http.Request) {
+	tableID, recordID := r.PathValue("id"), r.PathValue("rid")
+	var in struct {
+		Title    string `json:"title"`
+		Markdown string `json:"markdown"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSON(r, &in); err != nil {
+			httpError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+	}
+	var (
+		docID    string
+		repoID   string
+		tableRev int64
+		created  bool
+	)
+	t := now()
+	err := s.withTx(func(tx *sql.Tx) error {
+		var txErr error
+		docID, repoID, tableRev, created, txErr = s.ensureRecordDocTx(tx, tableID, recordID, in.Title, in.Markdown, t)
+		return txErr
+	})
+	if err != nil {
+		writeError(w, err, r)
+		return
+	}
+	d, err := s.loadDoc(docID)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
+	if created {
+		s.emitTableOps(tableID, repoID, tableRev, "", s.clientID(r, ""), []tableOp{}, &recordDocEvent{
+			RecordID: recordID,
+			DocID:    docID,
+		})
+	}
+	writeJSON(w, http.StatusOK, d)
 }

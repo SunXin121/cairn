@@ -17,11 +17,18 @@ const (
 
 type Doc struct {
 	Node
+	TableID          string         `json:"table_id,omitempty"`
+	RecordID         string         `json:"record_id,omitempty"`
+	Rev              int64          `json:"rev,omitempty"`
 	Icon             string         `json:"icon"`
 	Tags             []string       `json:"tags"`
 	Properties       map[string]any `json:"properties"`
 	Markdown         string         `json:"markdown"`
 	ContentUpdatedAt int64          `json:"content_updated_at"`
+}
+
+func isDocLikeType(typ string) bool {
+	return typ == "doc" || typ == "record_doc"
 }
 
 func parseNodeProperties(raw string) map[string]any {
@@ -44,7 +51,7 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 	if err != nil {
 		return nil, err
 	}
-	if n.Type != "doc" {
+	if !isDocLikeType(n.Type) {
 		return nil, sql.ErrNoRows
 	}
 	tags, err := loadNodeTags(q, id)
@@ -58,7 +65,10 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		Tags:       tags,
 		Properties: parseNodeProperties(rawProps),
 	}
-	err = q.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.ContentUpdatedAt)
+	if n.Type == "record_doc" {
+		_ = q.QueryRow(`SELECT table_node_id, id FROM bt_records WHERE doc_id = ?`, id).Scan(&d.TableID, &d.RecordID)
+	}
+	err = q.QueryRow(`SELECT markdown, rev, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&d.Markdown, &d.Rev, &d.ContentUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -143,10 +153,12 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 	var (
 		n            *Node
 		retUpdatedAt int64
+		retRev       int64
 		conflictAt   int64
 		finalIcon    string
 		finalTags    []string
 		finalProps   map[string]any
+		treeTouched  bool
 	)
 	contentOrTitleSave := in.Markdown != nil || in.Delta != nil || in.Title != nil || in.Snapshot
 
@@ -155,14 +167,14 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 		var nodeObj Node
 		if err := tx.QueryRow(`SELECT id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at
 FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
-			Scan(&nodeObj.ID, &nodeObj.RepoID, &nodeObj.ParentID, &nodeObj.Type, &nodeObj.Title, &nodeObj.Icon, &rawProps, &nodeObj.Sort, &nodeObj.CreatedAt, &nodeObj.UpdatedAt); err != nil || nodeObj.Type != "doc" {
+			Scan(&nodeObj.ID, &nodeObj.RepoID, &nodeObj.ParentID, &nodeObj.Type, &nodeObj.Title, &nodeObj.Icon, &rawProps, &nodeObj.Sort, &nodeObj.CreatedAt, &nodeObj.UpdatedAt); err != nil || !isDocLikeType(nodeObj.Type) {
 			return errStatus(http.StatusNotFound, "文档不存在")
 		}
 		n = &nodeObj
 
 		var md string
-		var contentUpdated int64
-		if err := tx.QueryRow(`SELECT markdown, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&md, &contentUpdated); err != nil {
+		var contentUpdated, curRev int64
+		if err := tx.QueryRow(`SELECT markdown, rev, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&md, &curRev, &contentUpdated); err != nil {
 			return err
 		}
 		if in.BaseUpdatedAt != nil && *in.BaseUpdatedAt != contentUpdated && !in.Force {
@@ -199,6 +211,9 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		if !contentOrTitleSave {
 			// Metadata-only update (icon, tags, properties): keep doc_contents.updated_at intact
 			// so an active editor autosave timer does not falsely conflict with itself.
+			if finalIcon != n.Icon && n.Type == "doc" {
+				treeTouched = true
+			}
 			if _, err := tx.Exec(`UPDATE nodes SET icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
 				finalIcon, propsJSON, nowTS, id); err != nil {
 				return err
@@ -207,6 +222,7 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 				return err
 			}
 			retUpdatedAt = contentUpdated
+			retRev = curRev
 			return nil
 		}
 
@@ -215,9 +231,13 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 			t = contentUpdated + 1 // keep updated_at strictly increasing for conflict detection
 		}
 		retUpdatedAt = t
+		retRev = curRev + 1
 		oldTitle := n.Title
 		if in.Title != nil {
 			n.Title = strings.TrimSpace(*in.Title)
+		}
+		if (n.Title != oldTitle || finalIcon != n.Icon) && n.Type == "doc" {
+			treeTouched = true
 		}
 		if in.Markdown != nil {
 			md = *in.Markdown
@@ -269,8 +289,16 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		writeError(w, err, r)
 		return
 	}
+	cid := s.clientID(r, "")
+	if contentOrTitleSave {
+		s.emitDocUpdated(id, n.RepoID, n.Title, retUpdatedAt, retRev, cid)
+	}
+	if treeTouched {
+		s.emitTreeChanged(n.RepoID, cid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"updated_at": retUpdatedAt,
+		"rev":        retRev,
 		"title":      n.Title,
 		"icon":       finalIcon,
 		"tags":       finalTags,
@@ -351,6 +379,7 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 	if t <= d.ContentUpdatedAt {
 		t = d.ContentUpdatedAt + 1
 	}
+	var newRev int64
 	err = s.withTx(func(tx *sql.Tx) error {
 		// snapshot the current content first so the restore itself is undoable
 		if err := addVersion(tx, d.ID, d.Title, d.Markdown, t-1); err != nil {
@@ -359,10 +388,10 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(`UPDATE nodes SET title = ?, rev = rev + 1, updated_at = ? WHERE id = ?`, v.Title, t, d.ID); err != nil {
 			return err
 		}
-		if err := renameLinks(tx, d.ID, "doc", d.Title, v.Title); err != nil {
+		if err := renameLinks(tx, d.ID, d.Type, d.Title, v.Title); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, v.Markdown, t, d.ID); err != nil {
+		if err := tx.QueryRow(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ? RETURNING rev`, v.Markdown, t, d.ID).Scan(&newRev); err != nil {
 			return err
 		}
 		if err := indexDoc(tx, d.ID, v.Title, v.Markdown, t); err != nil {
@@ -373,6 +402,11 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err, r)
 		return
+	}
+	cid := s.clientID(r, "")
+	s.emitDocUpdated(d.ID, d.RepoID, v.Title, t, newRev, cid)
+	if d.Type == "doc" && d.Title != v.Title {
+		s.emitTreeChanged(d.RepoID, cid)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated_at": t})
 }

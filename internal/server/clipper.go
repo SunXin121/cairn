@@ -419,6 +419,7 @@ VALUES(?, ?, ?, 'doc', ?, ?, 1, 1, ?, ?, ?)`,
 		writeClipErr(w, err)
 		return
 	}
+	s.emitTreeChanged(out.RepoID, s.clientID(r, "clipper"))
 	writeJSON(w, http.StatusCreated, map[string]any{"doc": out})
 }
 
@@ -538,16 +539,23 @@ func (s *Server) clipUpdateDocHandler(w http.ResponseWriter, r *http.Request) {
 		writeClipErr(w, err)
 		return
 	}
+	cid := s.clientID(r, "clipper")
+	s.emitDocUpdated(out.ID, out.RepoID, out.Title, out.UpdatedAt, out.Rev, cid)
+	if in.Title != nil {
+		s.emitTreeChanged(out.RepoID, cid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"doc": out})
 }
 
 func (s *Server) clipDeleteDocHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var repoID string
 	err := s.withTx(func(tx *sql.Tx) error {
 		n, err := s.loadNode(tx, id)
 		if err != nil || n.Type != "doc" {
 			return clipErr(http.StatusNotFound, "not_found", "Document not found")
 		}
+		repoID = n.RepoID
 		var repoAlive int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM repos WHERE id = ? AND deleted_at IS NULL`, n.RepoID).Scan(&repoAlive); err != nil {
 			return err
@@ -561,5 +569,6 @@ func (s *Server) clipDeleteDocHandler(w http.ResponseWriter, r *http.Request) {
 		writeClipErr(w, err)
 		return
 	}
+	s.emitTreeChanged(repoID, s.clientID(r, "clipper"))
 	ok(w)
 }

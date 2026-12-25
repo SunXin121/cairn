@@ -64,18 +64,29 @@ type cairnManifestNode struct {
 	Path       string         `json:"path"`
 }
 
-type cairnTableSidecar struct {
-	ID         string         `json:"id"`
+type cairnRecordDoc struct {
+	DocID      string         `json:"doc_id"`
+	RecordID   string         `json:"record_id"`
 	Title      string         `json:"title"`
 	Icon       string         `json:"icon,omitempty"`
-	ParentID   *string        `json:"parent_id"`
-	Sort       float64        `json:"sort"`
-	Pinned     bool           `json:"pinned,omitempty"`
 	Tags       []string       `json:"tags,omitempty"`
 	Properties map[string]any `json:"properties,omitempty"`
-	Fields     []Field        `json:"fields"`
-	Views      []View         `json:"views"`
-	Records    []Record       `json:"records"`
+	Markdown   string         `json:"markdown"`
+}
+
+type cairnTableSidecar struct {
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	Icon       string           `json:"icon,omitempty"`
+	ParentID   *string          `json:"parent_id"`
+	Sort       float64          `json:"sort"`
+	Pinned     bool             `json:"pinned,omitempty"`
+	Tags       []string         `json:"tags,omitempty"`
+	Properties map[string]any   `json:"properties,omitempty"`
+	Fields     []Field          `json:"fields"`
+	Views      []View           `json:"views"`
+	Records    []Record         `json:"records"`
+	RecordDocs []cairnRecordDoc `json:"record_docs,omitempty"`
 }
 
 func xmlAttrEscape(s string) string {
@@ -643,6 +654,21 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	walk("", "")
 
+	// Pre-register active record_doc node IDs in b.nodes so doc/record_doc cross-links
+	// (/r/<repo>/d/<recordDocId>) export and import back with 100% lossless link & backlink fidelity.
+	rdRows, err := s.roDB().Query(`SELECT n.id FROM nodes n
+JOIN bt_records br ON br.doc_id = n.id
+WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID)
+	if err == nil {
+		for rdRows.Next() {
+			var rdid string
+			if rdRows.Scan(&rdid) == nil {
+				b.nodes[rdid] = ".cairn/record_docs/" + rdid + ".md"
+			}
+		}
+		rdRows.Close()
+	}
+
 	manifest := cairnManifest{
 		Version:     2,
 		Name:        repo.Name,
@@ -696,7 +722,24 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 				csvCopy := *t
 				writeZipText(zw, e.path, s.withLinked(&csvCopy).csv(), e.n.UpdatedAt)
 
-				// 2. Lossless JSON sidecar under .cairn/tables/<nodeId>.json
+				// 2. Lossless JSON sidecar under .cairn/tables/<nodeId>.json (including record_doc sub-documents)
+				var recDocs []cairnRecordDoc
+				for _, rec := range t.Records {
+					if rec.DocID == "" {
+						continue
+					}
+					if rd, derr := s.loadDoc(rec.DocID); derr == nil {
+						recDocs = append(recDocs, cairnRecordDoc{
+							DocID:      rd.ID,
+							RecordID:   rec.ID,
+							Title:      rd.Title,
+							Icon:       b.exportIconRef(rd.Icon),
+							Tags:       rd.Tags,
+							Properties: rd.Properties,
+							Markdown:   b.markdown(rd.Markdown, 0),
+						})
+					}
+				}
 				sidecar := cairnTableSidecar{
 					ID:         t.ID,
 					Title:      t.Title,
@@ -709,6 +752,7 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 					Fields:     t.Fields,
 					Views:      t.Views,
 					Records:    b.rewriteRecordAttachments(t),
+					RecordDocs: recDocs,
 				}
 				if rawSidecar, merr := json.MarshalIndent(sidecar, "", "  "); merr == nil {
 					writeZipText(zw, ".cairn/tables/"+t.ID+".json", string(rawSidecar)+"\n", e.n.UpdatedAt)

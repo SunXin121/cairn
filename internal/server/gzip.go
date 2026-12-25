@@ -129,7 +129,7 @@ func serveStaticFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name st
 // Other responses (files, exports, the frontend) pass through.
 func gzipJSON(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/events" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -180,6 +180,15 @@ func (g *gzipJSONWriter) close() {
 		g.zw.Close()
 		gzipPool.Put(g.zw)
 		g.zw = nil
+	}
+}
+
+func (g *gzipJSONWriter) Flush() {
+	if g.zw != nil {
+		_ = g.zw.Flush()
+	}
+	if fl, ok := g.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
 	}
 }
 

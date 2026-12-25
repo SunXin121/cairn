@@ -747,6 +747,43 @@ func (s *Server) shareCovers(sh *Share, id string) bool {
 	return err == nil && n > 0
 }
 
+func (s *Server) shareRecordDocVisible(sh *Share, d *Doc) bool {
+	if d.TableID == "" || d.RecordID == "" {
+		return false
+	}
+	t, err := s.loadTableData(s.roDB(), d.TableID)
+	if err != nil {
+		return false
+	}
+	viewID, restricted, err := s.sharedTableView(sh, t, "")
+	if err != nil {
+		return false
+	}
+	if !restricted {
+		for _, r := range t.Records {
+			if r.ID == d.RecordID {
+				return true
+			}
+		}
+		return false
+	}
+	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+		if s.restrictLinkedShare(sh, linked) != nil {
+			return false
+		}
+		t.Linked = linked
+	}
+	if restrictShareView(t, viewID) != nil {
+		return false
+	}
+	for _, r := range t.Records {
+		if r.ID == d.RecordID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 	sh := s.activeShare(w, r, true)
 	if sh == nil {
@@ -754,14 +791,24 @@ func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	d, err := s.loadDoc(id)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !s.shareCovers(sh, d.ID)) {
+	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	} else if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	visible := false
+	if d.Type == "record_doc" {
+		visible = s.shareRecordDocVisible(sh, d)
+	} else {
+		visible = s.shareCovers(sh, d.ID)
+	}
+	if !visible {
+		httpError(w, http.StatusNotFound, "文档不存在")
+		return
+	}
+	out := map[string]any{
 		"id":         d.ID,
 		"title":      d.Title,
 		"icon":       d.Icon,
@@ -769,7 +816,12 @@ func (s *Server) shareDoc(w http.ResponseWriter, r *http.Request) {
 		"properties": d.Properties,
 		"markdown":   d.Markdown,
 		"updated_at": d.ContentUpdatedAt,
-	})
+	}
+	if d.TableID != "" {
+		out["table_id"] = d.TableID
+		out["record_id"] = d.RecordID
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // shareTable serves a table visible through the share: the shared table itself, any
@@ -799,16 +851,8 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if restricted {
-		if err := restrictShareView(t, viewID); err != nil {
-			httpError(w, http.StatusUnprocessableEntity, errShareView.Error())
-			return
-		}
-	}
-	out := map[string]any{"id": t.ID, "title": t.Title, "updated_at": t.UpdatedAt,
-		"fields": t.Fields, "views": t.Views, "records": t.Records}
-	// linked tables: only the fields and records the computed fields read
-	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+	linked := s.linkedTables(s.roDB(), t)
+	if len(linked) > 0 {
 		if err := s.restrictLinkedShare(sh, linked); err != nil {
 			if errors.Is(err, errShareView) {
 				httpError(w, http.StatusUnprocessableEntity, errShareView.Error())
@@ -817,6 +861,18 @@ func (s *Server) shareTable(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		t.Linked = linked
+	}
+	if restricted {
+		if err := restrictShareView(t, viewID); err != nil {
+			httpError(w, http.StatusUnprocessableEntity, errShareView.Error())
+			return
+		}
+	}
+	out := map[string]any{"id": t.ID, "title": t.Title, "updated_at": t.UpdatedAt,
+		"fields": t.Fields, "views": t.Views, "records": t.Records}
+	// linked tables: only the fields and records the visible computed fields read
+	if len(linked) > 0 {
 		trimLinked(t, linked)
 		lite := map[string]any{}
 		for id, lt := range linked {
@@ -832,6 +888,7 @@ type PublicSearchHit struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
 	Type        string `json:"type"`
+	TableID     string `json:"table_id,omitempty"`
 	Path        string `json:"path,omitempty"`
 	Snippet     string `json:"snippet"`
 	UpdatedAt   int64  `json:"updated_at"`
@@ -1001,6 +1058,11 @@ ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArg
 	}
 
 	// 2. Search view-restricted / embedded tables strictly after restrictShareView projection
+	visibleRestrictedRecDocs := map[string]struct {
+		tableID    string
+		tableTitle string
+		recordID   string
+	}{}
 	for tid := range restrictedTables {
 		t, err := s.loadTableData(s.roDB(), tid)
 		if err != nil {
@@ -1010,8 +1072,23 @@ ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArg
 		if err != nil {
 			continue
 		}
+		if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+			if s.restrictLinkedShare(sh, linked) != nil {
+				continue
+			}
+			t.Linked = linked
+		}
 		if restricted && restrictShareView(t, viewID) != nil {
 			continue
+		}
+		for _, rec := range t.Records {
+			if rec.DocID != "" {
+				visibleRestrictedRecDocs[rec.DocID] = struct {
+					tableID    string
+					tableTitle string
+					recordID   string
+				}{tableID: tid, tableTitle: t.Title, recordID: rec.ID}
+			}
 		}
 		fields := make([]indexableField, 0, len(t.Fields))
 		for idx, f := range t.Fields {
@@ -1067,26 +1144,50 @@ ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArg
 		}
 	}
 
-	// 3. Search covered documents & table titles via docs_fts
-	dArgs := append([]any{ftsExpr}, scopeArgs...)
+	// 3. Search covered documents, record_docs & table titles via docs_fts
 	dRows, err := s.roDB().Query(`SELECT n.id, n.title, n.type, f.body_raw, n.updated_at,
+  COALESCE(br.table_node_id, ''), COALESCE(br.id, ''),
   bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0)
 FROM docs_fts f
 JOIN nodes n ON n.id = f.node_id
-WHERE docs_fts MATCH ? AND n.deleted_at IS NULL AND `+cond+
-		` ORDER BY bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0) LIMIT 50`, dArgs...)
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+WHERE docs_fts MATCH ? AND n.deleted_at IS NULL
+ORDER BY bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0) LIMIT 80`, ftsExpr)
 	if err != nil {
 		serverError(w, r, err)
 		return
+	}
+	unrestrictedSet := map[string]bool{}
+	for _, tid := range unrestrictedTableIDs {
+		unrestrictedSet[tid] = true
 	}
 	for dRows.Next() {
 		var h PublicSearchHit
 		var bodyRaw string
 		var score float64
-		if err := dRows.Scan(&h.ID, &h.Title, &h.Type, &bodyRaw, &h.UpdatedAt, &score); err != nil {
+		if err := dRows.Scan(&h.ID, &h.Title, &h.Type, &bodyRaw, &h.UpdatedAt, &h.TableID, &h.RecordID, &score); err != nil {
 			dRows.Close()
 			serverError(w, r, err)
 			return
+		}
+		if h.Type == "record_doc" {
+			if unrestrictedSet[h.TableID] {
+				tn := allowed[h.TableID]
+				h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+				h.Title = tn.Title
+				h.Path = relPath(h.TableID)
+			} else if vis, ok := visibleRestrictedRecDocs[h.ID]; ok {
+				h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+				h.Title = vis.tableTitle
+				h.TableID = vis.tableID
+				h.RecordID = vis.recordID
+				h.Path = relPath(vis.tableID)
+			} else {
+				continue
+			}
+			h.Snippet = makeSnippetMulti(bodyRaw, hlTerms)
+			candidates = append(candidates, scoredPublicHit{hit: h, score: score})
+			continue
 		}
 		if _, ok := allowed[h.ID]; !ok {
 			continue
@@ -1099,6 +1200,12 @@ WHERE docs_fts MATCH ? AND n.deleted_at IS NULL AND `+cond+
 				t, terr := s.loadTableData(s.roDB(), h.ID)
 				if terr != nil {
 					continue
+				}
+				if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+					if s.restrictLinkedShare(sh, linked) != nil {
+						continue
+					}
+					t.Linked = linked
 				}
 				vid, rest, verr := s.sharedTableView(sh, t, "")
 				if verr != nil || (rest && restrictShareView(t, vid) != nil) {

@@ -627,7 +627,7 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 			"link": fLink, "target": taskPrimaryID,
 		}},
 		map[string]any{"op": "field.create", "id": fRollup, "name": "总工时", "type": "rollup", "sort": 20, "options": map[string]any{
-			"link": fLink, "target": fTaskHours, "fn": "sum",
+			"link": fLink, "target": fTaskHours, "agg": "sum",
 		}},
 		map[string]any{"op": "view.create", "id": vKanban, "name": "看板视图", "type": "kanban", "sort": 2, "config": map[string]any{
 			"groupField": fProjStatus,
@@ -703,7 +703,7 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 	_ = grandChild
 
 	homeMD := strings.Join([]string{
-		"欢迎阅读总览！请参阅 [图形子章节](/r/" + srcRepo + "/d/" + childDocID + "#核心设计) 以及台账 [项目主台账](/r/" + srcRepo + "/t/" + projTableID + ")。",
+		"欢迎阅读总览！请参阅 [图形子章节](/r/" + srcRepo + "/d/" + childDocID + "#核心设计) 以及台账 [项目主台账](/r/" + srcRepo + "/t/" + projTableID + "?record=recproj01)。",
 		"",
 		"附件下载：[架构规范 PDF](" + pdfURL + ")",
 		"",
@@ -713,6 +713,17 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 		"",
 	}, "\n")
 	e.do(e.admin, "PUT", "/api/docs/"+homeDocID, map[string]any{"markdown": homeMD, "force": true})
+
+	// Attach a rich record_doc sub-document (with editable Excalidraw block, tags, properties, and link back to homeDoc) on recproj01
+	_, recDocInit := e.do(e.admin, "POST", "/api/tables/"+projTableID+"/records/recproj01/doc", nil)
+	srcRecDocID := recDocInit["id"].(string)
+	recDocMD := "记录专属正文，回链 [架构总览导读](/r/" + srcRepo + "/d/" + homeDocID + ")。\n\n```excalidraw\n" + string(excalidrawBlockJSON) + "\n```\n"
+	e.do(e.admin, "PUT", "/api/docs/"+srcRecDocID, map[string]any{
+		"markdown":   recDocMD,
+		"tags":       []string{"记录子文档"},
+		"properties": map[string]any{"stage": "ga"},
+		"force":      true,
+	})
 
 	// Pin homeDoc and projTable, and set repo metadata + home_doc_id
 	e.do(e.admin, "PUT", "/api/pins/"+homeDocID, nil)
@@ -841,8 +852,8 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 	if !strings.Contains(restoredHomeMD, "[图形子章节](/r/"+dstRepo+"/d/"+newChildID+"#核心设计)") {
 		t.Fatalf("doc link with #核心设计 anchor not remapped: %q", restoredHomeMD)
 	}
-	if !strings.Contains(restoredHomeMD, "[项目主台账](/r/"+dstRepo+"/t/"+newProjID+")") {
-		t.Fatalf("table link not remapped: %q", restoredHomeMD)
+	if !strings.Contains(restoredHomeMD, "[项目主台账](/r/"+dstRepo+"/t/"+newProjID+"?record=") || strings.Contains(restoredHomeMD, "recproj01") {
+		t.Fatalf("table record deep-link (?record=) not remapped: %q", restoredHomeMD)
 	}
 	pdfMatch := regexp.MustCompile(`\[架构规范 PDF\]\((/files/[0-9a-z]{20}/spec\.pdf)\)`).FindStringSubmatch(restoredHomeMD)
 	if pdfMatch == nil {
@@ -947,6 +958,24 @@ func TestLosslessRepoArchiveRoundTrip(t *testing.T) {
 		t.Fatalf("expected 1 record in restored projTable, got %d", len(newProjRecs))
 	}
 	newProjRecID := newProjRecs[0].(map[string]any)["id"].(string)
+	newRecDocID, _ := newProjRecs[0].(map[string]any)["doc_id"].(string)
+	if newRecDocID == "" || newRecDocID == srcRecDocID {
+		t.Fatalf("expected restored Record.doc_id to be freshly remapped, got %q", newRecDocID)
+	}
+	_, restoredRecDoc := e.do(e.admin, "GET", "/api/docs/"+newRecDocID, nil)
+	if !reflect.DeepEqual(restoredRecDoc["tags"], []any{"记录子文档"}) ||
+		!reflect.DeepEqual(restoredRecDoc["properties"], map[string]any{"stage": "ga"}) {
+		t.Fatalf("restored record_doc metadata mismatch: %v", restoredRecDoc)
+	}
+	restoredRecDocMD := restoredRecDoc["markdown"].(string)
+	if !strings.Contains(restoredRecDocMD, "[架构总览导读](/r/"+dstRepo+"/d/"+newHomeID+")") ||
+		len(reDrawing.FindAllString(restoredRecDocMD, -1)) != 1 {
+		t.Fatalf("restored record_doc links or excalidraw block not reconstructed: %q", restoredRecDocMD)
+	}
+	_, homeBL := e.raw(e.admin, "GET", "/api/nodes/"+newHomeID+"/backlinks", nil)
+	if !strings.Contains(string(homeBL), newRecDocID) {
+		t.Fatalf("expected backlink from restored record_doc to restored homeDoc: %s", homeBL)
+	}
 	recData := newProjRecs[0].(map[string]any)["data"].(map[string]any)
 	attItems := recData[newFieldByName["合同附件"]["id"].(string)].([]any)
 	restoredCellAttURL := attItems[0].(map[string]any)["url"].(string)
