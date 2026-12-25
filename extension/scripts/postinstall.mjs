@@ -1,4 +1,4 @@
-import { lstat, readFile, readlink, symlink, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readlink, symlink, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -137,22 +137,36 @@ export async function applyUnifiedDiffIdempotent(patchPath = patchFile, pkgDir =
 }
 
 /**
- * Ensure vendor/edgeever/node_modules junction points to extension/node_modules
- * and verify the @joplin/turndown-plugin-gfm patch is applied.
+ * Ensure vendor/edgeever/node_modules junction points to extension/node_modules,
+ * self-healing stale symlinks/junctions left over from renamed or moved directories
+ * while refusing to overwrite real non-symlink directories or files.
  */
-export async function ensureVendorJunctionAndPatches() {
-  const vendorNodeModules = join(extensionDir, 'vendor/edgeever/node_modules')
+export async function ensureVendorJunction(
+  vendorNodeModules = join(extensionDir, 'vendor/edgeever/node_modules'),
+) {
   const expectedTarget = resolve(dirname(vendorNodeModules), '../../node_modules')
   try {
     const stat = await lstat(vendorNodeModules)
-    const actualTarget = resolve(dirname(vendorNodeModules), await readlink(vendorNodeModules))
-    if (!stat.isSymbolicLink() || actualTarget.toLowerCase() !== expectedTarget.toLowerCase()) {
+    if (!stat.isSymbolicLink()) {
       throw new Error('Unexpected vendor node_modules; refusing to overwrite')
+    }
+    const actualTarget = resolve(dirname(vendorNodeModules), await readlink(vendorNodeModules))
+    if (actualTarget.toLowerCase() !== expectedTarget.toLowerCase()) {
+      await unlink(vendorNodeModules)
+      await symlink('../../node_modules', vendorNodeModules, 'junction')
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
     await symlink('../../node_modules', vendorNodeModules, 'junction')
   }
+}
+
+/**
+ * Ensure vendor/edgeever/node_modules junction points to extension/node_modules
+ * and verify the @joplin/turndown-plugin-gfm patch is applied.
+ */
+export async function ensureVendorJunctionAndPatches() {
+  await ensureVendorJunction()
 
   await applyUnifiedDiffIdempotent()
 
