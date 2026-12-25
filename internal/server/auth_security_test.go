@@ -45,11 +45,11 @@ func TestWebAuthnPasskeysECDSAEd25519RSAAndCloneDetection(t *testing.T) {
 
 	// Initial /api/auth/me state
 	code, me := e.do(newClient(), "GET", "/api/auth/me", nil)
-	if code != 200 || me["admin"] != false || me["has_passkey"] != false || me["totp_enabled"] != false || me["password_from_env"] != true {
+	if code != 200 || me["authenticated"] != false || me["admin"] != false || me["has_passkey"] != false || me["totp_enabled"] != false || me["password_from_env"] != false {
 		t.Fatalf("anon /api/auth/me: %d %v", code, me)
 	}
 	code, adminMe := e.do(e.admin, "GET", "/api/auth/me", nil)
-	if code != 200 || adminMe["admin"] != true {
+	if code != 200 || adminMe["authenticated"] != true || adminMe["admin"] != true || adminMe["password_from_env"] != true {
 		t.Fatalf("admin /api/auth/me: %d %v", code, adminMe)
 	}
 

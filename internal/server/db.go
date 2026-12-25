@@ -18,8 +18,23 @@ CREATE TABLE settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE users (
+  id            TEXT PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL DEFAULT '',
+  avatar        TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  role          TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin','user')),
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  pw_ver        INTEGER NOT NULL DEFAULT 1,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  last_login_at INTEGER
+);
+
 CREATE TABLE sessions (
   id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
   user_agent TEXT NOT NULL DEFAULT '',
   ip         TEXT NOT NULL DEFAULT '',
@@ -27,10 +42,12 @@ CREATE TABLE sessions (
   last_seen  INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+CREATE INDEX sessions_user ON sessions(user_id);
 CREATE INDEX sessions_expires ON sessions(expires_at);
 
 CREATE TABLE passkey_credentials (
   id            TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name          TEXT NOT NULL DEFAULT '',
   credential_id BLOB NOT NULL UNIQUE,
   public_key    BLOB NOT NULL,
@@ -39,9 +56,10 @@ CREATE TABLE passkey_credentials (
   created_at    INTEGER NOT NULL,
   last_used_at  INTEGER
 );
+CREATE INDEX passkeys_user ON passkey_credentials(user_id);
 
 CREATE TABLE totp_config (
-  id              INTEGER PRIMARY KEY CHECK(id = 1),
+  user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   secret_enc      TEXT NOT NULL,
   recovery_hashes TEXT NOT NULL DEFAULT '[]',
   enabled_at      INTEGER NOT NULL
@@ -60,6 +78,7 @@ CREATE INDEX audit_logs_time ON audit_logs(created_at DESC);
 
 CREATE TABLE repos (
   id          TEXT PRIMARY KEY,
+  owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name        TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   icon        TEXT NOT NULL DEFAULT '',
@@ -69,6 +88,16 @@ CREATE TABLE repos (
   updated_at  INTEGER NOT NULL,
   deleted_at  INTEGER
 );
+CREATE INDEX repos_owner ON repos(owner_id, sort);
+
+CREATE TABLE repo_members (
+  repo_id    TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL DEFAULT 'editor' CHECK(role IN ('editor','viewer')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (repo_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX repo_members_user ON repo_members(user_id, repo_id);
 
 CREATE TABLE nodes (
   id                  TEXT PRIMARY KEY,
@@ -100,9 +129,11 @@ CREATE TABLE node_tags (
 CREATE INDEX node_tags_tag ON node_tags(tag, node_id);
 
 CREATE TABLE pins (
-  node_id    TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  node_id    TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   sort       REAL NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, node_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE doc_contents (
@@ -262,12 +293,13 @@ CREATE TABLE fts_pending (
 ) WITHOUT ROWID;
 
 CREATE TABLE attachments (
-  id         TEXT PRIMARY KEY,
-  sha256     TEXT NOT NULL,
-  name       TEXT NOT NULL,
-  mime       TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  id          TEXT PRIMARY KEY,
+  sha256      TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  uploader_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at  INTEGER NOT NULL
 );
 CREATE INDEX attachments_sha ON attachments(sha256);
 
@@ -371,6 +403,7 @@ CREATE TABLE shares (
   enabled       INTEGER NOT NULL DEFAULT 1,
   options       TEXT NOT NULL DEFAULT '{}',
   view_count    INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT REFERENCES users(id) ON DELETE SET NULL,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
@@ -379,6 +412,7 @@ CREATE INDEX shares_target ON shares(target_type, target_id);
 CREATE TABLE templates (
   id          TEXT PRIMARY KEY,
   repo_id     TEXT REFERENCES repos(id) ON DELETE CASCADE,
+  owner_id    TEXT REFERENCES users(id) ON DELETE CASCADE,
   name        TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   icon        TEXT NOT NULL DEFAULT '',
@@ -394,6 +428,7 @@ CREATE INDEX templates_repo ON templates(repo_id, sort);
 
 CREATE TABLE mcp_grants (
   id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind         TEXT NOT NULL,
   name         TEXT NOT NULL,
   client_id    TEXT NOT NULL DEFAULT '',
@@ -405,6 +440,7 @@ CREATE TABLE mcp_grants (
   last_used_at INTEGER,
   expires_at   INTEGER
 );
+CREATE INDEX mcp_grants_user ON mcp_grants(user_id);
 CREATE INDEX mcp_grants_refresh ON mcp_grants(refresh_hash);
 
 CREATE TABLE mcp_oauth_clients (
@@ -416,6 +452,7 @@ CREATE TABLE mcp_oauth_clients (
 
 CREATE TABLE mcp_oauth_codes (
   code_hash      TEXT PRIMARY KEY,
+  user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   client_id      TEXT NOT NULL,
   redirect_uri   TEXT NOT NULL,
   code_challenge TEXT NOT NULL,
@@ -527,4 +564,16 @@ func (s *Server) setSetting(key, value string) error {
 func (s *Server) publicSiteIndexEnabled() bool {
 	v, ok := s.getSetting("public_site_index")
 	return ok && v == "1"
+}
+
+func (s *Server) allowRegisterEnabled() bool {
+	if s.db != nil {
+		if v, ok := s.getSetting("allow_register"); ok {
+			return v == "1"
+		}
+	}
+	if s.cfg.AllowRegister != nil {
+		return *s.cfg.AllowRegister
+	}
+	return false
 }

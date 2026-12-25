@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -34,6 +35,19 @@ func envInt(key string, def int64) int64 {
 		return v
 	}
 	return def
+}
+
+func envBoolPtr(key string) *bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true":
+		v := true
+		return &v
+	case "0", "false":
+		v := false
+		return &v
+	default:
+		return nil
+	}
 }
 
 func runHealthcheck(addr string) int {
@@ -66,10 +80,17 @@ func main() {
 		os.Exit(runHealthcheck(addr))
 	}
 
+	adminUser := strings.TrimSpace(os.Getenv("QINGJIAN_ADMIN_USER"))
+	if adminUser == "" {
+		adminUser = "admin"
+	}
+
 	cfg := server.Config{
 		Addr:          addr,
 		DataDir:       env("QINGJIAN_DATA", "./data"),
+		AdminUser:     adminUser,
 		AdminPassword: os.Getenv("QINGJIAN_ADMIN_PASSWORD"),
+		AllowRegister: envBoolPtr("QINGJIAN_ALLOW_REGISTER"),
 		MaxUploadMB:   envInt("QINGJIAN_MAX_UPLOAD_MB", 100),
 		TrustProxy:    env("QINGJIAN_TRUST_PROXY", "") == "1",
 		TrashDays:     int(envInt("QINGJIAN_TRASH_DAYS", 30)),

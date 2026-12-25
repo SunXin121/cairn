@@ -76,6 +76,7 @@ type Share struct {
 	passwordHash string
 	passwordEnc  string
 	shareSubtree *bool
+	createdBy    string
 }
 
 type shareOptions struct {
@@ -162,7 +163,7 @@ func (sh *Share) publicIndexable() bool {
 	return sh.Enabled && sh.TargetAlive && !sh.expired() && !sh.HasPassword && sh.AllowIndexing
 }
 
-const shareSelect = `SELECT s.token, COALESCE(s.slug, ''), s.target_type, s.target_id, s.view_id, COALESCE(n.type, ''), s.password_hash, s.options, s.expires_at, s.enabled, s.view_count, s.created_at, s.updated_at,
+const shareSelect = `SELECT s.token, COALESCE(s.slug, ''), s.target_type, s.target_id, s.view_id, COALESCE(n.type, ''), s.password_hash, s.options, s.expires_at, s.enabled, s.view_count, COALESCE(s.created_by, ''), s.created_at, s.updated_at,
   COALESCE(n.title, r.name, ''), COALESCE(n.repo_id, r.id, ''), COALESCE(nr.name, r.name, ''),
   CASE WHEN s.target_type = 'node'
     THEN n.id IS NOT NULL AND n.deleted_at IS NULL AND nr.deleted_at IS NULL
@@ -177,7 +178,7 @@ func (s *Server) scanShare(row rowScanner) (*Share, error) {
 	var enabled, alive int
 	var rawOpts string
 	err := row.Scan(&sh.Token, &sh.Slug, &sh.TargetType, &sh.TargetID, &sh.ViewID, &sh.NodeType, &sh.passwordHash, &rawOpts, &sh.ExpiresAt, &enabled, &sh.ViewCount,
-		&sh.CreatedAt, &sh.UpdatedAt, &sh.Title, &sh.RepoID, &sh.RepoName, &alive)
+		&sh.createdBy, &sh.CreatedAt, &sh.UpdatedAt, &sh.Title, &sh.RepoID, &sh.RepoName, &alive)
 	if err != nil {
 		return nil, err
 	}
@@ -208,9 +209,40 @@ func (s *Server) checkSlugAvailable(slug string, excludeToken string) error {
 	return nil
 }
 
+func (s *Server) canUserReadShare(userID string, sh *Share) bool {
+	if sh == nil || userID == "" {
+		return false
+	}
+	if sh.RepoID != "" {
+		return s.repoRoleAny(s.roDB(), sh.RepoID, userID).CanRead()
+	}
+	return sh.createdBy != "" && sh.createdBy == userID
+}
+
+func (s *Server) requireShareEdit(userID string, sh *Share) error {
+	if sh == nil || userID == "" {
+		return errStatus(http.StatusNotFound, "分享不存在")
+	}
+	if sh.RepoID != "" {
+		role := s.repoRoleAny(s.roDB(), sh.RepoID, userID)
+		if !role.CanRead() {
+			return errStatus(http.StatusNotFound, "分享不存在")
+		}
+		if !role.CanEdit() {
+			return errStatus(http.StatusForbidden, "当前知识库为只读权限")
+		}
+		return nil
+	}
+	if sh.createdBy != "" && sh.createdBy == userID {
+		return nil
+	}
+	return errStatus(http.StatusNotFound, "分享不存在")
+}
+
 // ---------- admin API ----------
 
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	q := shareSelect
 	var args []any
 	if tt, tid := r.URL.Query().Get("target_type"), r.URL.Query().Get("target_id"); tt != "" && tid != "" {
@@ -230,7 +262,9 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 			serverError(w, r, err)
 			return
 		}
-		out = append(out, sh)
+		if s.canUserReadShare(cur.ID, sh) {
+			out = append(out, sh)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		serverError(w, r, err)
@@ -240,6 +274,7 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		TargetType    string  `json:"target_type"`
 		TargetID      string  `json:"target_id"`
@@ -272,6 +307,10 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusNotFound, "文档不存在")
 			return
 		}
+		if _, err := s.requireRepoEdit(s.roDB(), n.RepoID, cur.ID, "文档不存在"); err != nil {
+			writeError(w, err, r)
+			return
+		}
 		if !nodeTypes[n.Type] {
 			httpError(w, http.StatusBadRequest, "只能分享文档、多维表格或知识库")
 			return
@@ -280,8 +319,8 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 			in.ViewID = nil
 		}
 	case "repo":
-		if _, err := s.loadRepo(in.TargetID); err != nil {
-			httpError(w, http.StatusNotFound, "知识库不存在")
+		if _, err := s.requireRepoEdit(s.roDB(), in.TargetID, cur.ID, "知识库不存在"); err != nil {
+			writeError(w, err, r)
 			return
 		}
 	default:
@@ -314,8 +353,8 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	if in.TargetType != "node" {
 		in.ViewID = nil
 	}
-	if _, err := s.db.Exec(`INSERT INTO shares(token, slug, target_type, target_id, view_id, password_hash, options, expires_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		token, slugPtr, in.TargetType, in.TargetID, in.ViewID, hash, string(optsRaw), in.ExpiresAt, t, t); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO shares(token, slug, target_type, target_id, view_id, password_hash, options, expires_at, created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		token, slugPtr, in.TargetType, in.TargetID, in.ViewID, hash, string(optsRaw), in.ExpiresAt, cur.ID, t, t); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			httpError(w, http.StatusConflict, "该短链别名已被其他分享占用")
 			return
@@ -328,7 +367,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "share.create", sh.Token, s.clientIP(r), map[string]any{
+	s.audit(cur.Username, "share.create", sh.Token, s.clientIP(r), map[string]any{
 		"target_type": sh.TargetType,
 		"target_id":   sh.TargetID,
 		"slug":        sh.Slug,
@@ -339,6 +378,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 // updateShare accepts any subset of {slug, password, expires_at, enabled, view_id, allow_indexing, share_subtree}.
 // password "" removes the password; slug "" removes the custom slug; expires_at null makes the link permanent.
 func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
+	curUser := s.currentUser(r)
 	tokenOrSlug := r.PathValue("token")
 	var in map[string]json.RawMessage
 	if err := readJSON(r, &in); err != nil {
@@ -348,6 +388,10 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 	cur, err := s.loadShare(tokenOrSlug)
 	if err != nil {
 		httpError(w, http.StatusNotFound, "分享不存在")
+		return
+	}
+	if err := s.requireShareEdit(curUser.ID, cur); err != nil {
+		writeError(w, err, r)
 		return
 	}
 	token := cur.Token
@@ -485,9 +529,14 @@ func (s *Server) updateShare(w http.ResponseWriter, r *http.Request) {
 
 // regenerateShare swaps the token, which invalidates the old link (and visitor cookies).
 func (s *Server) regenerateShare(w http.ResponseWriter, r *http.Request) {
+	curUser := s.currentUser(r)
 	cur, err := s.loadShare(r.PathValue("token"))
 	if err != nil {
 		httpError(w, http.StatusNotFound, "分享不存在")
+		return
+	}
+	if err := s.requireShareEdit(curUser.ID, cur); err != nil {
+		writeError(w, err, r)
 		return
 	}
 	next := randString(22)
@@ -505,17 +554,27 @@ func (s *Server) regenerateShare(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "share.regenerate", next, s.clientIP(r), map[string]any{"prev_token": cur.Token})
+	s.audit(curUser.Username, "share.regenerate", next, s.clientIP(r), map[string]any{"prev_token": cur.Token})
 	writeJSON(w, http.StatusOK, sh)
 }
 
 func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
+	curUser := s.currentUser(r)
 	key := r.PathValue("token")
-	if _, err := s.db.Exec(`DELETE FROM shares WHERE token = ? OR slug = ?`, key, key); err != nil {
+	cur, err := s.loadShare(key)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "分享不存在")
+		return
+	}
+	if err := s.requireShareEdit(curUser.ID, cur); err != nil {
+		writeError(w, err, r)
+		return
+	}
+	if _, err := s.db.Exec(`DELETE FROM shares WHERE token = ?`, cur.Token); err != nil {
 		serverError(w, r, err)
 		return
 	}
-	s.audit("admin", "share.delete", key, s.clientIP(r), nil)
+	s.audit(curUser.Username, "share.delete", cur.Token, s.clientIP(r), nil)
 	ok(w)
 }
 
@@ -604,7 +663,10 @@ func (s *Server) ensureShareVisitorCookie(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) shareAuthorized(r *http.Request, sh *Share) bool {
-	if !sh.HasPassword || s.isAdmin(r) {
+	if !sh.HasPassword {
+		return true
+	}
+	if u := s.currentUser(r); u != nil && sh.RepoID != "" && s.repoRoleAlive(s.roDB(), sh.RepoID, u.ID).CanRead() {
 		return true
 	}
 	return s.hasValidShareVisitorCookie(r, sh)

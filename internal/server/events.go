@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,33 +12,50 @@ import (
 
 const ssePingInterval = 25 * time.Second
 
+type sseSub struct {
+	userID string
+	ch     chan []byte
+}
+
 type eventHub struct {
 	mu     sync.RWMutex
-	subs   map[chan []byte]struct{}
+	subs   map[*sseSub]struct{}
 	closed bool
 }
 
 func newEventHub() *eventHub {
 	return &eventHub{
-		subs: map[chan []byte]struct{}{},
+		subs: map[*sseSub]struct{}{},
 	}
 }
 
-func (h *eventHub) subscribe() (chan []byte, bool) {
+func (h *eventHub) hasSubscribers() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return !h.closed && len(h.subs) > 0
+}
+
+func (h *eventHub) subscribe(userID string) (*sseSub, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil, false
 	}
-	ch := make(chan []byte, 64)
-	h.subs[ch] = struct{}{}
-	return ch, true
+	sub := &sseSub{
+		userID: userID,
+		ch:     make(chan []byte, 64),
+	}
+	h.subs[sub] = struct{}{}
+	return sub, true
 }
 
-func (h *eventHub) unsubscribe(ch chan []byte) {
+func (h *eventHub) unsubscribe(sub *sseSub) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.subs, ch)
+	delete(h.subs, sub)
 }
 
 func (h *eventHub) closeAll() {
@@ -47,14 +65,23 @@ func (h *eventHub) closeAll() {
 		return
 	}
 	h.closed = true
-	for ch := range h.subs {
-		close(ch)
-		delete(h.subs, ch)
+	for sub := range h.subs {
+		close(sub.ch)
+		delete(h.subs, sub)
 	}
 }
 
+// publish broadcasts an unscoped global event (such as after backup hot restore) to all active subscribers.
 func (h *eventHub) publish(v any) {
+	h.publishTo(v, nil)
+}
+
+// publishTo delivers v only to subscribers whose userID is in allowedUsers (or all subscribers when allowedUsers == nil).
+func (h *eventHub) publishTo(v any, allowedUsers map[string]bool) {
 	if h == nil {
+		return
+	}
+	if allowedUsers != nil && len(allowedUsers) == 0 {
 		return
 	}
 	b, err := json.Marshal(v)
@@ -66,13 +93,46 @@ func (h *eventHub) publish(v any) {
 	if h.closed {
 		return
 	}
-	for ch := range h.subs {
+	for sub := range h.subs {
+		if allowedUsers != nil && !allowedUsers[sub.userID] {
+			continue
+		}
 		select {
-		case ch <- b:
+		case sub.ch <- b:
 		default:
 			// Slow consumer: drop rather than stall writers
 		}
 	}
+}
+
+func (s *Server) allowedRepoEventUsers(repoID string) map[string]bool {
+	if s.db == nil || repoID == "" {
+		return nil
+	}
+	out := map[string]bool{}
+	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+		var uid string
+		if err := rows.Scan(&uid); err == nil && uid != "" {
+			out[uid] = true
+		}
+		return nil
+	}, `SELECT owner_id FROM repos WHERE id = ?
+UNION
+SELECT rm.user_id FROM repo_members rm JOIN repos r ON r.id = rm.repo_id WHERE rm.repo_id = ? AND r.deleted_at IS NULL`,
+		repoID, repoID)
+	return out
+}
+
+func (s *Server) publishRepoEvent(repoID string, v any) {
+	if s.events == nil || !s.events.hasSubscribers() {
+		return
+	}
+	if repoID == "" {
+		s.events.publish(v)
+		return
+	}
+	allowed := s.allowedRepoEventUsers(repoID)
+	s.events.publishTo(v, allowed)
 }
 
 func (s *Server) clientID(r *http.Request, fallback string) string {
@@ -93,7 +153,7 @@ func (s *Server) emitTreeChanged(repoID, clientID string) {
 	if s.events == nil || repoID == "" {
 		return
 	}
-	s.events.publish(map[string]any{
+	s.publishRepoEvent(repoID, map[string]any{
 		"type":      "tree.changed",
 		"repo_id":   repoID,
 		"client_id": clientID,
@@ -104,7 +164,7 @@ func (s *Server) emitDocUpdated(docID, repoID, title string, updatedAt, rev int6
 	if s.events == nil || docID == "" {
 		return
 	}
-	s.events.publish(map[string]any{
+	s.publishRepoEvent(repoID, map[string]any{
 		"type":       "doc.updated",
 		"doc_id":     docID,
 		"repo_id":    repoID,
@@ -134,21 +194,26 @@ func (s *Server) emitTableOps(tableID, repoID string, rev int64, batchID, client
 	if recDoc != nil {
 		evt["record_doc"] = recDoc
 	}
-	s.events.publish(evt)
+	s.publishRepoEvent(repoID, evt)
 }
 
 // serveEvents streams real-time workspace synchronization events via Server-Sent Events (GET /api/events).
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
+	if cur == nil {
+		httpError(w, http.StatusUnauthorized, "未登录")
+		return
+	}
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
 		// ignore if underlying writer does not support write deadlines
 	}
-	ch, ok := s.events.subscribe()
+	sub, ok := s.events.subscribe(cur.ID)
 	if !ok {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	defer s.events.unsubscribe(ch)
+	defer s.events.unsubscribe(sub)
 
 	hd := w.Header()
 	hd.Set("Content-Type", "text/event-stream")
@@ -176,7 +241,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_ = rc.Flush()
-		case msg, open := <-ch:
+		case msg, open := <-sub.ch:
 			if !open {
 				return
 			}

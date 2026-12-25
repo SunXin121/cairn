@@ -307,7 +307,18 @@ FROM bt_forms WHERE table_node_id = ? AND view_id = ?`, tableID, viewID).
 
 // GET /api/tables/{id}/views/{vid}/form
 func (s *Server) getFormPublish(w http.ResponseWriter, r *http.Request) {
-	info, err := s.loadFormAdminInfo(s.roDB(), r.PathValue("id"), r.PathValue("vid"))
+	cur := s.currentUser(r)
+	tableID, viewID := r.PathValue("id"), r.PathValue("vid")
+	n, err := s.loadNode(s.roDB(), tableID)
+	if err != nil || n.Type != "table" {
+		httpError(w, http.StatusNotFound, "表格或表单视图不存在")
+		return
+	}
+	if _, err := s.requireRepoEdit(s.roDB(), n.RepoID, cur.ID, "表格或表单视图不存在"); err != nil {
+		writeError(w, err, r)
+		return
+	}
+	info, err := s.loadFormAdminInfo(s.roDB(), tableID, viewID)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "表格或表单视图不存在")
 		return
@@ -320,15 +331,25 @@ func (s *Server) getFormPublish(w http.ResponseWriter, r *http.Request) {
 
 // PUT /api/tables/{id}/views/{vid}/form
 func (s *Server) saveFormPublish(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	tableID, viewID := r.PathValue("id"), r.PathValue("vid")
 	var in map[string]json.RawMessage
 	if err := readJSON(r, &in); err != nil {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+	n, err := s.loadNode(s.roDB(), tableID)
+	if err != nil || n.Type != "table" {
+		httpError(w, http.StatusNotFound, "表格或表单视图不存在")
+		return
+	}
+	if _, err := s.requireRepoEdit(s.roDB(), n.RepoID, cur.ID, "表格或表单视图不存在"); err != nil {
+		writeError(w, err, r)
+		return
+	}
 
 	var out *FormPublishInfo
-	err := s.withTx(func(tx *sql.Tx) error {
+	err = s.withTx(func(tx *sql.Tx) error {
 		cur, err := s.loadFormAdminInfo(tx, tableID, viewID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errStatus(http.StatusNotFound, "表格或表单视图不存在")
@@ -444,9 +465,19 @@ VALUES(?, ?, ?, ?, ?, 0, ?, ?, ?)`,
 
 // POST /api/tables/{id}/views/{vid}/form/regenerate
 func (s *Server) regenerateFormToken(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	tableID, viewID := r.PathValue("id"), r.PathValue("vid")
+	n, err := s.loadNode(s.roDB(), tableID)
+	if err != nil || n.Type != "table" {
+		httpError(w, http.StatusNotFound, "表格或表单视图不存在")
+		return
+	}
+	if _, err := s.requireRepoEdit(s.roDB(), n.RepoID, cur.ID, "表格或表单视图不存在"); err != nil {
+		writeError(w, err, r)
+		return
+	}
 	var out *FormPublishInfo
-	err := s.withTx(func(tx *sql.Tx) error {
+	err = s.withTx(func(tx *sql.Tx) error {
 		cur, err := s.loadFormAdminInfo(tx, tableID, viewID)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !cur.Exists) {
 			return errStatus(http.StatusNotFound, "该表单尚未开启公开收集")
@@ -551,7 +582,10 @@ func (s *Server) verifyFormUploadTicket(token, attID, ticket string) bool {
 }
 
 func (s *Server) formAuthorized(r *http.Request, fm *activeFormCtx) bool {
-	if fm.RowCfg.PasswordHash == "" || s.isAdmin(r) {
+	if fm.RowCfg.PasswordHash == "" {
+		return true
+	}
+	if u := s.currentUser(r); u != nil && s.repoRoleAlive(s.roDB(), fm.RepoID, u.ID).CanRead() {
 		return true
 	}
 	c, err := r.Cookie(formCookiePrefix + fm.Token)

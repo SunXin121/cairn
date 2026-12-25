@@ -259,7 +259,13 @@ func (h *historyWriter) logDelete(recordID string) error {
 
 // recordHistory lists a record's change log, newest first, a page at a time.
 func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	tableID, recordID := r.PathValue("id"), r.PathValue("rid")
+	n, err := s.loadNode(s.roDB(), tableID)
+	if err != nil || n.Type != "table" || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+		httpError(w, http.StatusNotFound, "表格不存在")
+		return
+	}
 	q := `SELECT id, actor, action, changes, created_at, updated_at FROM bt_record_history WHERE table_node_id = ? AND record_id = ?`
 	args := []any{tableID, recordID}
 	if before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); before > 0 {

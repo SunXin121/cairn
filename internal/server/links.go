@@ -111,7 +111,13 @@ type Backlink struct {
 
 // backlinks lists the documents and record sub-documents (not in the trash) linking to a node.
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
+	targetNode, err := s.loadNode(s.roDB(), id)
+	if err != nil || !s.repoRoleAlive(s.roDB(), targetNode.RepoID, cur.ID).CanRead() {
+		httpError(w, http.StatusNotFound, "节点不存在")
+		return
+	}
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at, l.snippet,
   CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
 FROM doc_links l
@@ -121,8 +127,9 @@ JOIN doc_contents c ON c.node_id = n.id
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
 LEFT JOIN nodes tn ON tn.id = br.table_node_id
 WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+  AND `+repoReadableSQL("rp")+`
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
-ORDER BY n.updated_at DESC LIMIT 500`, id)
+ORDER BY n.updated_at DESC LIMIT 500`, id, cur.ID, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -201,6 +208,7 @@ type NodeRef struct {
 // findNodes looks up documents, tables, and record sub-documents by title for linking ([[ in the editor):
 // titles starting with the query first, then the most recently edited.
 func (s *Server) findNodes(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at
@@ -208,9 +216,10 @@ FROM nodes n JOIN repos rp ON rp.id = n.repo_id
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
 LEFT JOIN nodes tn ON tn.id = br.table_node_id
 WHERE n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+  AND `+repoReadableSQL("rp")+`
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
   AND lower(n.title) LIKE ? ESCAPE '\'
-ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, "%"+esc+"%", esc+"%")
+ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, cur.ID, cur.ID, "%"+esc+"%", esc+"%")
 	if err != nil {
 		serverError(w, r, err)
 		return

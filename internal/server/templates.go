@@ -422,8 +422,62 @@ func scanTemplateRow(row rowScanner, withPayload bool) (*Template, error) {
 
 const templateSelectCols = `SELECT id, repo_id, kind, name, description, icon, builtin, sort, content, created_at, updated_at FROM templates`
 
+func (s *Server) canUserReadTemplateKind(q querier, tplID, userID string) (string, bool) {
+	if strings.TrimSpace(tplID) == "" {
+		return "", false
+	}
+	var (
+		kind       string
+		builtinInt int
+		repoID     sql.NullString
+		ownerID    sql.NullString
+	)
+	err := q.QueryRow(`SELECT kind, builtin, repo_id, owner_id FROM templates WHERE id = ?`, tplID).
+		Scan(&kind, &builtinInt, &repoID, &ownerID)
+	if err != nil {
+		return "", false
+	}
+	if builtinInt == 1 {
+		return kind, true
+	}
+	if repoID.Valid && repoID.String != "" {
+		return kind, s.repoRoleAlive(q, repoID.String, userID).CanRead()
+	}
+	if ownerID.Valid && ownerID.String != "" {
+		return kind, ownerID.String == userID
+	}
+	return "", false
+}
+
+func (s *Server) requireTemplateEdit(q querier, tplID, userID, builtinErrMsg string) error {
+	var (
+		builtinInt int
+		repoID     sql.NullString
+		ownerID    sql.NullString
+	)
+	err := q.QueryRow(`SELECT builtin, repo_id, owner_id FROM templates WHERE id = ?`, tplID).
+		Scan(&builtinInt, &repoID, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errStatus(http.StatusNotFound, "模板不存在")
+	} else if err != nil {
+		return err
+	}
+	if builtinInt == 1 {
+		return errStatus(http.StatusBadRequest, builtinErrMsg)
+	}
+	if repoID.Valid && repoID.String != "" {
+		_, rerr := s.requireRepoEdit(q, repoID.String, userID, "模板不存在")
+		return rerr
+	}
+	if ownerID.Valid && ownerID.String == userID {
+		return nil
+	}
+	return errStatus(http.StatusNotFound, "模板不存在")
+}
+
 // GET /api/templates?kind=&repo_id=
 func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
 
@@ -438,10 +492,11 @@ func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
 		args = append(args, kind)
 	}
 	if repoID != "" {
-		where += ` AND (repo_id IS NULL OR repo_id = ?)`
-		args = append(args, repoID)
+		where += ` AND (builtin = 1 OR (repo_id IS NULL AND owner_id = ?) OR (repo_id = ? AND EXISTS(SELECT 1 FROM repos rp WHERE rp.id = templates.repo_id AND rp.deleted_at IS NULL AND ` + repoReadableSQL("rp") + `)))`
+		args = append(args, cur.ID, repoID, cur.ID, cur.ID)
 	} else {
-		where += ` AND (repo_id IS NULL OR EXISTS(SELECT 1 FROM repos rp WHERE rp.id = templates.repo_id AND rp.deleted_at IS NULL))`
+		where += ` AND (builtin = 1 OR (repo_id IS NULL AND owner_id = ?) OR (repo_id IS NOT NULL AND EXISTS(SELECT 1 FROM repos rp WHERE rp.id = templates.repo_id AND rp.deleted_at IS NULL AND ` + repoReadableSQL("rp") + `)))`
+		args = append(args, cur.ID, cur.ID, cur.ID)
 	}
 
 	rows, err := s.roDB().Query(templateSelectCols+where+` ORDER BY builtin DESC, sort ASC, updated_at DESC`, args...)
@@ -469,7 +524,13 @@ func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/templates/{id}
 func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request) {
-	t, err := scanTemplateRow(s.roDB().QueryRow(templateSelectCols+` WHERE id = ?`, r.PathValue("id")), true)
+	cur := s.currentUser(r)
+	id := r.PathValue("id")
+	if _, ok := s.canUserReadTemplateKind(s.roDB(), id, cur.ID); !ok {
+		httpError(w, http.StatusNotFound, "模板不存在")
+		return
+	}
+	t, err := scanTemplateRow(s.roDB().QueryRow(templateSelectCols+` WHERE id = ?`, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "模板不存在")
 		return
@@ -482,6 +543,7 @@ func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/templates
 func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	var in struct {
 		FromNodeID  string          `json:"from_node_id"`
 		RepoID      *string         `json:"repo_id"`
@@ -500,8 +562,10 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 		in.RepoID = nil
 	}
 	if in.RepoID != nil {
-		if _, err := s.loadRepo(*in.RepoID); err != nil {
-			httpError(w, http.StatusNotFound, "知识库不存在")
+		rid := strings.TrimSpace(*in.RepoID)
+		in.RepoID = &rid
+		if _, err := s.requireRepoEdit(s.roDB(), rid, cur.ID, "知识库不存在"); err != nil {
+			writeError(w, err, r)
 			return
 		}
 	}
@@ -513,7 +577,7 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 
 	if fromID := strings.TrimSpace(in.FromNodeID); fromID != "" {
 		n, err := s.loadNode(s.roDB(), fromID)
-		if err != nil {
+		if err != nil || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
 			httpError(w, http.StatusNotFound, "源节点不存在")
 			return
 		}
@@ -637,9 +701,9 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 	ts := now()
 	var sortVal float64
 	_ = s.roDB().QueryRow(`SELECT COALESCE(MAX(sort), 0) + 1 FROM templates WHERE builtin = 0`).Scan(&sortVal)
-	if _, err := s.db.Exec(`INSERT INTO templates(id, repo_id, name, description, icon, kind, builtin, content, properties, sort, created_at, updated_at)
-VALUES(?, ?, ?, ?, ?, ?, 0, ?, '{}', ?, ?, ?)`,
-		id, in.RepoID, title, strings.TrimSpace(in.Description), icon, kind, contentJSON, sortVal, ts, ts); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO templates(id, repo_id, owner_id, name, description, icon, kind, builtin, content, properties, sort, created_at, updated_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?, '{}', ?, ?, ?)`,
+		id, in.RepoID, cur.ID, title, strings.TrimSpace(in.Description), icon, kind, contentJSON, sortVal, ts, ts); err != nil {
 		serverError(w, r, err)
 		return
 	}
@@ -654,17 +718,18 @@ VALUES(?, ?, ?, ?, ?, ?, 0, ?, '{}', ?, ?, ?)`,
 
 // PATCH /api/templates/{id}
 func (s *Server) updateTemplate(w http.ResponseWriter, r *http.Request) {
+	curUser := s.currentUser(r)
 	id := r.PathValue("id")
+	if err := s.requireTemplateEdit(s.roDB(), id, curUser.ID, "系统内置模板不可修改"); err != nil {
+		writeError(w, err, r)
+		return
+	}
 	cur, err := scanTemplateRow(s.roDB().QueryRow(templateSelectCols+` WHERE id = ?`, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "模板不存在")
 		return
 	} else if err != nil {
 		serverError(w, r, err)
-		return
-	}
-	if cur.Builtin {
-		httpError(w, http.StatusBadRequest, "系统内置模板不可修改")
 		return
 	}
 
@@ -732,21 +797,13 @@ func (s *Server) updateTemplate(w http.ResponseWriter, r *http.Request) {
 
 // DELETE /api/templates/{id}
 func (s *Server) deleteTemplate(w http.ResponseWriter, r *http.Request) {
+	curUser := s.currentUser(r)
 	id := r.PathValue("id")
-	var builtin int
-	err := s.roDB().QueryRow(`SELECT builtin FROM templates WHERE id = ?`, id).Scan(&builtin)
-	if errors.Is(err, sql.ErrNoRows) {
-		httpError(w, http.StatusNotFound, "模板不存在")
-		return
-	} else if err != nil {
-		serverError(w, r, err)
+	if err := s.requireTemplateEdit(s.roDB(), id, curUser.ID, "系统内置模板不能删除"); err != nil {
+		writeError(w, err, r)
 		return
 	}
-	if builtin == 1 {
-		httpError(w, http.StatusBadRequest, "系统内置模板不能删除")
-		return
-	}
-	err = s.withTx(func(tx *sql.Tx) error {
+	err := s.withTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE nodes SET default_template_id = NULL WHERE default_template_id = ?`, id); err != nil {
 			return err
 		}
@@ -762,7 +819,13 @@ func (s *Server) deleteTemplate(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/templates/{id}/apply
 func (s *Server) applyTemplate(w http.ResponseWriter, r *http.Request) {
-	tpl, err := scanTemplateRow(s.roDB().QueryRow(templateSelectCols+` WHERE id = ?`, r.PathValue("id")), true)
+	curUser := s.currentUser(r)
+	tplID := r.PathValue("id")
+	if _, ok := s.canUserReadTemplateKind(s.roDB(), tplID, curUser.ID); !ok {
+		httpError(w, http.StatusNotFound, "模板不存在")
+		return
+	}
+	tpl, err := scanTemplateRow(s.roDB().QueryRow(templateSelectCols+` WHERE id = ?`, tplID), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "模板不存在")
 		return
@@ -808,6 +871,9 @@ func (s *Server) applyTemplate(w http.ResponseWriter, r *http.Request) {
 FROM nodes WHERE id = ? AND deleted_at IS NULL`, targetDocID).
 				Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &rawProps, &n.Sort, &n.CreatedAt, &n.UpdatedAt); err != nil || !isDocLikeType(n.Type) {
 				return errStatus(http.StatusNotFound, "目标文档不存在")
+			}
+			if _, err := s.requireRepoEdit(tx, n.RepoID, curUser.ID, "目标文档不存在"); err != nil {
+				return err
 			}
 
 			var curMD string
@@ -907,8 +973,8 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, targetDocID).
 		httpError(w, http.StatusBadRequest, "请指定目标知识库 repo_id")
 		return
 	}
-	if _, err := s.loadRepo(repoID); err != nil {
-		httpError(w, http.StatusNotFound, "知识库不存在")
+	if _, err := s.requireRepoEdit(s.roDB(), repoID, curUser.ID, "知识库不存在"); err != nil {
+		writeError(w, err, r)
 		return
 	}
 

@@ -183,6 +183,7 @@ const (
 )
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	repoFilter := strings.TrimSpace(r.URL.Query().Get("repo_id"))
 	typeFilter := strings.TrimSpace(r.URL.Query().Get("type"))
@@ -199,7 +200,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if runes := []rune(q); len(runes) > 200 {
 		q = string(runes[:200])
 	}
-	hits, err := s.searchAll(q, repoFilter, typeFilter, tagFilter)
+	hits, err := s.searchAllForUser(cur.ID, q, repoFilter, typeFilter, tagFilter)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -211,7 +212,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) searchDocs(q, repoID, nodeType string) ([]SearchHit, error) {
-	return s.searchAll(q, repoID, nodeType, "")
+	return s.searchAllForUser("", q, repoID, nodeType, "")
 }
 
 type scoredSearchHit struct {
@@ -220,6 +221,10 @@ type scoredSearchHit struct {
 }
 
 func (s *Server) searchAll(q, repoID, nodeType, tag string) ([]SearchHit, error) {
+	return s.searchAllForUser("", q, repoID, nodeType, tag)
+}
+
+func (s *Server) searchAllForUser(userID, q, repoID, nodeType, tag string) ([]SearchHit, error) {
 	if nodeType != "doc" && nodeType != "table" {
 		nodeType = ""
 	}
@@ -227,7 +232,7 @@ func (s *Server) searchAll(q, repoID, nodeType, tag string) ([]SearchHit, error)
 		if tag == "" {
 			return nil, nil
 		}
-		return s.searchByTagOnly(repoID, nodeType, tag)
+		return s.searchByTagOnlyForUser(userID, repoID, nodeType, tag)
 	}
 
 	ftsExpr, hlTerms := buildFTSQuery(q)
@@ -242,6 +247,10 @@ func (s *Server) searchAll(q, repoID, nodeType, tag string) ([]SearchHit, error)
 	if nodeType == "" || nodeType == "table" {
 		recWhere := ` WHERE records_fts MATCH ? AND n.type = 'table' AND n.deleted_at IS NULL AND r.deleted_at IS NULL`
 		recArgs := []any{ftsExpr}
+		if userID != "" {
+			recWhere += ` AND ` + repoReadableSQL("r")
+			recArgs = append(recArgs, userID, userID)
+		}
 		if repoID != "" {
 			recWhere += ` AND n.repo_id = ?`
 			recArgs = append(recArgs, repoID)
@@ -289,6 +298,10 @@ LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_
 	docWhere := ` WHERE docs_fts MATCH ? AND n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	docArgs := []any{ftsExpr}
+	if userID != "" {
+		docWhere += ` AND ` + repoReadableSQL("r")
+		docArgs = append(docArgs, userID, userID)
+	}
 	if repoID != "" {
 		docWhere += ` AND n.repo_id = ?`
 		docArgs = append(docArgs, repoID)
@@ -372,9 +385,17 @@ LEFT JOIN nodes tn ON tn.id = br.table_node_id`+docWhere+
 }
 
 func (s *Server) searchByTagOnly(repoID, nodeType, tag string) ([]SearchHit, error) {
+	return s.searchByTagOnlyForUser("", repoID, nodeType, tag)
+}
+
+func (s *Server) searchByTagOnlyForUser(userID, repoID, nodeType, tag string) ([]SearchHit, error) {
 	where := ` WHERE nt.tag = ? AND n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	args := []any{tag}
+	if userID != "" {
+		where += ` AND ` + repoReadableSQL("r")
+		args = append(args, userID, userID)
+	}
 	if repoID != "" {
 		where += ` AND n.repo_id = ?`
 		args = append(args, repoID)

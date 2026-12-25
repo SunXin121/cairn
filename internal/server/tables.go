@@ -203,6 +203,7 @@ func initTable(tx *sql.Tx, tableID string, t int64) error {
 }
 
 func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	t, err := s.loadTableData(s.roDB(), r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "表格不存在")
@@ -211,7 +212,11 @@ func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+	if !s.repoRoleAlive(s.roDB(), t.RepoID, cur.ID).CanRead() {
+		httpError(w, http.StatusNotFound, "表格不存在")
+		return
+	}
+	if linked := s.linkedTablesForUser(s.roDB(), t, cur.ID); len(linked) > 0 {
 		t.Linked = linked
 	}
 	writeJSON(w, http.StatusOK, t)
@@ -233,8 +238,11 @@ type viewSummary struct {
 
 // listTables powers the "embed a table" picker in the editor.
 func (s *Server) listTables(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	rows, err := s.roDB().Query(`SELECT n.id, n.title, n.repo_id, r.name FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.type = 'table' AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC`)
+WHERE n.type = 'table' AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND `+repoReadableSQL("r")+`
+ORDER BY n.updated_at DESC`, cur.ID, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -350,6 +358,9 @@ func applyTableOp(tx *sql.Tx, tableID string, op tableOp, t int64, h *historyWri
 		}
 		opts := jsonOr(op.Options, "{}")
 		if *op.Type == "link" {
+			if err = l.validateLinkTarget(json.RawMessage(opts)); err != nil {
+				return err
+			}
 			if opts, err = l.pairField(op.ID, json.RawMessage(opts)); err != nil {
 				return err
 			}
@@ -379,6 +390,9 @@ func applyTableOp(tx *sql.Tx, tableID string, op tableOp, t int64, h *historyWri
 		}
 		if newType == "link" && len(op.Options) > 0 {
 			if oldType != "link" || next.Pair != was.Pair || next.Table != was.Table {
+				if err = l.validateLinkTarget(json.RawMessage(newOpts)); err != nil {
+					return err
+				}
 				newOpts, err = l.pairField(op.ID, json.RawMessage(newOpts))
 				if err != nil {
 					return err
@@ -565,6 +579,7 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 }
 
 func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var raw json.RawMessage
 	if err := readJSON(r, &raw); err != nil {
@@ -611,6 +626,9 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 		if err != nil || n.Type != "table" {
 			return errStatus(http.StatusNotFound, "表格不存在")
 		}
+		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "表格不存在"); err != nil {
+			return err
+		}
 		repoID = n.RepoID
 		if batchID != "" {
 			var prevTarget string
@@ -628,13 +646,17 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		h := &historyWriter{tx: tx, tableID: id, t: t}
-		l := &linkSync{tx: tx, tableID: id, t: t}
+		h := &historyWriter{tx: tx, tableID: id, t: t, actor: cur.Username}
+		l := &linkSync{s: s, userID: cur.ID, tx: tx, tableID: id, t: t}
 		for i, op := range ops {
 			if err := applyTableOp(tx, id, op, t, h, l); err != nil {
 				var oe opError
 				if errors.As(err, &oe) {
 					return errStatus(http.StatusBadRequest, oe.msg)
+				}
+				var ae *apiError
+				if errors.As(err, &ae) {
+					return ae
 				}
 				return fmt.Errorf("table %s op %d (%s): %w", id, i, op.Op, err)
 			}
@@ -798,6 +820,7 @@ VALUES(?, ?, ?, 'record_doc', ?, ?, ?, ?, 1, ?, ?)`,
 
 // POST /api/tables/{id}/records/{rid}/doc
 func (s *Server) initRecordDoc(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	tableID, recordID := r.PathValue("id"), r.PathValue("rid")
 	var in struct {
 		Title    string `json:"title"`
@@ -817,6 +840,13 @@ func (s *Server) initRecordDoc(w http.ResponseWriter, r *http.Request) {
 	)
 	t := now()
 	err := s.withTx(func(tx *sql.Tx) error {
+		n, nerr := s.loadNode(tx, tableID)
+		if nerr != nil || n.Type != "table" {
+			return errStatus(http.StatusNotFound, "表格不存在")
+		}
+		if _, perr := s.requireRepoEdit(tx, n.RepoID, cur.ID, "表格不存在"); perr != nil {
+			return perr
+		}
 		var txErr error
 		docID, repoID, tableRev, created, txErr = s.ensureRecordDocTx(tx, tableID, recordID, in.Title, in.Markdown, t)
 		return txErr

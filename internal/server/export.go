@@ -250,6 +250,7 @@ type syntheticAsset struct {
 // documents and Bitable records so they are written into the zip under assets/.
 type exportBundle struct {
 	s               *Server
+	userID          string
 	paths           map[string]string // attachment id → zip path
 	drawingPaths    map[string]string // kind+":"+sceneID+":"+svgID → zip path
 	synthetics      []syntheticAsset
@@ -260,8 +261,13 @@ type exportBundle struct {
 }
 
 func (s *Server) newExportBundle() *exportBundle {
+	return s.newExportBundleForUser("")
+}
+
+func (s *Server) newExportBundleForUser(userID string) *exportBundle {
 	return &exportBundle{
 		s:            s,
+		userID:       userID,
 		paths:        map[string]string{},
 		drawingPaths: map[string]string{},
 		used:         map[string]bool{},
@@ -367,7 +373,7 @@ func (b *exportBundle) exportIconRef(icon string) string {
 
 func (b *exportBundle) renderTableBlocks(md string) string {
 	if !b.preserveTableMD {
-		return b.s.embedMarkdown(md)
+		return b.s.embedMarkdownForUser(md, b.userID)
 	}
 	return reTableEmbed.ReplaceAllStringFunc(md, func(block string) string {
 		m := reTableEmbed.FindStringSubmatch(block)
@@ -377,10 +383,10 @@ func (b *exportBundle) renderTableBlocks(md string) string {
 		}
 		metaBytes, _ := json.Marshal(e)
 		t, err := b.s.loadTableData(b.s.roDB(), e.Table)
-		if err != nil {
+		if err != nil || (b.userID != "" && !b.s.repoRoleAlive(b.s.roDB(), t.RepoID, b.userID).CanRead()) {
 			return "<!-- cairn:table " + string(metaBytes) + " -->\n<!-- /cairn:table -->"
 		}
-		b.s.withLinked(t)
+		b.s.withLinkedForUser(t, b.userID)
 		title := nonEmpty(t.Title, "未命名表格")
 		rendered := "**" + title + "**\n\n" + t.markdown(e.View)
 		return "<!-- cairn:table " + string(metaBytes) + " -->\n" + rendered + "\n<!-- /cairn:table -->"
@@ -530,9 +536,12 @@ func attachmentHeader(w http.ResponseWriter, filename string) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 }
 
-func (s *Server) loadPinMap() map[string]float64 {
+func (s *Server) loadPinMap(userID string) map[string]float64 {
 	out := map[string]float64{}
-	rows, err := s.roDB().Query(`SELECT node_id, sort FROM pins`)
+	if userID == "" {
+		return out
+	}
+	rows, err := s.roDB().Query(`SELECT node_id, sort FROM pins WHERE user_id = ?`, userID)
 	if err != nil {
 		return out
 	}
@@ -550,15 +559,16 @@ func (s *Server) loadPinMap() map[string]float64 {
 // exportDoc streams a zip holding the document as markdown plus its images, editable
 // vector SVGs, and attachments under assets/, linked relatively.
 func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	d, err := s.loadDoc(r.PathValue("id"))
-	if err != nil {
+	if err != nil || !s.repoRoleAlive(s.roDB(), d.RepoID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	}
-	pins := s.loadPinMap()
+	pins := s.loadPinMap(cur.ID)
 	_, isPinned := pins[d.ID]
 	base := sanitizeName(nonEmpty(d.Title, "未命名文档"))
-	b := s.newExportBundle()
+	b := s.newExportBundleForUser(cur.ID)
 	expIcon := b.exportIconRef(d.Icon)
 	fm := formatDocFrontMatter(d.Title, expIcon, d.Tags, isPinned, d.Properties, d.Title != "" && d.Title != base)
 	md := fm + b.markdown(d.Markdown, 0)
@@ -581,7 +591,8 @@ func nonEmpty(s, def string) string {
 // and editable .drawio.svg / .excalidraw.svg drawings go to assets/, tables export both
 // human-readable .csv and lossless .cairn/tables/<id>.json sidecars + .cairn/manifest.json.
 func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
-	repo, err := s.loadRepo(r.PathValue("id"))
+	cur := s.currentUser(r)
+	repo, err := s.loadRepoForUser(s.roDB(), r.PathValue("id"), cur.ID)
 	if err != nil {
 		httpError(w, http.StatusNotFound, "知识库不存在")
 		return
@@ -591,7 +602,7 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	pins := s.loadPinMap()
+	pins := s.loadPinMap(cur.ID)
 
 	propsByID := map[string]map[string]any{}
 	pRows, err := s.roDB().Query(`SELECT id, properties FROM nodes WHERE repo_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL`, repo.ID)
@@ -616,7 +627,7 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 		children[key] = append(children[key], n)
 	}
 
-	b := s.newExportBundle()
+	b := s.newExportBundleForUser(cur.ID)
 	b.preserveTableMD = true
 
 	type entry struct {
@@ -721,7 +732,7 @@ WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID
 			if t, err := s.loadTableData(s.roDB(), e.n.ID); err == nil {
 				// 1. Human-readable CSV
 				csvCopy := *t
-				writeZipText(zw, e.path, s.withLinked(&csvCopy).csv(), e.n.UpdatedAt)
+				writeZipText(zw, e.path, s.withLinkedForUser(&csvCopy, cur.ID).csv(), e.n.UpdatedAt)
 
 				// 2. Lossless JSON sidecar under .cairn/tables/<nodeId>.json (including record_doc sub-documents)
 				var recDocs []cairnRecordDoc

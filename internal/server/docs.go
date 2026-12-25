@@ -80,12 +80,17 @@ func (s *Server) loadDoc(id string) (*Doc, error) {
 }
 
 func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	d, err := s.loadDoc(r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	} else if err != nil {
 		serverError(w, r, err)
+		return
+	}
+	if !s.repoRoleAlive(s.roDB(), d.RepoID, cur.ID).CanRead() {
+		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
@@ -95,6 +100,7 @@ func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
 // If base_updated_at is given and does not match the stored content timestamp, it returns
 // 409 unless force is set — protects against editing the same document from two tabs.
 func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	var in struct {
 		Markdown       *string         `json:"markdown"`
@@ -169,6 +175,9 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 			Scan(&nodeObj.ID, &nodeObj.RepoID, &nodeObj.ParentID, &nodeObj.Type, &nodeObj.Title, &nodeObj.Icon, &rawProps, &nodeObj.Sort, &nodeObj.CreatedAt, &nodeObj.UpdatedAt); err != nil || !isDocLikeType(nodeObj.Type) {
 			return errStatus(http.StatusNotFound, "文档不存在")
+		}
+		if _, err := s.requireRepoEdit(tx, nodeObj.RepoID, cur.ID, "文档不存在"); err != nil {
+			return err
 		}
 		n = &nodeObj
 
@@ -316,7 +325,14 @@ type Version struct {
 }
 
 func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.roDB().Query(`SELECT id, node_id, title, size, created_at FROM doc_versions WHERE node_id = ? ORDER BY id DESC`, r.PathValue("id"))
+	cur := s.currentUser(r)
+	docID := r.PathValue("id")
+	n, err := s.loadNode(s.roDB(), docID)
+	if err != nil || !isDocLikeType(n.Type) || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+		httpError(w, http.StatusNotFound, "文档不存在")
+		return
+	}
+	rows, err := s.roDB().Query(`SELECT id, node_id, title, size, created_at FROM doc_versions WHERE node_id = ? ORDER BY id DESC`, docID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -356,8 +372,14 @@ func (s *Server) loadVersion(r *http.Request) (*Version, error) {
 }
 
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	v, err := s.loadVersion(r)
 	if err != nil {
+		httpError(w, http.StatusNotFound, "版本不存在")
+		return
+	}
+	n, err := s.loadNode(s.roDB(), v.NodeID)
+	if err != nil || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "版本不存在")
 		return
 	}
@@ -365,6 +387,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	v, err := s.loadVersion(r)
 	if err != nil {
 		httpError(w, http.StatusNotFound, "版本不存在")
@@ -373,6 +396,10 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 	d, err := s.loadDoc(v.NodeID)
 	if err != nil {
 		httpError(w, http.StatusNotFound, "文档不存在")
+		return
+	}
+	if _, err := s.requireRepoEdit(s.roDB(), d.RepoID, cur.ID, "文档不存在"); err != nil {
+		writeError(w, err, r)
 		return
 	}
 	t := now()
@@ -425,9 +452,12 @@ type RecentDoc struct {
 }
 
 func (s *Server) recentDocs(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
 FROM nodes n JOIN repos r ON r.id = n.repo_id
-WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 30`)
+WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND `+repoReadableSQL("r")+`
+ORDER BY n.updated_at DESC LIMIT 30`, cur.ID, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return

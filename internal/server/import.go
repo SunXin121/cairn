@@ -709,6 +709,7 @@ type mappedNodeTarget struct {
 
 type importRewriter struct {
 	s          *Server
+	userID     string
 	set        *importSet
 	docs       map[*importFile]*importNode
 	byPathNode map[string]mappedNodeTarget // lower(zip path) -> {newID, type}
@@ -723,9 +724,10 @@ type importRewriter struct {
 	atts       int
 }
 
-func newImportRewriter(s *Server, set *importSet, docs map[*importFile]*importNode, repoID string, limit int64) *importRewriter {
+func newImportRewriter(s *Server, userID string, set *importSet, docs map[*importFile]*importNode, repoID string, limit int64) *importRewriter {
 	return &importRewriter{
 		s:          s,
+		userID:     userID,
 		set:        set,
 		docs:       docs,
 		byPathNode: map[string]mappedNodeTarget{},
@@ -774,7 +776,7 @@ func (rw *importRewriter) attachment(f *importFile) *Attachment {
 	rc, err := f.open()
 	if err == nil {
 		var a *Attachment
-		a, err = rw.s.storeUpload(rc, path.Base(f.path), "", rw.limit)
+		a, err = rw.s.storeUploadForUser(rc, path.Base(f.path), "", rw.limit, rw.userID)
 		rc.Close()
 		if err == nil {
 			rw.stored[f] = a
@@ -868,8 +870,8 @@ func (rw *importRewriter) editableSVGBlock(f *importFile) (string, bool) {
 		}, m[1])
 		if sceneBytes, derr := base64.StdEncoding.DecodeString(b64); derr == nil && len(sceneBytes) > 0 {
 			cleanSVG := reExcalidrawMetaTag.ReplaceAllString(svgText, "")
-			sceneAtt, err1 := rw.s.storeUpload(bytes.NewReader(sceneBytes), stem+".excalidraw", "application/json", rw.limit)
-			svgAtt, err2 := rw.s.storeUpload(strings.NewReader(cleanSVG), stem+".svg", "image/svg+xml", rw.limit)
+			sceneAtt, err1 := rw.s.storeUploadForUser(bytes.NewReader(sceneBytes), stem+".excalidraw", "application/json", rw.limit, rw.userID)
+			svgAtt, err2 := rw.s.storeUploadForUser(strings.NewReader(cleanSVG), stem+".svg", "image/svg+xml", rw.limit, rw.userID)
 			if err1 == nil && err2 == nil {
 				rw.atts += 2
 				d := &editableDrawing{kind: "excalidraw", scene: sceneAtt.ID, svg: svgAtt.ID}
@@ -893,8 +895,8 @@ func (rw *importRewriter) editableSVGBlock(f *importFile) (string, bool) {
 				cleanTag := reSVGContentAttr.ReplaceAllString(svgText[loc[0]:loc[1]], "")
 				cleanSVG = svgText[:loc[0]] + cleanTag + svgText[loc[1]:]
 			}
-			sceneAtt, err1 := rw.s.storeUpload(strings.NewReader(unescaped), stem+".drawio", "application/xml", rw.limit)
-			svgAtt, err2 := rw.s.storeUpload(strings.NewReader(cleanSVG), stem+".svg", "image/svg+xml", rw.limit)
+			sceneAtt, err1 := rw.s.storeUploadForUser(strings.NewReader(unescaped), stem+".drawio", "application/xml", rw.limit, rw.userID)
+			svgAtt, err2 := rw.s.storeUploadForUser(strings.NewReader(cleanSVG), stem+".svg", "image/svg+xml", rw.limit, rw.userID)
 			if err1 == nil && err2 == nil {
 				rw.atts += 2
 				d := &editableDrawing{kind: "drawio", scene: sceneAtt.ID, svg: svgAtt.ID}
@@ -1231,6 +1233,7 @@ type importResult struct {
 func (s *Server) importCairnArchive(
 	w http.ResponseWriter,
 	r *http.Request,
+	userID string,
 	repoID string,
 	parentID *string,
 	set *importSet,
@@ -1246,7 +1249,7 @@ func (s *Server) importCairnArchive(
 	allIDMap := map[string]string{}
 
 	docsByFile := map[*importFile]*importNode{}
-	rw := newImportRewriter(s, set, docsByFile, repoID, limit)
+	rw := newImportRewriter(s, userID, set, docsByFile, repoID, limit)
 
 	for _, mn := range manifest.Nodes {
 		nid := newID()
@@ -1559,7 +1562,7 @@ func (s *Server) importCairnArchive(
 			return err
 		}
 		var minPinSort float64
-		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins`).Scan(&minPinSort)
+		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins WHERE user_id = ?`, userID).Scan(&minPinSort)
 		pinIdx := 0
 
 		for idx, mn := range ordered {
@@ -1614,8 +1617,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 				if ps == 0 {
 					ps = minPinSort - float64(1000-pinIdx)
 				}
-				if _, err := tx.Exec(`INSERT INTO pins(node_id, sort, created_at) VALUES(?,?,?)
-ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != nil {
+				if _, err := tx.Exec(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
+ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID, ps, t); err != nil {
 					return err
 				}
 			}
@@ -1644,8 +1647,7 @@ ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, ps, t); err != n
 					}
 				} else {
 					if pt.defaultTemplateID != "" {
-						var tplExists int
-						if tx.QueryRow(`SELECT COUNT(*) FROM templates WHERE id = ? AND kind IN ('doc', 'record_doc')`, pt.defaultTemplateID).Scan(&tplExists) == nil && tplExists > 0 {
+						if tplKind, ok := s.canUserReadTemplateKind(tx, pt.defaultTemplateID, userID); ok && (tplKind == "doc" || tplKind == "record_doc") {
 							_, _ = tx.Exec(`UPDATE nodes SET default_template_id = ? WHERE id = ?`, pt.defaultTemplateID, n.ID)
 						}
 					}
@@ -1754,9 +1756,10 @@ VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`,
 // importDocs: POST /api/repos/{id}/import, multipart with an optional parent_id field and
 // any number of files; each file may be preceded by a "path" field holding its relative path.
 func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
+	cur := s.currentUser(r)
 	repoID := r.PathValue("id")
-	if _, err := s.loadRepo(repoID); err != nil {
-		httpError(w, http.StatusNotFound, "知识库不存在")
+	if _, err := s.requireRepoEdit(s.roDB(), repoID, cur.ID, "知识库不存在"); err != nil {
+		writeError(w, err, r)
 		return
 	}
 	limit := s.cfg.MaxUploadMB << 20
@@ -1836,7 +1839,7 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 
 	// Lossless Cairn v2 archive path when .cairn/manifest.json is present
 	if set.cairnManifest != nil && len(set.cairnManifest.Nodes) > 0 {
-		s.importCairnArchive(w, r, repoID, parentID, set, limit)
+		s.importCairnArchive(w, r, cur.ID, repoID, parentID, set, limit)
 		return
 	}
 
@@ -1847,7 +1850,7 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rewrite first: attachments & vector SVG extractions are stored outside the transaction
-	rw := newImportRewriter(s, set, docs, repoID, limit)
+	rw := newImportRewriter(s, cur.ID, set, docs, repoID, limit)
 	contents := map[*importNode]string{}
 	for f, n := range docs {
 		fm, md, hasFM := parseFrontMatter(f.md)
@@ -1884,7 +1887,7 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var minPinSort float64
-		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins`).Scan(&minPinSort)
+		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins WHERE user_id = ?`, cur.ID).Scan(&minPinSort)
 		pinSeq := 0
 
 		var insert func(parent *string, list []*importNode, base float64) error
@@ -1920,8 +1923,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 				}
 				if in.pinned {
 					pinSeq++
-					if _, err := tx.Exec(`INSERT INTO pins(node_id, sort, created_at) VALUES(?,?,?)
-ON CONFLICT(node_id) DO UPDATE SET sort = excluded.sort`, n.ID, minPinSort-float64(pinSeq), t); err != nil {
+					if _, err := tx.Exec(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
+ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, cur.ID, n.ID, minPinSort-float64(pinSeq), t); err != nil {
 						return err
 					}
 				}
