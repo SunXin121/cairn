@@ -4,7 +4,8 @@ import { openPopover, toast } from '../components/dialog'
 import { IconClose, IconDoc, IconLink, IconPlus, IconUpload } from '../components/icons'
 import { openMediaLightbox } from '../components/MediaLightbox'
 import { DateField } from './DatePicker'
-import { cellValue, choiceCollector, displayText, formatProgress, parseText } from './engine'
+import { cellValue, choiceCollector, choiceOf, displayText, formatProgress, isEmptyValue, parseText } from './engine'
+import { FieldTypeIcon } from './icons'
 import type { TableModel } from './model'
 import type { AttachmentValue, Choice, Field, Rec } from './types'
 import { baseField, isComputed, ratingMax } from './types'
@@ -31,7 +32,7 @@ export function Tag({ choice, onRemove }: { choice: Choice; onRemove?: () => voi
 
 export function Tags({ field, value }: { field: Field; value: any }) {
   const ids: string[] = field.type === 'select' ? (value ? [value] : []) : Array.isArray(value) ? value : []
-  const choices = ids.map((id) => field.options.choices?.find((c) => c.id === id)).filter(Boolean) as Choice[]
+  const choices = ids.map((id) => choiceOf(field, id)).filter(Boolean) as Choice[]
   return (
     <span className="bt-tags">
       {choices.map((c) => (
@@ -111,7 +112,7 @@ export function ChoicePicker({
       {multi && selected.length > 0 && (
         <div className="bt-picker-selected">
           {selected.map((id) => {
-            const c = choices.find((x) => x.id === id)
+            const c = choiceOf(field, id)
             return c ? <Tag key={id} choice={c} onRemove={readOnly ? undefined : () => pick(id)} /> : null
           })}
         </div>
@@ -721,5 +722,37 @@ function AttachmentChips({ value }: { value: AttachmentValue[] | undefined }) {
           </span>
         ))}
     </span>
+  )
+}
+
+export function LoadMore({ rest, onLoad }: { rest: number; onLoad: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const load = useRef(onLoad)
+  load.current = onLoad
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && load.current(), { rootMargin: '300px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+  return (
+    <button ref={ref} className="bt-col-more" onClick={() => load.current()}>
+      还有 {rest} 条记录，继续加载
+    </button>
+  )
+}
+
+export function CardLine({ field, rec }: { field: Field; rec: Rec }) {
+  if (isEmptyValue(cellValue(rec, field))) return null
+  const content = ValueView({ field, rec })
+  return (
+    <div className="bt-card-line">
+      <span className="bt-card-label" title={field.name}>
+        <FieldTypeIcon type={field.type} size={12} />
+        <span className="ellipsis">{field.name}</span>
+      </span>
+      <span className="bt-card-value">{content}</span>
+    </div>
   )
 }

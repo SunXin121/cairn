@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -29,12 +30,15 @@ import (
 )
 
 const (
-	cairnEncMagic     = "CAIRNENC1" // 9 bytes
+	cairnEncMagic     = "CAIRNENC2" // 9 bytes
+	cairnEncFlagGzip  = byte(0x01)  // bit 0: inner plaintext stream is gzip-compressed
 	cairnEncSaltSize  = 16
 	cairnEncNonceSize = 12
-	cairnEncHdrSize   = len(cairnEncMagic) + cairnEncSaltSize + cairnEncNonceSize // 37 bytes
-	cairnEncChunkSize = 64 * 1024                                                 // 64 KiB
+	// Header: Magic (9B) + Flags (1B) + MasterSalt (16B) + ObjectSalt (16B) + BaseNonce (12B) = 54 bytes
+	cairnEncHdrSize   = len(cairnEncMagic) + 1 + cairnEncSaltSize + cairnEncSaltSize + cairnEncNonceSize
+	cairnEncChunkSize = 64 * 1024 // 64 KiB
 	cairnEncPBKDF2    = 200_000
+	cairnEncHKDFInfo  = "cairn-enc-v2-aes256gcm"
 )
 
 var (
@@ -56,7 +60,95 @@ type BackupTarget interface {
 	Delete(ctx context.Context, key string) error
 }
 
-// ---------- AES-256-GCM Streaming Envelope Encryption (CAIRNENC1) ----------
+// hashedBackupTarget allows callers that already know the exact SHA-256 hex digest of body
+// (such as CAS attachment blobs or freshly written snapshot files) to upload without a
+// redundant full-file disk read pass.
+type hashedBackupTarget interface {
+	PutWithHash(ctx context.Context, key string, body io.ReadSeeker, size int64, contentType, payloadSHA256 string) error
+}
+
+func putBackupObject(ctx context.Context, target BackupTarget, key string, body io.ReadSeeker, size int64, contentType, knownSHA256 string) error {
+	if ht, ok := target.(hashedBackupTarget); ok && len(knownSHA256) == 64 {
+		return ht.PutWithHash(ctx, key, body, size, contentType, knownSHA256)
+	}
+	return target.Put(ctx, key, body, size, contentType)
+}
+
+// ---------- AES-256-GCM Master-KDF + Per-Object HKDF Streaming Envelope (CAIRNENC2) ----------
+
+// cairnMasterKey holds a session-level 256-bit master key derived once via 200k-round PBKDF2,
+// from which each object derives an isolated AES-256-GCM key via HKDF-SHA256 + fresh ObjectSalt.
+type cairnMasterKey struct {
+	masterSalt [cairnEncSaltSize]byte
+	key        []byte
+}
+
+func newCairnMasterKey(password string) (*cairnMasterKey, error) {
+	if password == "" {
+		return nil, errors.New("encryption password is required")
+	}
+	mk := &cairnMasterKey{}
+	if _, err := rand.Read(mk.masterSalt[:]); err != nil {
+		return nil, err
+	}
+	key, err := pbkdf2.Key(sha256.New, password, mk.masterSalt[:], cairnEncPBKDF2, 32)
+	if err != nil {
+		return nil, err
+	}
+	mk.key = key
+	return mk, nil
+}
+
+// cairnMasterKeyCache memoizes (MasterSalt -> 32-byte masterKey) during a multi-blob restore
+// so 200k-round PBKDF2 runs once per distinct backup run instead of once per attachment blob.
+type cairnMasterKeyCache struct {
+	password string
+	mu       sync.RWMutex
+	keys     map[[cairnEncSaltSize]byte][]byte
+}
+
+func newCairnMasterKeyCache(password string) *cairnMasterKeyCache {
+	return &cairnMasterKeyCache{
+		password: password,
+		keys:     map[[cairnEncSaltSize]byte][]byte{},
+	}
+}
+
+func (c *cairnMasterKeyCache) resolve(masterSalt []byte) ([]byte, error) {
+	if c == nil || c.password == "" || len(masterSalt) != cairnEncSaltSize {
+		return nil, errBackupDecryptFailed
+	}
+	var k [cairnEncSaltSize]byte
+	copy(k[:], masterSalt)
+
+	c.mu.RLock()
+	if hit, ok := c.keys[k]; ok {
+		c.mu.RUnlock()
+		return hit, nil
+	}
+	c.mu.RUnlock()
+
+	derived, err := pbkdf2.Key(sha256.New, c.password, k[:], cairnEncPBKDF2, 32)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.keys[k] = derived
+	c.mu.Unlock()
+	return derived, nil
+}
+
+func deriveObjectGCM(masterKey, objectSalt []byte) (cipher.AEAD, error) {
+	objKey, err := hkdf.Key(sha256.New, masterKey, objectSalt, cairnEncHKDFInfo, 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(objKey)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
 
 func makeChunkNonce(baseNonce []byte, seq uint64) [cairnEncNonceSize]byte {
 	var nonce [cairnEncNonceSize]byte
@@ -74,34 +166,33 @@ func makeChunkAAD(hdr []byte, finalFlag byte, seq uint64) [cairnEncHdrSize + 9]b
 	return aad
 }
 
-// encryptCairnStream encrypts src into dst using the CAIRNENC1 chunked AES-256-GCM envelope:
-// Header: "CAIRNENC1" (9B) + Salt (16B) + BaseNonce (12B)
+// encryptCairnStreamWithMaster encrypts src into dst using CAIRNENC2 chunked AES-256-GCM:
+// Header: "CAIRNENC2" (9B) + Flags (1B) + MasterSalt (16B) + ObjectSalt (16B) + BaseNonce (12B)
 // Frames: [uint32 plainLen][AES-256-GCM(plain, nonce^seq, AAD(hdr||0x00||seq))] ...
 // Final:  [uint32(0)][AES-256-GCM(empty, nonce^seq, AAD(hdr||0x01||seq))]
-func encryptCairnStream(dst io.Writer, src io.Reader, password string) error {
-	if password == "" {
-		return errors.New("encryption password is required")
+func encryptCairnStreamWithMaster(dst io.Writer, src io.Reader, mk *cairnMasterKey, flags byte) error {
+	if mk == nil || len(mk.key) != 32 {
+		return errors.New("valid master key is required")
 	}
 	var hdr [cairnEncHdrSize]byte
 	copy(hdr[:len(cairnEncMagic)], cairnEncMagic)
-	salt := hdr[len(cairnEncMagic) : len(cairnEncMagic)+cairnEncSaltSize]
-	baseNonce := hdr[len(cairnEncMagic)+cairnEncSaltSize:]
-	if _, err := rand.Read(salt); err != nil {
+	hdr[len(cairnEncMagic)] = flags
+
+	mSaltOff := len(cairnEncMagic) + 1
+	oSaltOff := mSaltOff + cairnEncSaltSize
+	nonceOff := oSaltOff + cairnEncSaltSize
+
+	copy(hdr[mSaltOff:oSaltOff], mk.masterSalt[:])
+	objectSalt := hdr[oSaltOff:nonceOff]
+	baseNonce := hdr[nonceOff:]
+	if _, err := rand.Read(objectSalt); err != nil {
 		return err
 	}
 	if _, err := rand.Read(baseNonce); err != nil {
 		return err
 	}
 
-	key, err := pbkdf2.Key(sha256.New, password, salt, cairnEncPBKDF2, 32)
-	if err != nil {
-		return err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := deriveObjectGCM(mk.key, objectSalt)
 	if err != nil {
 		return err
 	}
@@ -150,34 +241,50 @@ func encryptCairnStream(dst io.Writer, src io.Reader, password string) error {
 	return err
 }
 
-// decryptCairnStream verifies and decrypts a CAIRNENC1 AES-256-GCM stream from src into dst.
-func decryptCairnStream(dst io.Writer, src io.Reader, password string) error {
-	if password == "" {
-		return errBackupDecryptFailed
+func encryptCairnStream(dst io.Writer, src io.Reader, password string) error {
+	mk, err := newCairnMasterKey(password)
+	if err != nil {
+		return err
 	}
-	var hdr [cairnEncHdrSize]byte
-	if _, err := io.ReadFull(src, hdr[:]); err != nil {
-		return fmt.Errorf("%w: invalid header", errBackupDecryptFailed)
+	return encryptCairnStreamWithMaster(dst, src, mk, 0)
+}
+
+func parseCairnEncHeader(src io.Reader, cache *cairnMasterKeyCache) (hdr [cairnEncHdrSize]byte, flags byte, baseNonce []byte, gcm cipher.AEAD, err error) {
+	if cache == nil || cache.password == "" {
+		err = errBackupDecryptFailed
+		return
+	}
+	if _, rerr := io.ReadFull(src, hdr[:]); rerr != nil {
+		err = fmt.Errorf("%w: invalid header", errBackupDecryptFailed)
+		return
 	}
 	if string(hdr[:len(cairnEncMagic)]) != cairnEncMagic {
-		return fmt.Errorf("%w: bad magic header", errBackupDecryptFailed)
+		err = fmt.Errorf("%w: bad magic header", errBackupDecryptFailed)
+		return
 	}
-	salt := hdr[len(cairnEncMagic) : len(cairnEncMagic)+cairnEncSaltSize]
-	baseNonce := hdr[len(cairnEncMagic)+cairnEncSaltSize:]
+	flags = hdr[len(cairnEncMagic)]
+	if flags&^cairnEncFlagGzip != 0 {
+		err = fmt.Errorf("%w: unsupported envelope flags", errBackupDecryptFailed)
+		return
+	}
+	mSaltOff := len(cairnEncMagic) + 1
+	oSaltOff := mSaltOff + cairnEncSaltSize
+	nonceOff := oSaltOff + cairnEncSaltSize
 
-	key, err := pbkdf2.Key(sha256.New, password, salt, cairnEncPBKDF2, 32)
-	if err != nil {
-		return err
+	masterKey, kerr := cache.resolve(hdr[mSaltOff:oSaltOff])
+	if kerr != nil {
+		err = kerr
+		return
 	}
-	block, err := aes.NewCipher(key)
+	gcm, err = deriveObjectGCM(masterKey, hdr[oSaltOff:nonceOff])
 	if err != nil {
-		return err
+		return
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
+	baseNonce = hdr[nonceOff:]
+	return
+}
 
+func decryptCairnFrames(dst io.Writer, src io.Reader, hdr [cairnEncHdrSize]byte, baseNonce []byte, gcm cipher.AEAD) error {
 	ctBuf := make([]byte, cairnEncChunkSize+gcm.Overhead())
 	ptBuf := make([]byte, 0, cairnEncChunkSize)
 	var lenBuf [4]byte
@@ -185,7 +292,6 @@ func decryptCairnStream(dst io.Writer, src io.Reader, password string) error {
 
 	for {
 		if _, err := io.ReadFull(src, lenBuf[:]); err != nil {
-			// Hitting EOF before the authenticated final EOF frame means stream truncation!
 			return fmt.Errorf("%w: stream truncated", errBackupDecryptFailed)
 		}
 		plainLen := binary.BigEndian.Uint32(lenBuf[:])
@@ -203,7 +309,6 @@ func decryptCairnStream(dst io.Writer, src io.Reader, password string) error {
 			if _, err := gcm.Open(ptBuf[:0], eofNonce[:], ctBuf[:frameLen], eofAAD[:]); err != nil {
 				return errBackupDecryptFailed
 			}
-			// Reject trailing unexpected bytes after final EOF frame.
 			var extra [1]byte
 			if n, rerr := src.Read(extra[:]); n > 0 || (rerr != nil && !errors.Is(rerr, io.EOF)) {
 				return fmt.Errorf("%w: trailing data after EOF tag", errBackupDecryptFailed)
@@ -222,6 +327,32 @@ func decryptCairnStream(dst io.Writer, src io.Reader, password string) error {
 		}
 		seq++
 	}
+}
+
+// openCairnDecryptStream parses the CAIRNENC2 header synchronously (returning authenticated flags)
+// and streams verified decrypted chunks over an in-memory io.Pipe without intermediate disk files.
+func openCairnDecryptStream(src io.Reader, cache *cairnMasterKeyCache) (io.ReadCloser, byte, <-chan error, error) {
+	hdr, flags, baseNonce, gcm, err := parseCairnEncHeader(src, cache)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		derr := decryptCairnFrames(pw, src, hdr, baseNonce, gcm)
+		_ = pw.CloseWithError(derr)
+		errCh <- derr
+	}()
+	return pr, flags, errCh, nil
+}
+
+// decryptCairnStream verifies and decrypts a CAIRNENC2 AES-256-GCM stream from src into dst.
+func decryptCairnStream(dst io.Writer, src io.Reader, password string) error {
+	hdr, _, baseNonce, gcm, err := parseCairnEncHeader(src, newCairnMasterKeyCache(password))
+	if err != nil {
+		return err
+	}
+	return decryptCairnFrames(dst, src, hdr, baseNonce, gcm)
 }
 
 func cleanObjectKey(key string) (string, error) {
@@ -592,22 +723,29 @@ func readBodySnippet(r io.Reader) string {
 }
 
 func (t *s3BackupTarget) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, contentType string) error {
+	return t.PutWithHash(ctx, key, body, size, contentType, "")
+}
+
+func (t *s3BackupTarget) PutWithHash(ctx context.Context, key string, body io.ReadSeeker, size int64, contentType, payloadSHA256 string) error {
 	clean, err := cleanObjectKey(key)
 	if err != nil {
 		return err
 	}
-	if _, err := body.Seek(0, io.SeekStart); err != nil {
-		return err
+	payloadHash := strings.ToLower(strings.TrimSpace(payloadSHA256))
+	if len(payloadHash) != 64 {
+		if _, err := body.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, body)
+		if err != nil {
+			return err
+		}
+		if size <= 0 {
+			size = n
+		}
+		payloadHash = hex.EncodeToString(h.Sum(nil))
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, body)
-	if err != nil {
-		return err
-	}
-	if size <= 0 {
-		size = n
-	}
-	payloadHash := hex.EncodeToString(h.Sum(nil))
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -786,6 +924,7 @@ type webdavBackupTarget struct {
 	password string
 	client   *http.Client
 
+	dirMu       sync.Mutex // serializes MKCOL hierarchy checks across 16-worker concurrent uploads
 	mu          sync.Mutex
 	ensuredDirs map[string]bool
 }
@@ -849,6 +988,16 @@ func (t *webdavBackupTarget) ensureDir(ctx context.Context, dirKey string) error
 	if dirKey == "" || dirKey == "." {
 		return nil
 	}
+	t.mu.Lock()
+	if t.ensuredDirs[dirKey] {
+		t.mu.Unlock()
+		return nil
+	}
+	t.mu.Unlock()
+
+	t.dirMu.Lock()
+	defer t.dirMu.Unlock()
+
 	parts := strings.Split(dirKey, "/")
 	cur := ""
 	for _, seg := range parts {
@@ -879,7 +1028,6 @@ func (t *webdavBackupTarget) ensureDir(ctx context.Context, dirKey string) error
 		bodyText := readBodySnippet(resp.Body)
 		resp.Body.Close()
 
-		// 201 Created, 405 Method Not Allowed (already exists), 200/204/301/302 all mean collection exists
 		switch resp.StatusCode {
 		case http.StatusCreated, http.StatusOK, http.StatusNoContent,
 			http.StatusMethodNotAllowed, http.StatusMovedPermanently, http.StatusFound:

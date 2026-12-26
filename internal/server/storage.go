@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -21,25 +22,76 @@ var (
 // Freshly uploaded files are not yet saved into any document; leave them alone for a while.
 const cleanupGrace = 24 * time.Hour
 
+func mayContainAttachmentRef(s string) bool {
+	return strings.Contains(s, "/files/") || strings.Contains(s, `"scene"`) || strings.Contains(s, `"svg"`)
+}
+
 func collectRefs(md string, refs map[string]bool) {
-	for _, m := range reAttURL.FindAllStringSubmatch(md, -1) {
-		refs[m[1]] = true
+	if !mayContainAttachmentRef(md) {
+		return
 	}
-	for _, m := range reDrawingRef.FindAllStringSubmatch(md, -1) {
-		refs[m[1]] = true
+	if strings.Contains(md, "/files/") {
+		for _, m := range reAttURL.FindAllStringSubmatch(md, -1) {
+			refs[m[1]] = true
+		}
+	}
+	if strings.Contains(md, `"scene"`) || strings.Contains(md, `"svg"`) {
+		for _, m := range reDrawingRef.FindAllStringSubmatch(md, -1) {
+			refs[m[1]] = true
+		}
 	}
 }
 
-// syncAttachmentRefs incrementally indexes only the rows touched since the last check
-// (recorded automatically by SQLite triggers in attachment_dirty), then reads the compact
-// attachment_refs index in O(referenced_attachments) instead of regex-scanning 4 full tables.
+// syncSourceAttachmentRefsTx updates attachment_refs inline inside an active write transaction
+// and clears any trigger-inserted attachment_dirty entry so subsequent GET /files/{id} reads
+// never contend on writeDB.
+func syncSourceAttachmentRefsTx(tx *sql.Tx, kind, id, plainText string) error {
+	if _, err := tx.Exec(`DELETE FROM attachment_refs WHERE source_kind = ? AND source_id = ?`, kind, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM attachment_dirty WHERE source_kind = ? AND source_id = ?`, kind, id); err != nil {
+		return err
+	}
+	if plainText == "" || !mayContainAttachmentRef(plainText) {
+		return nil
+	}
+	found := map[string]bool{}
+	collectRefs(plainText, found)
+	for attID := range found {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO attachment_refs(source_kind, source_id, att_id) VALUES(?,?,?)`, kind, id, attID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncAttachmentRefs incrementally indexes only rows touched in attachment_dirty.
+// Fast-checks roDB() first so clean read paths never acquire a writeDB transaction.
 func (s *Server) syncAttachmentRefs() error {
+	type dirtyItem struct{ kind, id string }
+	rows, err := s.roDB().Query(`SELECT source_kind, source_id FROM attachment_dirty`)
+	if err != nil {
+		return err
+	}
+	var preCheck []dirtyItem
+	for rows.Next() {
+		var it dirtyItem
+		if err := rows.Scan(&it.kind, &it.id); err != nil {
+			rows.Close()
+			return err
+		}
+		preCheck = append(preCheck, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(preCheck) == 0 {
+		return err
+	}
+
 	return s.withTx(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT source_kind, source_id FROM attachment_dirty`)
 		if err != nil {
 			return err
 		}
-		type dirtyItem struct{ kind, id string }
 		var dirty []dirtyItem
 		for rows.Next() {
 			var it dirtyItem
@@ -50,14 +102,30 @@ func (s *Server) syncAttachmentRefs() error {
 			dirty = append(dirty, it)
 		}
 		rows.Close()
-		if err := rows.Err(); err != nil {
+		if err := rows.Err(); err != nil || len(dirty) == 0 {
 			return err
 		}
-		if len(dirty) == 0 {
-			return nil
+
+		delRefsStmt, err := tx.Prepare(`DELETE FROM attachment_refs WHERE source_kind = ? AND source_id = ?`)
+		if err != nil {
+			return err
 		}
+		defer delRefsStmt.Close()
+
+		insRefStmt, err := tx.Prepare(`INSERT OR IGNORE INTO attachment_refs(source_kind, source_id, att_id) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer insRefStmt.Close()
+
+		delDirtyStmt, err := tx.Prepare(`DELETE FROM attachment_dirty WHERE source_kind = ? AND source_id = ?`)
+		if err != nil {
+			return err
+		}
+		defer delDirtyStmt.Close()
+
 		for _, it := range dirty {
-			if _, err := tx.Exec(`DELETE FROM attachment_refs WHERE source_kind = ? AND source_id = ?`, it.kind, it.id); err != nil {
+			if _, err := delRefsStmt.Exec(it.kind, it.id); err != nil {
 				return err
 			}
 			var text string
@@ -74,7 +142,7 @@ func (s *Server) syncAttachmentRefs() error {
 				if perr != nil {
 					qerr = sql.ErrNoRows
 				} else {
-					qerr = tx.QueryRow(`SELECT markdown FROM doc_versions WHERE id = ?`, vid).Scan(&text)
+					text, qerr = versionText(tx, vid)
 				}
 			case "rec":
 				qerr = tx.QueryRow(`SELECT data FROM bt_records WHERE id = ?`, it.id).Scan(&text)
@@ -84,16 +152,16 @@ func (s *Server) syncAttachmentRefs() error {
 			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
 				return qerr
 			}
-			if qerr == nil && text != "" {
+			if qerr == nil && text != "" && mayContainAttachmentRef(text) {
 				found := map[string]bool{}
 				collectRefs(text, found)
 				for attID := range found {
-					if _, err := tx.Exec(`INSERT OR IGNORE INTO attachment_refs(source_kind, source_id, att_id) VALUES(?,?,?)`, it.kind, it.id, attID); err != nil {
+					if _, err := insRefStmt.Exec(it.kind, it.id, attID); err != nil {
 						return err
 					}
 				}
 			}
-			if _, err := tx.Exec(`DELETE FROM attachment_dirty WHERE source_kind = ? AND source_id = ?`, it.kind, it.id); err != nil {
+			if _, err := delDirtyStmt.Exec(it.kind, it.id); err != nil {
 				return err
 			}
 		}
@@ -101,14 +169,21 @@ func (s *Server) syncAttachmentRefs() error {
 	})
 }
 
-// referencedAttachments includes repo icons, trashed content and all history
-// versions, so restoring a knowledge base or version never yields a broken image.
+func fileSize(p string) int64 {
+	if st, err := os.Stat(p); err == nil {
+		return st.Size()
+	}
+	return 0
+}
+
+// referencedAttachments returns the distinct referenced attachment IDs across active content,
+// trashed items, and version history (using roDB() after flushing any pending dirty refs).
 func (s *Server) referencedAttachments() (map[string]bool, error) {
 	if err := s.syncAttachmentRefs(); err != nil {
 		return nil, err
 	}
 	refs := map[string]bool{}
-	rows, err := s.db.Query(`SELECT DISTINCT att_id FROM attachment_refs`)
+	rows, err := s.roDB().Query(`SELECT DISTINCT att_id FROM attachment_refs`)
 	if err != nil {
 		return nil, err
 	}
@@ -123,89 +198,54 @@ func (s *Server) referencedAttachments() (map[string]bool, error) {
 	return refs, rows.Err()
 }
 
-type attRow struct {
-	id, sha   string
-	size      int64
-	createdAt int64
-}
-
-type orphanPlan struct {
-	attachments []attRow         // rows to delete
-	blobs       map[string]int64 // sha → size, blobs left without any row afterwards
-	total       []attRow
-}
-
-func (s *Server) planCleanup() (*orphanPlan, error) {
-	refs, err := s.referencedAttachments()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(`SELECT id, sha256, size, created_at FROM attachments`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	plan := &orphanPlan{blobs: map[string]int64{}}
-	keep := map[string]bool{} // sha256 still used by a surviving row
-	cutoff := time.Now().Add(-cleanupGrace).UnixMilli()
-	for rows.Next() {
-		var a attRow
-		if err := rows.Scan(&a.id, &a.sha, &a.size, &a.createdAt); err != nil {
-			return nil, err
-		}
-		plan.total = append(plan.total, a)
-		if !refs[a.id] && a.createdAt < cutoff {
-			plan.attachments = append(plan.attachments, a)
-			if !keep[a.sha] {
-				plan.blobs[a.sha] = a.size
-			}
-		} else {
-			keep[a.sha] = true
-			delete(plan.blobs, a.sha)
-		}
-	}
-	return plan, rows.Err()
-}
-
-func fileSize(p string) int64 {
-	if st, err := os.Stat(p); err == nil {
-		return st.Size()
-	}
-	return 0
-}
-
+// storageStats computes all attachment, blob, orphan, and DB metrics purely via O(1)-memory
+// SQLite aggregations on roDB() without materializing attachment tables into Go maps or locking writeDB.
 func (s *Server) storageStats(w http.ResponseWriter, r *http.Request) {
-	plan, err := s.planCleanup()
+	if err := s.syncAttachmentRefs(); err != nil {
+		serverError(w, r, err)
+		return
+	}
+	cutoff := time.Now().Add(-cleanupGrace).UnixMilli()
+	ro := s.roDB()
+
+	var (
+		totalAtts   int
+		logicalSize int64
+		totalBlobs  int
+		storedSize  int64
+		unrefAtts   int
+		unrefBytes  int64
+		docs        int
+		versions    int
+	)
+	err := ro.QueryRow(`SELECT
+  (SELECT COUNT(*) FROM attachments),
+  (SELECT COALESCE(SUM(size), 0) FROM attachments),
+  (SELECT COUNT(DISTINCT sha256) FROM attachments),
+  (SELECT COALESCE(SUM(sz), 0) FROM (SELECT MAX(size) AS sz FROM attachments GROUP BY sha256)),
+  (SELECT COUNT(*) FROM attachments a WHERE a.created_at < ? AND NOT EXISTS (SELECT 1 FROM attachment_refs r WHERE r.att_id = a.id)),
+  (SELECT COALESCE(SUM(sz), 0) FROM (
+    SELECT MAX(a.size) AS sz
+    FROM attachments a
+    GROUP BY a.sha256
+    HAVING MAX(CASE WHEN a.created_at >= ? OR EXISTS (SELECT 1 FROM attachment_refs r WHERE r.att_id = a.id) THEN 1 ELSE 0 END) = 0
+  )),
+  (SELECT COUNT(*) FROM doc_contents),
+  (SELECT COUNT(*) FROM doc_versions)`, cutoff, cutoff).
+		Scan(&totalAtts, &logicalSize, &totalBlobs, &storedSize, &unrefAtts, &unrefBytes, &docs, &versions)
 	if err != nil {
 		serverError(w, r, err)
 		return
 	}
-	blobs := map[string]int64{}
-	var logical int64
-	for _, a := range plan.total {
-		blobs[a.sha] = a.size
-		logical += a.size
-	}
-	var stored, freed int64
-	for _, n := range blobs {
-		stored += n
-	}
-	for _, n := range plan.blobs {
-		freed += n
-	}
-	var docs, versions int
-	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM doc_contents), (SELECT COUNT(*) FROM doc_versions)`).Scan(&docs, &versions); err != nil {
-		serverError(w, r, err)
-		return
-	}
+
 	dbPath := filepath.Join(s.cfg.DataDir, "qingjian.db")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"attachments":        len(plan.total),
-		"blobs":              len(blobs),
-		"logical_bytes":      logical,
-		"stored_bytes":       stored,
-		"unreferenced":       len(plan.attachments),
-		"unreferenced_bytes": freed,
+		"attachments":        totalAtts,
+		"blobs":              totalBlobs,
+		"logical_bytes":      logicalSize,
+		"stored_bytes":       storedSize,
+		"unreferenced":       unrefAtts,
+		"unreferenced_bytes": unrefBytes,
 		"docs":               docs,
 		"versions":           versions,
 		"db_bytes":           fileSize(dbPath) + fileSize(dbPath+"-wal"),
@@ -213,42 +253,91 @@ func (s *Server) storageStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// cleanupAttachments removes attachment rows that no repo, document or version references
-// (and that are older than the grace period), then deletes blobs no row points to.
+// cleanupAttachments flushes dirty refs outside blobMu, then atomically deletes unreferenced
+// attachment rows past the grace period and unlinks zero-ref CAS blobs under blobMu.
 func (s *Server) cleanupAttachments() (removed int, freed int64, err error) {
-	s.blobMu.Lock()
-	defer s.blobMu.Unlock()
-	plan, err := s.planCleanup()
-	if err != nil {
+	if err := s.syncAttachmentRefs(); err != nil {
 		return 0, 0, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
+	cutoff := time.Now().Add(-cleanupGrace).UnixMilli()
+
+	// Fast read-only check before acquiring blobMu or writeDB transaction.
+	var hasOrphans int
+	if err := s.roDB().QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM attachments a
+  WHERE a.created_at < ? AND NOT EXISTS (SELECT 1 FROM attachment_refs r WHERE r.att_id = a.id)
+)`, cutoff).Scan(&hasOrphans); err != nil {
 		return 0, 0, err
 	}
-	defer tx.Rollback()
-	for _, a := range plan.attachments {
-		if _, err := tx.Exec(`DELETE FROM attachments WHERE id = ?`, a.id); err != nil {
-			return 0, 0, err
+
+	if hasOrphans != 0 {
+		s.blobMu.Lock()
+		deletedBlobs := map[string]int64{}
+		var zeroRefBlobs map[string]int64
+
+		txErr := s.withTx(func(tx *sql.Tx) error {
+			rows, qerr := tx.Query(`DELETE FROM attachments
+WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM attachment_refs r WHERE r.att_id = attachments.id)
+RETURNING sha256, size`, cutoff)
+			if qerr != nil {
+				return qerr
+			}
+			for rows.Next() {
+				var sha string
+				var sz int64
+				if serr := rows.Scan(&sha, &sz); serr != nil {
+					rows.Close()
+					return serr
+				}
+				removed++
+				deletedBlobs[sha] = sz
+			}
+			rows.Close()
+			if rerr := rows.Err(); rerr != nil {
+				return rerr
+			}
+			if len(deletedBlobs) == 0 {
+				return nil
+			}
+			chkStmt, perr := tx.Prepare(`SELECT EXISTS(SELECT 1 FROM attachments WHERE sha256 = ?)`)
+			if perr != nil {
+				return perr
+			}
+			defer chkStmt.Close()
+
+			zeroRefBlobs = make(map[string]int64, len(deletedBlobs))
+			for sha, sz := range deletedBlobs {
+				var stillUsed int
+				if serr := chkStmt.QueryRow(sha).Scan(&stillUsed); serr != nil {
+					return serr
+				}
+				if stillUsed == 0 {
+					zeroRefBlobs[sha] = sz
+				}
+			}
+			return nil
+		})
+		if txErr != nil {
+			s.blobMu.Unlock()
+			return 0, 0, txErr
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, err
-	}
-	for sha, size := range plan.blobs {
-		if err := os.Remove(s.blobPath(sha)); err == nil {
-			freed += size
+		for sha, size := range zeroRefBlobs {
+			if os.Remove(s.blobPath(sha)) == nil {
+				freed += size
+			}
 		}
+		s.blobMu.Unlock()
 	}
-	// stale partial uploads
+
+	// Clean stale partial uploads outside blobMu.
 	if entries, err := os.ReadDir(filepath.Join(s.filesDir, "tmp")); err == nil {
 		for _, e := range entries {
 			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > cleanupGrace {
-				os.Remove(filepath.Join(s.filesDir, "tmp", e.Name()))
+				_ = os.Remove(filepath.Join(s.filesDir, "tmp", e.Name()))
 			}
 		}
 	}
-	return len(plan.attachments), freed, nil
+	return removed, freed, nil
 }
 
 func (s *Server) cleanupFiles(w http.ResponseWriter, r *http.Request) {

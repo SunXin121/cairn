@@ -34,22 +34,15 @@ function loadSidebarWidth(): number {
   return DEFAULT_SIDEBAR_W
 }
 
-interface Store {
-  currentUser: UserInfo | null
-  isSysAdmin: boolean
+export interface StoreActions {
   setCurrentUser: (u: UserInfo | null) => void
   refreshMe: () => Promise<void>
-  repos: Repo[]
   loadRepos: () => Promise<void>
-  sharedNodes: SharedNodeItem[]
   loadSharedNodes: () => Promise<void>
-  pins: RecentDoc[]
-  pinnedIds: Set<string>
   loadPins: () => Promise<void>
   togglePin: (nodeId: string) => Promise<boolean>
-  tree: TreeNode[]
-  treeRepoId: string | null
   loadTree: (repoId: string) => Promise<void>
+  reloadTreeIfActive: (repoId: string) => void
   patchNode: (id: string, patch: Partial<TreeNode>) => void
   setSidebarOpen: (v: boolean) => void
   setSidebarCollapsed: (v: boolean) => void
@@ -58,7 +51,68 @@ interface Store {
   setSearchOpen: (v: boolean) => void
 }
 
+interface Store extends StoreActions {
+  currentUser: UserInfo | null
+  isSysAdmin: boolean
+  repos: Repo[]
+  sharedNodes: SharedNodeItem[]
+  pins: RecentDoc[]
+  pinnedIds: Set<string>
+  tree: TreeNode[]
+  treeRepoId: string | null
+  treeById: Map<string, TreeNode>
+  treeChildrenMap: Map<string | null, TreeNode[]>
+}
+
+interface TreeState {
+  repoId: string | null
+  nodes: TreeNode[]
+  byId: Map<string, TreeNode>
+  kids: Map<string | null, TreeNode[]>
+}
+
+const EMPTY_TREE: TreeNode[] = []
+const EMPTY_BY_ID = new Map<string, TreeNode>()
+const EMPTY_KIDS = new Map<string | null, TreeNode[]>()
+
+function tagsEqual(a?: string[], b?: string[]): boolean {
+  const al = a?.length ?? 0
+  const bl = b?.length ?? 0
+  if (al !== bl) return false
+  for (let i = 0; i < al; i++) {
+    if (a![i] !== b![i]) return false
+  }
+  return true
+}
+
+function compareSiblings<T extends { sort: number; created_at?: number }>(a: T, b: T): number {
+  return a.sort - b.sort || (a.created_at ?? 0) - (b.created_at ?? 0)
+}
+
+function hasDisplayOrTopologyChange(prev: TreeNode, patch: Partial<TreeNode>): boolean {
+  if (patch.title !== undefined && patch.title !== prev.title) return true
+  if (patch.icon !== undefined && (patch.icon ?? '') !== (prev.icon ?? '')) return true
+  if (patch.parent_id !== undefined && patch.parent_id !== prev.parent_id) return true
+  if (patch.sort !== undefined && patch.sort !== prev.sort) return true
+  if (patch.type !== undefined && patch.type !== prev.type) return true
+  if (patch.role !== undefined && patch.role !== prev.role) return true
+  if (patch.member_count !== undefined && patch.member_count !== prev.member_count) return true
+  if (patch.can_edit_subtree !== undefined && patch.can_edit_subtree !== prev.can_edit_subtree) return true
+  if (patch.tags !== undefined && !tagsEqual(prev.tags, patch.tags)) return true
+  return false
+}
+
+function buildById(nodes: TreeNode[]): Map<string, TreeNode> {
+  const map = new Map<string, TreeNode>()
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]
+    map.set(n.id, n)
+  }
+  return map
+}
+
 const Ctx = createContext<Store>(null!)
+const ActionsCtx = createContext<StoreActions>(null!)
 const UICtx = createContext<{ sidebarOpen: boolean; sidebarCollapsed: boolean; sidebarWidth: number; sidebarResizing: boolean; searchOpen: boolean }>(null!)
 
 export function StoreProvider({
@@ -108,8 +162,12 @@ export function StoreProvider({
   const [repos, setRepos] = useState<Repo[]>([])
   const [sharedNodes, setSharedNodes] = useState<SharedNodeItem[]>([])
   const [pins, setPins] = useState<RecentDoc[]>([])
-  const [tree, setTree] = useState<TreeNode[]>([])
-  const [treeRepoId, setTreeRepoId] = useState<string | null>(null)
+  const [treeState, setTreeState] = useState<TreeState>({
+    repoId: null,
+    nodes: EMPTY_TREE,
+    byId: EMPTY_BY_ID,
+    kids: EMPTY_KIDS,
+  })
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsedState] = useState(loadCollapsed)
   const [sidebarWidth, setSidebarWidthState] = useState(loadSidebarWidth)
@@ -117,7 +175,7 @@ export function StoreProvider({
   const [searchOpen, setSearchOpen] = useState(false)
   const treeRequest = useRef(0)
   const treeRepoIdRef = useRef<string | null>(null)
-  treeRepoIdRef.current = treeRepoId
+  treeRepoIdRef.current = treeState.repoId
 
   useEffect(() => {
     document.documentElement.style.setProperty('--side-w', `${sidebarWidth}px`)
@@ -181,10 +239,12 @@ export function StoreProvider({
   }, [loadPins, loadSharedNodes])
 
   const pinnedIds = useMemo(() => new Set(pins.map((p) => p.id)), [pins])
+  const pinnedIdsRef = useRef(pinnedIds)
+  pinnedIdsRef.current = pinnedIds
 
   const togglePin = useCallback(
     async (nodeId: string) => {
-      const wasPinned = pinnedIds.has(nodeId)
+      const wasPinned = pinnedIdsRef.current.has(nodeId)
       if (wasPinned) {
         await api.removePin(nodeId)
       } else {
@@ -193,35 +253,112 @@ export function StoreProvider({
       await loadPins()
       return !wasPinned
     },
-    [pinnedIds, loadPins],
+    [loadPins],
   )
 
   const loadTree = useCallback(async (repoId: string) => {
     const request = ++treeRequest.current
     const nodes = await api.tree(repoId)
     if (request !== treeRequest.current) return
-    setTreeRepoId(repoId)
-    setTree(nodes)
+    setTreeState({
+      repoId,
+      nodes,
+      byId: buildById(nodes),
+      kids: childrenMap(nodes),
+    })
   }, [])
+
+  const reloadTreeIfActive = useCallback(
+    (repoId: string) => {
+      if (repoId && repoId === treeRepoIdRef.current) {
+        void loadTree(repoId).catch(() => {})
+      }
+    },
+    [loadTree],
+  )
+
   const patchNode = useCallback((id: string, patch: Partial<TreeNode>) => {
-    setTree((t) => t.map((n) => (n.id === id ? { ...n, ...patch } : n)))
+    setTreeState((prevState) => {
+      const prev = prevState.byId.get(id)
+      if (!prev) return prevState
+      if (!hasDisplayOrTopologyChange(prev, patch)) {
+        if (patch.updated_at !== undefined && patch.updated_at !== prev.updated_at) {
+          prev.updated_at = patch.updated_at
+        }
+        return prevState
+      }
+
+      const nextNode: TreeNode = { ...prev, ...patch }
+      const nextById = new Map(prevState.byId)
+      nextById.set(id, nextNode)
+
+      const nextNodes = prevState.nodes.map((n) => (n.id === id ? nextNode : n))
+      const nextKids = new Map(prevState.kids)
+      const oldParent = prev.parent_id ?? null
+      const newParent = nextNode.parent_id ?? null
+
+      if (oldParent === newParent) {
+        const oldBucket = prevState.kids.get(oldParent)
+        if (oldBucket) {
+          const updatedBucket = oldBucket.map((n) => (n.id === id ? nextNode : n))
+          if (nextNode.sort !== prev.sort) updatedBucket.sort(compareSiblings)
+          nextKids.set(oldParent, updatedBucket)
+        }
+      } else {
+        const oldBucket = prevState.kids.get(oldParent)
+        if (oldBucket) {
+          const filtered = oldBucket.filter((n) => n.id !== id)
+          if (filtered.length) nextKids.set(oldParent, filtered)
+          else nextKids.delete(oldParent)
+        }
+        const targetBucket = [...(prevState.kids.get(newParent) ?? []), nextNode]
+        targetBucket.sort(compareSiblings)
+        nextKids.set(newParent, targetBucket)
+      }
+
+      return {
+        repoId: prevState.repoId,
+        nodes: nextNodes,
+        byId: nextById,
+        kids: nextKids,
+      }
+    })
+
     if (patch.title !== undefined) {
-      setPins((p) => p.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
-      setSharedNodes((s) => s.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
+      setPins((p) => (p.some((x) => x.id === id && x.title !== patch.title) ? p.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)) : p))
+      setSharedNodes((s) =>
+        s.some((x) => x.id === id && x.title !== patch.title) ? s.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)) : s,
+      )
     }
     if (patch.icon !== undefined) {
-      setSharedNodes((s) => s.map((x) => (x.id === id ? { ...x, icon: patch.icon } : x)))
+      setSharedNodes((s) =>
+        s.some((x) => x.id === id && x.icon !== patch.icon) ? s.map((x) => (x.id === id ? { ...x, icon: patch.icon } : x)) : s,
+      )
     }
   }, [])
 
-  // Live SSE & cross-tab synchronization for sidebar tree, repo counts, and remote doc renames
+  // Live SSE & cross-tab synchronization for sidebar tree, repo counts, and remote doc renames.
+  // Burst `tree.changed` events (e.g. multi-file import) are coalesced into a 40ms micro-batch.
   useEffect(() => {
-    const offTree = onTreeChanged((ev) => {
+    let batchTimer = 0
+    let pendingActiveRepoReload = false
+    const flushTreeSync = () => {
+      batchTimer = 0
+      const reloadActive = pendingActiveRepoReload
+      pendingActiveRepoReload = false
       loadRepos().catch(() => {})
       loadPins().catch(() => {})
       loadSharedNodes().catch(() => {})
+      if (reloadActive && treeRepoIdRef.current) {
+        loadTree(treeRepoIdRef.current).catch(() => {})
+      }
+    }
+    const offTree = onTreeChanged((ev) => {
       if (ev.repo_id && ev.repo_id === treeRepoIdRef.current) {
-        loadTree(ev.repo_id).catch(() => {})
+        pendingActiveRepoReload = true
+      }
+      if (!batchTimer) {
+        batchTimer = window.setTimeout(flushTreeSync, 40)
       }
     })
     const offDoc = onDocUpdated((ev) => {
@@ -230,28 +367,22 @@ export function StoreProvider({
       }
     })
     return () => {
+      if (batchTimer) clearTimeout(batchTimer)
       offTree()
       offDoc()
     }
   }, [loadRepos, loadPins, loadSharedNodes, loadTree, patchNode])
 
-  const value = useMemo(
+  const actions = useMemo<StoreActions>(
     () => ({
-      currentUser,
-      isSysAdmin,
       setCurrentUser,
       refreshMe,
-      repos,
       loadRepos,
-      sharedNodes,
       loadSharedNodes,
-      pins,
-      pinnedIds,
       loadPins,
       togglePin,
-      tree,
-      treeRepoId,
       loadTree,
+      reloadTreeIfActive,
       patchNode,
       setSidebarOpen,
       setSidebarCollapsed,
@@ -259,20 +390,53 @@ export function StoreProvider({
       setSidebarWidth,
       setSearchOpen,
     }),
-    [currentUser, isSysAdmin, setCurrentUser, refreshMe, repos, loadRepos, sharedNodes, loadSharedNodes, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
+    [
+      setCurrentUser,
+      refreshMe,
+      loadRepos,
+      loadSharedNodes,
+      loadPins,
+      togglePin,
+      loadTree,
+      reloadTreeIfActive,
+      patchNode,
+      setSidebarCollapsed,
+      toggleSidebarCollapsed,
+      setSidebarWidth,
+    ],
+  )
+
+  const value = useMemo<Store>(
+    () => ({
+      ...actions,
+      currentUser,
+      isSysAdmin,
+      repos,
+      sharedNodes,
+      pins,
+      pinnedIds,
+      tree: treeState.nodes,
+      treeRepoId: treeState.repoId,
+      treeById: treeState.byId,
+      treeChildrenMap: treeState.kids,
+    }),
+    [actions, currentUser, isSysAdmin, repos, sharedNodes, pins, pinnedIds, treeState],
   )
   const ui = useMemo(
     () => ({ sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen }),
     [sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen],
   )
   return (
-    <Ctx.Provider value={value}>
-      <UICtx.Provider value={ui}>{children}</UICtx.Provider>
-    </Ctx.Provider>
+    <ActionsCtx.Provider value={actions}>
+      <Ctx.Provider value={value}>
+        <UICtx.Provider value={ui}>{children}</UICtx.Provider>
+      </Ctx.Provider>
+    </ActionsCtx.Provider>
   )
 }
 
 export const useStore = () => useContext(Ctx)
+export const useStoreActions = () => useContext(ActionsCtx)
 export const useStoreUI = () => useContext(UICtx)
 
 export function childrenMap<T extends { parent_id: string | null; sort: number; created_at?: number }>(nodes: T[]) {

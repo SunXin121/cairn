@@ -13,8 +13,7 @@
     "baseUrl": ".",
     "ignoreDeprecations": "6.0",
     "paths": {
-      "@/*": ["vendor/edgeever/apps/web/src/*"],
-      "@edgeever/shared": ["vendor/edgeever/packages/shared/src/types.ts"]
+      "@/*": ["vendor/edgeever/apps/web/src/*"]
     },
     "types": ["node", "vite/client"]
   },

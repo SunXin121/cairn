@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type Pointe
 import { Link, NavLink, useMatch, useNavigate } from 'react-router'
 import { api, nodePath, type NodeType, type TreeNode } from '../api'
 import { emitAppEvent } from '../events'
-import { childrenMap, DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreUI } from '../store'
+import { DEFAULT_SIDEBAR_W, nodeTitle, useStore, useStoreActions, useStoreUI } from '../store'
 import { isDark, onThemeModeChange, setThemeMode } from '../theme'
 import { useWorkspace } from '../workspace/WorkspaceContext'
 import { parseSplitRoute } from '../workspace/workspaceState'
@@ -66,7 +66,8 @@ function loadExpanded(): Set<string> {
 }
 
 export default function Sidebar() {
-  const { currentUser, repos, sharedNodes, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
+  const { currentUser, repos, sharedNodes, pins } = useStore()
+  const { togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStoreActions()
   const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const repoId = repoMatch?.params.repoId
@@ -395,8 +396,12 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string; ro
   })
 }
 
+const EMPTY_NODES: TreeNode[] = []
+const EMPTY_BY_ID = new Map<string, TreeNode>()
+const EMPTY_KIDS = new Map<string | null, TreeNode[]>()
+
 const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string; onNewRepo: () => void }) {
-  const { repos, sharedNodes, loadSharedNodes, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
+  const { repos, sharedNodes, loadSharedNodes, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, treeById, treeChildrenMap, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const docMatch = useMatch('/r/:repoId/d/:docId')
@@ -433,11 +438,21 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     loadTree(repoId).catch((e) => toast(e.message))
   }, [repoId, loadTree])
 
-  const nodes = useMemo(() => (treeRepoId === repoId ? tree : []), [treeRepoId, repoId, tree])
-  const kids = useMemo(() => childrenMap(nodes), [nodes])
-  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
-  const hasExpandable = useMemo(() => nodes.some((n) => (kids.get(n.id)?.length ?? 0) > 0), [nodes, kids])
-  const hasExpandedInRepo = useMemo(() => nodes.some((n) => expanded.has(n.id) && (kids.get(n.id)?.length ?? 0) > 0), [nodes, expanded, kids])
+  const nodes = treeRepoId === repoId ? tree : EMPTY_NODES
+  const kids = treeRepoId === repoId ? treeChildrenMap : EMPTY_KIDS
+  const byId = treeRepoId === repoId ? treeById : EMPTY_BY_ID
+  const hasExpandable = useMemo(() => {
+    for (const [k, list] of kids) {
+      if (k !== null && list.length > 0) return true
+    }
+    return false
+  }, [kids])
+  const hasExpandedInRepo = useMemo(() => {
+    for (const id of expanded) {
+      if ((kids.get(id)?.length ?? 0) > 0) return true
+    }
+    return false
+  }, [expanded, kids])
 
   // make sure the active doc is visible
   useEffect(() => {
@@ -468,8 +483,10 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   }
 
   const collapseAll = () => {
-    const repoNodeIds = new Set(nodes.map((n) => n.id))
-    const next = new Set([...expanded].filter((id) => !repoNodeIds.has(id)))
+    const next = new Set<string>()
+    for (const id of expanded) {
+      if (!byId.has(id)) next.add(id)
+    }
     setExpandedPersist(next)
   }
 

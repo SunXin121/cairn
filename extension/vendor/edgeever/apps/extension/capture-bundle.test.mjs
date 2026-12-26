@@ -8,7 +8,7 @@ import { Script, createContext, runInContext } from "node:vm";
 import { createWindow, createDocument } from "@mixmark-io/domino";
 import { bundleTestScripts } from "./bundle-test-scripts.mjs";
 import { fileURLToPath } from "node:url";
-import { markdownToDoc } from "../../packages/shared/src/content.ts";
+import { markdownToDoc } from "../../../../tests/markdown-to-doc.mjs";
 import { pageImageRefs, replacePageImageUrls } from "./src/page-images.ts";
 
 test('whole-page and selection captures share table conversion and preserve code blank lines',async()=>{

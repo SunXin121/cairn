@@ -14,7 +14,7 @@ import {
 import { Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
 import { setPageMeta } from '../seo'
 import {
-  evalFormShowIf,
+  compileFormShowIfMap,
   FORM_COVER_PRESETS,
   fromHtmlDateInput,
   initialFormAnswers,
@@ -96,9 +96,10 @@ export default function FormPage() {
   }
 
   const fields = useMemo(() => schema?.fields ?? [], [schema?.fields])
+  const showIfMatchers = useMemo(() => compileFormShowIfMap(fields), [fields])
   const visibleFields = useMemo(
-    () => fields.filter((f) => evalFormShowIf(f.show_if, fields, answers)),
-    [fields, answers],
+    () => fields.filter((f) => showIfMatchers.get(f.id)?.(answers) ?? true),
+    [fields, showIfMatchers, answers],
   )
 
   const setFieldValue = useCallback((fieldId: string, val: any) => {

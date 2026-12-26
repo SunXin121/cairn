@@ -160,4 +160,64 @@ describe('computed table regressions', () => {
     // 50 single-cell edits + re-derivations on 10,000 rows (= 500k virtual row-derivations) must stay well under 150ms
     expect(elapsed).toBeLessThan(250)
   })
+
+  it('isolates self-links, TODAY() volatility, broken formulas, and two-way mirrorLinks per column in IncrementalPlan', () => {
+    const tasks = table(
+      'tasks',
+      [
+        field('ftitle0001', 'text'),
+        field('fdays00001', 'number'),
+        field('fdep000001', 'link', { table: 'tasks' }),
+        field('fdepdays01', 'rollup', { link: 'fdep000001', target: 'fdays00001', agg: 'sum' }),
+        field('ftotald001', 'formula', { expr: '{#fdays00001} + {#fdepdays01}' }),
+        field('ftoday0001', 'formula', { expr: 'YEAR(TODAY())' }),
+        field('fbroken001', 'formula', { expr: 'BROKEN(' }),
+        field('fproj00001', 'link', { table: 'projects', pair: 'ftasks0001' }),
+        field('fpbudget01', 'lookup', { link: 'fproj00001', target: 'fbudget001' }),
+      ],
+      [
+        rec('t1', { ftitle0001: 'Design', fdays00001: 3, fproj00001: ['p1'] }),
+        rec('t2', { ftitle0001: 'Build', fdays00001: 5, fdep000001: ['t1'], fproj00001: ['p1'] }),
+        rec('t3', { ftitle0001: 'Ship', fdays00001: 2, fdep000001: ['t2'] }),
+      ],
+    )
+    const projects = table(
+      'projects',
+      [
+        field('fpname0001', 'text'),
+        field('fbudget001', 'number'),
+        field('ftasks0001', 'link', { table: 'tasks', pair: 'fproj00001' }),
+      ],
+      [
+        rec('p1', { fpname0001: 'Alpha', fbudget001: 100, ftasks0001: ['t1', 't2'] }),
+        rec('p2', { fpname0001: 'Beta', fbudget001: 250, ftasks0001: [] }),
+      ],
+    )
+    tasks.linked = { projects }
+
+    const m = new TableModel(tasks, { readOnly: true })
+    const d0 = m.data
+    expect(d0.records[1].data.ftotald001).toBe(8)
+    expect(d0.records[2].data.ftotald001).toBe(7)
+    expect(d0.fields.find((f) => f.id === 'fbroken001')?.rt?.error).toBeTruthy()
+    expect(typeof d0.records[0].data.ftoday0001).toBe('number')
+
+    // Edit predecessor t1's duration -> propagates through self-link rollup on t2 -> downstream formula on t2!
+    m.setCells([{ rec: 't1', field: 'fdays00001', value: 10 }])
+    const d1 = m.data
+    const full1 = derive({ ...m.state })
+    expect(d1.records.map((r) => r.data)).toEqual(full1.records.map((r) => r.data))
+    expect(d1.records[1].data.fdepdays01).toBe(10)
+    expect(d1.records[1].data.ftotald001).toBe(15)
+
+    // Edit two-way link on t3 -> mirrorLinks mutates linked.projects without forcing full-table fallback!
+    m.setCells([{ rec: 't3', field: 'fproj00001', value: ['p2'] }])
+    const d2 = m.data
+    const full2 = derive({ ...m.state })
+    expect(d2.records.map((r) => r.data)).toEqual(full2.records.map((r) => r.data))
+    expect(d2.records[2].data.fpbudget01).toEqual([250])
+    expect(m.state.linked?.projects.records[1].data.ftasks0001).toEqual(['t3'])
+    // Untouched record t1 kept exact DerivedRec object identity across the two-way link edit!
+    expect(d2.records[0]).toBe(d1.records[0])
+  })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { copyText, toast } from '../components/dialog'
 import {
   IconChevron,
@@ -17,10 +17,11 @@ import { FieldInput } from './editors'
 import { cellValue, displayText, fmtDateTime, orderedFields } from './engine'
 import { openFieldEditor } from './FieldEditor'
 import { FieldTypeIcon } from './icons'
-import { useTable, type TableModel } from './model'
-import RecordDocSection from './RecordDocSection'
-import RecordHistory from './RecordHistory'
+import { tableLookup, useTable, type TableModel } from './model'
 import { fieldTypeLabel } from './types'
+
+const RecordDocSection = lazy(() => import('./RecordDocSection'))
+const RecordHistory = lazy(() => import('./RecordHistory'))
 
 export type RecordLayoutMode = 'drawer' | 'modal' | 'full'
 
@@ -62,11 +63,17 @@ export default function RecordCard({
   onClose,
 }: Props) {
   const table = useTable(model)
-  const rec = table.records.find((r) => r.id === recordId)
-  const view = table.views.find((v) => v.id === viewId)
+  const lk = tableLookup(table)
+  const rec = lk.recById.get(recordId)
+  const view = lk.viewById.get(viewId)
   const fields = orderedFields(table, view)
   const hidden = new Set(view?.config.hidden ?? [])
-  const i = list.indexOf(recordId)
+  const listIndexMap = useMemo(() => {
+    const m = new Map<string, number>()
+    for (let idx = 0; idx < list.length; idx++) m.set(list[idx], idx)
+    return m
+  }, [list])
+  const i = listIndexMap.get(recordId) ?? -1
   const prev = i > 0 ? list[i - 1] : undefined
   const next = i >= 0 && i < list.length - 1 ? list[i + 1] : undefined
 
@@ -342,22 +349,28 @@ export default function RecordCard({
             )}
 
             {/* Independent Full-Featured Markdown Sub-Document Workspace */}
-            <RecordDocSection
-              key={rec.id}
-              tableId={table.id}
-              repoId={table.repo_id}
-              recordId={rec.id}
-              recordTitle={rawTitle}
-              docId={rec.doc_id}
-              readOnly={readOnly || model.readOnly}
-              shareToken={shareToken}
-              onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
-            />
+            <Suspense fallback={<div className="py-4 text-[12.5px] text-ink-3">加载记录文档中…</div>}>
+              <RecordDocSection
+                key={rec.id}
+                tableId={table.id}
+                repoId={table.repo_id}
+                recordId={rec.id}
+                recordTitle={rawTitle}
+                docId={rec.doc_id}
+                readOnly={readOnly || model.readOnly}
+                shareToken={shareToken}
+                onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
+              />
+            </Suspense>
 
             <div className="bt-sheet-meta">
               创建于 {fmtDateTime(rec.created_at)} · 最后修改 {fmtDateTime(rec.updated_at)}
             </div>
-            {!readOnly && !model.readOnly && <RecordHistory key={rec.id} model={model} recordId={rec.id} />}
+            {!readOnly && !model.readOnly && (
+              <Suspense fallback={null}>
+                <RecordHistory key={rec.id} model={model} recordId={rec.id} />
+              </Suspense>
+            )}
           </div>
         </div>
       </aside>

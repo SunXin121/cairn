@@ -63,9 +63,21 @@ import { jikeCardTarget, JIKE_CARD_SELECTOR, JIKE_WEB_CARD_SELECTOR, isJikeWebCa
     };
     if (card) { mark(card); return; }
     if (platform === "threads" || platform === "instagram") {
-      for (const link of Array.from(document.querySelectorAll('a[href]'))) {
-        const candidate=metaPostCard(link,platform,location.href);
-        if (candidate?.contains(element) && mark(candidate)) break;
+      let matched = false;
+      for (let anc: Element | null = element; anc && anc !== document.body && anc !== document.documentElement; anc = anc.parentElement) {
+        if (!anc.querySelector("time[datetime]")) continue;
+        for (const link of Array.from(anc.querySelectorAll("a[href]"))) {
+          if (!link.querySelector("time[datetime]")) continue;
+          const candidate = metaPostCard(link, platform, location.href);
+          if (candidate?.contains(element) && mark(candidate)) { matched = true; break; }
+        }
+        if (matched) break;
+      }
+      if (!matched) {
+        for (const link of Array.from(document.querySelectorAll("a[href]"))) {
+          const candidate = metaPostCard(link, platform, location.href);
+          if (candidate?.contains(element) && mark(candidate)) break;
+        }
       }
     }
   },true);

@@ -41,6 +41,13 @@ func (s *Server) repoRoleAlive(q querier, repoID, userID string) RepoRole {
 	if repoID == "" || userID == "" {
 		return RoleNone
 	}
+	if s != nil && s.db != nil && q == s.roDB() {
+		if snap, err := s.getRepoTreeSnap(q, repoID); err == nil && snap != nil {
+			return snap.roleOf(userID)
+		} else if errors.Is(err, sql.ErrNoRows) {
+			return RoleNone
+		}
+	}
 	var role string
 	err := q.QueryRow(`SELECT CASE
   WHEN r.owner_id = ? THEN 'owner'
@@ -351,11 +358,12 @@ func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	x.UpdatedAt = now()
-	if _, err := s.db.Exec(`UPDATE repos SET name=?, description=?, icon=?, home_doc_id=?, updated_at=? WHERE id=?`,
+	if _, err := s.db.Exec(`UPDATE repos SET name=?, description=?, icon=?, home_doc_id=?, tree_ver=tree_ver+1, updated_at=? WHERE id=?`,
 		x.Name, x.Description, x.Icon, homeDocPtr, x.UpdatedAt, id); err != nil {
 		serverError(w, r, err)
 		return
 	}
+	s.invalidateRepoCaches(id)
 	writeJSON(w, http.StatusOK, x)
 }
 
@@ -366,7 +374,7 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
-	res, err := s.db.Exec(`UPDATE repos SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`, now(), id, cur.ID)
+	res, err := s.db.Exec(`UPDATE repos SET deleted_at = ?, tree_ver = tree_ver + 1 WHERE id = ? AND owner_id = ? AND deleted_at IS NULL`, now(), id, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -375,6 +383,7 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "知识库不存在")
 		return
 	}
+	s.invalidateRepoCaches(id)
 	ok(w)
 }
 
@@ -390,7 +399,20 @@ func (s *Server) repoTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) treeNodes(repoID string) ([]Node, error) {
-	rows, err := s.roDB().Query(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at FROM nodes
+	if s != nil && s.db != nil {
+		snap, err := s.getRepoTreeSnap(s.roDB(), repoID)
+		if err == nil && snap != nil {
+			return snap.cloneNodes(), nil
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return []Node{}, nil
+		}
+	}
+	return loadTreeNodesUncached(s.roDB(), repoID)
+}
+
+func loadTreeNodesUncached(q querier, repoID string) ([]Node, error) {
+	rows, err := q.Query(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at FROM nodes
 WHERE repo_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL ORDER BY sort, created_at`, repoID)
 	if err != nil {
 		return nil, err
@@ -411,7 +433,7 @@ WHERE repo_id = ? AND type IN ('doc', 'table') AND deleted_at IS NULL ORDER BY s
 		return nil, err
 	}
 	if len(out) > 0 {
-		tagRows, err := s.roDB().Query(`SELECT nt.node_id, nt.tag
+		tagRows, err := q.Query(`SELECT nt.node_id, nt.tag
 FROM node_tags nt
 JOIN nodes n ON n.id = nt.node_id
 WHERE n.repo_id = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL
@@ -561,6 +583,7 @@ ON CONFLICT(repo_id, user_id) DO UPDATE SET role = excluded.role`,
 		serverError(w, r, err)
 		return
 	}
+	s.invalidateRepoCaches(repoID)
 	s.audit(cur.Username, "repo.member.add", repoID, s.clientIP(r), map[string]any{
 		"user_id":  target.ID,
 		"username": target.Username,
@@ -610,6 +633,7 @@ func (s *Server) updateRepoMember(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "协作者不存在")
 		return
 	}
+	s.invalidateRepoCaches(repoID)
 	s.audit(cur.Username, "repo.member.update", repoID, s.clientIP(r), map[string]any{
 		"user_id": uid,
 		"role":    role,
@@ -651,6 +675,7 @@ func (s *Server) removeRepoMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.invalidateRepoCaches(repoID)
 	s.audit(cur.Username, "repo.member.remove", repoID, s.clientIP(r), map[string]any{"user_id": uid})
 	ok(w)
 }

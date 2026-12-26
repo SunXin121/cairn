@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +27,7 @@ const (
 	backupSettingKey    = "backup_config"
 	defaultBackupPrefix = "cairn"
 	defaultRetainCount  = 14
+	backupWorkerPoolCap = 16
 )
 
 type storedBackupConfig struct {
@@ -354,58 +357,112 @@ func (s *Server) vacuumInto(dstPath string) error {
 	return err
 }
 
-func writeCompressedSnapshotFile(dstPath, srcPath string, encrypt bool, password string) (int64, error) {
+var precompressedExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".avif": true, ".heic": true, ".heif": true,
+	".mp4": true, ".webm": true, ".mov": true, ".mkv": true, ".avi": true, ".m4v": true,
+	".mp3": true, ".m4a": true, ".aac": true, ".ogg": true, ".opus": true, ".flac": true,
+	".woff2": true, ".woff": true,
+	".zip": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true, ".zst": true, ".7z": true, ".rar": true,
+	".docx": true, ".xlsx": true, ".pptx": true, ".epub": true,
+}
+
+// shouldCompressBackupBlob reports whether an attachment benefits from gzip before encryption.
+// Pre-compressed images, video, audio, woff/woff2 fonts, archives, and flate/DCT PDFs skip
+// redundant deflate CPU work and store raw under CAIRNENC2 flag 0x00.
+func shouldCompressBackupBlob(mimeType, name, localPath string) bool {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	ext := strings.ToLower(filepath.Ext(name))
+	if precompressedExts[ext] {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(mt, "image/"):
+		return mt == "image/svg+xml" || mt == "image/bmp" || mt == "image/x-icon"
+	case strings.HasPrefix(mt, "video/"), strings.HasPrefix(mt, "audio/"), strings.HasPrefix(mt, "font/"):
+		return false
+	case mt == "application/zip", mt == "application/gzip", mt == "application/x-gzip",
+		mt == "application/zstd", mt == "application/x-7z-compressed", mt == "application/x-rar-compressed",
+		mt == "application/epub+zip", strings.HasPrefix(mt, "application/vnd.openxmlformats-officedocument."):
+		return false
+	case mt == "application/pdf" || ext == ".pdf":
+		if f, err := os.Open(localPath); err == nil {
+			var probe [4096]byte
+			n, _ := f.Read(probe[:])
+			f.Close()
+			if bytes.Contains(probe[:n], []byte("/FlateDecode")) || bytes.Contains(probe[:n], []byte("/DCTDecode")) {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
+// writePreparedBackupFile streams srcPath into dstPath (optionally gzip-compressing and/or
+// encrypting with CAIRNENC2) while computing the output file's SHA-256 inline in one pass.
+func writePreparedBackupFile(dstPath, srcPath string, compress bool, mk *cairnMasterKey) (int64, string, error) {
 	src, err := os.Open(srcPath)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer src.Close()
 
 	out, err := os.Create(dstPath)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer out.Close()
 
-	if !encrypt {
-		gz := gzip.NewWriter(out)
-		if _, err := io.Copy(gz, src); err != nil {
-			gz.Close()
-			return 0, err
+	h := sha256.New()
+	outW := io.MultiWriter(out, h)
+
+	if mk == nil {
+		if compress {
+			gz, _ := gzip.NewWriterLevel(outW, gzip.BestSpeed)
+			if _, err := io.Copy(gz, src); err != nil {
+				gz.Close()
+				return 0, "", err
+			}
+			if err := gz.Close(); err != nil {
+				return 0, "", err
+			}
+		} else {
+			if _, err := io.Copy(outW, src); err != nil {
+				return 0, "", err
+			}
 		}
-		if err := gz.Close(); err != nil {
-			return 0, err
+	} else if !compress {
+		// Direct single-goroutine AES-256-GCM streaming without gzip overhead.
+		if err := encryptCairnStreamWithMaster(outW, src, mk, 0); err != nil {
+			return 0, "", err
 		}
 	} else {
 		pr, pw := io.Pipe()
 		errCh := make(chan error, 1)
 		go func() {
-			gz := gzip.NewWriter(pw)
+			gz, _ := gzip.NewWriterLevel(pw, gzip.BestSpeed)
 			_, cerr := io.Copy(gz, src)
 			if cerr == nil {
 				cerr = gz.Close()
 			}
-			pw.CloseWithError(cerr)
+			_ = pw.CloseWithError(cerr)
 			errCh <- cerr
 		}()
-		encErr := encryptCairnStream(out, pr, password)
+		encErr := encryptCairnStreamWithMaster(outW, pr, mk, cairnEncFlagGzip)
 		gzErr := <-errCh
 		if encErr != nil {
-			return 0, encErr
+			return 0, "", encErr
 		}
 		if gzErr != nil {
-			return 0, gzErr
+			return 0, "", gzErr
 		}
 	}
 
-	if err := out.Sync(); err != nil {
-		return 0, err
-	}
 	st, err := out.Stat()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return st.Size(), nil
+	return st.Size(), hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func remoteBlobKey(prefix, sha string, encrypted bool) string {
@@ -416,7 +473,13 @@ func remoteBlobKey(prefix, sha string, encrypted bool) string {
 	return joinBackupKey(prefix, "blobs", sha[:2], sha+ext)
 }
 
-func distinctBlobsFromSnapshot(snapPath string) ([]string, error) {
+type snapshotBlobInfo struct {
+	sha  string
+	mime string
+	name string
+}
+
+func distinctBlobsFromSnapshot(snapPath string) ([]snapshotBlobInfo, error) {
 	dsn := "file:" + filepath.ToSlash(snapPath) + "?_pragma=query_only(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -424,19 +487,19 @@ func distinctBlobsFromSnapshot(snapPath string) ([]string, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT DISTINCT sha256 FROM attachments ORDER BY sha256`)
+	rows, err := db.Query(`SELECT sha256, COALESCE(MIN(mime), ''), COALESCE(MIN(name), '') FROM attachments GROUP BY sha256 ORDER BY sha256`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	blobs := []string{}
+	blobs := []snapshotBlobInfo{}
 	for rows.Next() {
-		var sha string
-		if err := rows.Scan(&sha); err != nil {
+		var item snapshotBlobInfo
+		if err := rows.Scan(&item.sha, &item.mime, &item.name); err != nil {
 			return nil, err
 		}
-		if len(sha) == 64 {
-			blobs = append(blobs, sha)
+		if len(item.sha) == 64 {
+			blobs = append(blobs, item)
 		}
 	}
 	return blobs, rows.Err()
@@ -479,7 +542,11 @@ func (s *Server) listRemoteSnapshots(ctx context.Context, target BackupTarget, p
 	return snapshots, nil
 }
 
-// executeBackup runs an online hot backup (Step A: VACUUM INTO + gzip/CAIRNENC1, Step B: incremental SHA-256 blob dedup, Step C: meta.json + retain_count pruning).
+// executeBackup runs an online hot backup:
+//
+//	Step A: VACUUM INTO + gzip/CAIRNENC2 (1 PBKDF2 master key per run + HKDF per object)
+//	Step B: Manifest-seeded SHA-256 blob dedup (0 WebDAV HEAD storms) + 16-worker upload pool
+//	Step C: Atomic .meta.json commit + retain_count pruning
 func (s *Server) executeBackup(ctx context.Context, kind string) (*BackupRun, error) {
 	s.backupRunMu.Lock()
 	defer s.backupRunMu.Unlock()
@@ -492,8 +559,16 @@ func (s *Server) executeBackup(ctx context.Context, kind string) (*BackupRun, er
 	if err != nil {
 		return nil, err
 	}
-	if cfg.EncryptionEnabled && cfg.encryptionPassword == "" {
-		return nil, errStatus(http.StatusBadRequest, "备份已开启加密但未配置加密密码")
+	var masterKey *cairnMasterKey
+	if cfg.EncryptionEnabled {
+		if cfg.encryptionPassword == "" {
+			return nil, errStatus(http.StatusBadRequest, "备份已开启加密但未配置加密密码")
+		}
+		mk, kerr := newCairnMasterKey(cfg.encryptionPassword)
+		if kerr != nil {
+			return nil, kerr
+		}
+		masterKey = mk
 	}
 
 	startedAt := now()
@@ -530,21 +605,26 @@ VALUES(?, ?, 'running', 0, '{}', ?)`, kind, cfg.Target, startedAt)
 			return fmt.Errorf("生成在线一致性数据库快照失败: %w", vacErr)
 		}
 
-		blobs, err := distinctBlobsFromSnapshot(rawSnapPath)
+		blobInfos, err := distinctBlobsFromSnapshot(rawSnapPath)
 		if err != nil {
 			return err
 		}
-		det.BlobsTotal = len(blobs)
+		det.BlobsTotal = len(blobInfos)
+		blobSHAs := make([]string, len(blobInfos))
+		for i, bi := range blobInfos {
+			blobSHAs[i] = bi.sha
+		}
 
 		tsTag := time.UnixMilli(startedAt).UTC().Format("20060102T150405Z")
 		snapID := tsTag + "-" + randString(8)
 		det.SnapshotID = snapID
 
 		dbUploadPath := filepath.Join(tmpDir, "snap.upload")
-		dbSize, err := writeCompressedSnapshotFile(dbUploadPath, rawSnapPath, cfg.EncryptionEnabled, cfg.encryptionPassword)
+		dbSize, dbUploadSHA, err := writePreparedBackupFile(dbUploadPath, rawSnapPath, true, masterKey)
 		if err != nil {
 			return err
 		}
+		_ = os.Remove(rawSnapPath)
 		det.DBBytes = dbSize
 		totalSize += dbSize
 
@@ -557,15 +637,26 @@ VALUES(?, ?, 'running', 0, '{}', ?)`, kind, cfg.Target, startedAt)
 		if err != nil {
 			return err
 		}
-		putErr := target.Put(ctx, dbKey, dbFile, dbSize, "application/octet-stream")
+		putErr := putBackupObject(ctx, target, dbKey, dbFile, dbSize, "application/octet-stream", dbUploadSHA)
 		dbFile.Close()
+		_ = os.Remove(dbUploadPath)
 		if putErr != nil {
 			return putErr
 		}
 
-		// Step B: Incremental SHA-256 blob deduplication — upload ONLY missing blobs
+		// Step B: Seed existingKeys from remote snapshot manifests (eliminates 50,000 WebDAV HEADs & S3 blob scans)
 		existingKeys := map[string]bool{}
-		if cfg.Target != "webdav" {
+		prevSnaps, prevSnapsErr := s.listRemoteSnapshots(ctx, target, cfg.Prefix)
+		if prevSnapsErr == nil {
+			for _, ps := range prevSnaps {
+				for _, bsha := range ps.Blobs {
+					if len(bsha) == 64 {
+						existingKeys[remoteBlobKey(cfg.Prefix, bsha, ps.Encrypted)] = true
+					}
+				}
+			}
+		}
+		if len(existingKeys) == 0 && cfg.Target != "webdav" {
 			if listed, lerr := target.List(ctx, joinBackupKey(cfg.Prefix, "blobs")+"/"); lerr == nil {
 				for _, obj := range listed {
 					existingKeys[obj.Key] = true
@@ -573,54 +664,111 @@ VALUES(?, ?, 'running', 0, '{}', ?)`, kind, cfg.Target, startedAt)
 			}
 		}
 
-		for _, sha := range blobs {
-			bKey := remoteBlobKey(cfg.Prefix, sha, cfg.EncryptionEnabled)
-			if existingKeys[bKey] {
-				continue
+		var missingBlobs []snapshotBlobInfo
+		for _, bi := range blobInfos {
+			bKey := remoteBlobKey(cfg.Prefix, bi.sha, cfg.EncryptionEnabled)
+			if !existingKeys[bKey] {
+				missingBlobs = append(missingBlobs, bi)
 			}
-			exists, eerr := target.Exists(ctx, bKey)
-			if eerr == nil && exists {
-				existingKeys[bKey] = true
-				continue
+		}
+
+		if len(missingBlobs) > 0 {
+			uploadCtx, cancelUpload := context.WithCancel(ctx)
+			defer cancelUpload()
+
+			workCh := make(chan snapshotBlobInfo, len(missingBlobs))
+			for _, bi := range missingBlobs {
+				workCh <- bi
+			}
+			close(workCh)
+
+			var (
+				wg            sync.WaitGroup
+				firstErrMu    sync.Mutex
+				firstErr      error
+				uploadedBytes atomic.Int64
+				uploadedCount atomic.Int64
+			)
+			setErr := func(e error) {
+				if e == nil {
+					return
+				}
+				firstErrMu.Lock()
+				if firstErr == nil {
+					firstErr = e
+					cancelUpload()
+				}
+				firstErrMu.Unlock()
 			}
 
-			localBlob := s.blobPath(sha)
-			if !cfg.EncryptionEnabled {
-				bf, oerr := os.Open(localBlob)
-				if oerr != nil {
-					return fmt.Errorf("读取本地附件 %s 失败: %w", sha[:12], oerr)
-				}
-				st, serr := bf.Stat()
-				if serr != nil {
-					bf.Close()
-					return serr
-				}
-				perr := target.Put(ctx, bKey, bf, st.Size(), "application/octet-stream")
-				bf.Close()
-				if perr != nil {
-					return perr
-				}
-				totalSize += st.Size()
-			} else {
-				encBlobPath := filepath.Join(tmpDir, "blob.upload")
-				encSize, cerr := writeCompressedSnapshotFile(encBlobPath, localBlob, true, cfg.encryptionPassword)
-				if cerr != nil {
-					return fmt.Errorf("加密附件 %s 失败: %w", sha[:12], cerr)
-				}
-				ef, oerr := os.Open(encBlobPath)
-				if oerr != nil {
-					return oerr
-				}
-				perr := target.Put(ctx, bKey, ef, encSize, "application/octet-stream")
-				ef.Close()
-				_ = os.Remove(encBlobPath)
-				if perr != nil {
-					return perr
-				}
-				totalSize += encSize
+			workers := min(backupWorkerPoolCap, len(missingBlobs))
+			for wid := 0; wid < workers; wid++ {
+				wg.Add(1)
+				go func(workerID int) {
+					defer wg.Done()
+					workerTmp := filepath.Join(tmpDir, fmt.Sprintf("blob-w%d.upload", workerID))
+					for bi := range workCh {
+						if uploadCtx.Err() != nil {
+							return
+						}
+						bKey := remoteBlobKey(cfg.Prefix, bi.sha, cfg.EncryptionEnabled)
+						if exists, eerr := target.Exists(uploadCtx, bKey); eerr == nil && exists {
+							continue
+						}
+
+						localBlob := s.blobPath(bi.sha)
+						if !cfg.EncryptionEnabled {
+							bf, oerr := os.Open(localBlob)
+							if oerr != nil {
+								setErr(fmt.Errorf("读取本地附件 %s 失败: %w", bi.sha[:12], oerr))
+								return
+							}
+							st, serr := bf.Stat()
+							if serr != nil {
+								bf.Close()
+								setErr(serr)
+								return
+							}
+							// Pass known CAS filename SHA-256 directly to avoid re-reading the file on S3 SigV4 PUT.
+							perr := putBackupObject(uploadCtx, target, bKey, bf, st.Size(), "application/octet-stream", bi.sha)
+							bf.Close()
+							if perr != nil {
+								setErr(perr)
+								return
+							}
+							uploadedBytes.Add(st.Size())
+						} else {
+							compressBlob := shouldCompressBackupBlob(bi.mime, bi.name, localBlob)
+							encSize, encSHA, cerr := writePreparedBackupFile(workerTmp, localBlob, compressBlob, masterKey)
+							if cerr != nil {
+								setErr(fmt.Errorf("加密附件 %s 失败: %w", bi.sha[:12], cerr))
+								return
+							}
+							ef, oerr := os.Open(workerTmp)
+							if oerr != nil {
+								_ = os.Remove(workerTmp)
+								setErr(oerr)
+								return
+							}
+							perr := putBackupObject(uploadCtx, target, bKey, ef, encSize, "application/octet-stream", encSHA)
+							ef.Close()
+							_ = os.Remove(workerTmp)
+							if perr != nil {
+								setErr(perr)
+								return
+							}
+							uploadedBytes.Add(encSize)
+						}
+						uploadedCount.Add(1)
+					}
+				}(wid)
 			}
-			existingKeys[bKey] = true
-			det.BlobsUploaded++
+			wg.Wait()
+			if firstErr != nil {
+				return firstErr
+			}
+			totalSize += uploadedBytes.Load()
+			det.BlobsUploaded = int(uploadedCount.Load())
 		}
 
 		// Step C: Upload .meta.json last (commits the snapshot atomically) & prune old snapshots beyond retain_count
@@ -629,19 +777,28 @@ VALUES(?, ?, 'running', 0, '{}', ?)`, kind, cfg.Target, startedAt)
 			CreatedAt:  startedAt,
 			DBKey:      dbKey,
 			DBBytes:    dbSize,
-			BlobsTotal: len(blobs),
+			BlobsTotal: len(blobSHAs),
 			Encrypted:  cfg.EncryptionEnabled,
 			Version:    nonEmpty(s.cfg.Version, "v2"),
-			Blobs:      blobs,
+			Blobs:      blobSHAs,
 		}
 		metaBytes, _ := json.MarshalIndent(meta, "", "  ")
+		metaSum := sha256.Sum256(metaBytes)
 		metaKey := joinBackupKey(cfg.Prefix, "snapshots", snapID+".meta.json")
-		if err := target.Put(ctx, metaKey, bytes.NewReader(metaBytes), int64(len(metaBytes)), "application/json"); err != nil {
+		if err := putBackupObject(ctx, target, metaKey, bytes.NewReader(metaBytes), int64(len(metaBytes)), "application/json", hex.EncodeToString(metaSum[:])); err != nil {
 			return err
 		}
 
 		if cfg.RetainCount >= 1 {
-			if allSnaps, lerr := s.listRemoteSnapshots(ctx, target, cfg.Prefix); lerr == nil && len(allSnaps) > cfg.RetainCount {
+			var allSnaps []BackupSnapshotMeta
+			if prevSnapsErr == nil {
+				allSnaps = make([]BackupSnapshotMeta, 0, len(prevSnaps)+1)
+				allSnaps = append(allSnaps, meta)
+				allSnaps = append(allSnaps, prevSnaps...)
+			} else if listed, lerr := s.listRemoteSnapshots(ctx, target, cfg.Prefix); lerr == nil {
+				allSnaps = listed
+			}
+			if len(allSnaps) > cfg.RetainCount {
 				keep := allSnaps[:cfg.RetainCount]
 				prune := allSnaps[cfg.RetainCount:]
 				keptBlobKeys := map[string]bool{}
@@ -840,7 +997,8 @@ func (s *Server) testBackupTarget(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	probeKey := joinBackupKey(cfg.Prefix, ".cairn-probe")
 	probePayload := []byte("cairn-probe-" + randString(16))
-	if err := target.Put(ctx, probeKey, bytes.NewReader(probePayload), int64(len(probePayload)), "text/plain"); err != nil {
+	probeSum := sha256.Sum256(probePayload)
+	if err := putBackupObject(ctx, target, probeKey, bytes.NewReader(probePayload), int64(len(probePayload)), "text/plain", hex.EncodeToString(probeSum[:])); err != nil {
 		httpError(w, http.StatusBadGateway, "写入测试失败："+err.Error())
 		return
 	}
@@ -868,7 +1026,7 @@ func (s *Server) testBackupTarget(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// POST /api/backup/run (runs under requireAdminWithDBLock without outer dbMu.RLock)
+// POST /api/backup/run
 func (s *Server) runBackupHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
@@ -949,52 +1107,83 @@ func (s *Server) listBackupSnapshots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
 }
 
-func decodeRemoteStreamToFile(dstPath string, src io.Reader, encrypted bool, password string, gunzip bool) (string, error) {
+// decodeRemoteStreamToFile decrypts (via io.Pipe, zero intermediate .dec disk files) and
+// optionally gunzips src directly into dstPath while computing the plaintext SHA-256 inline.
+func decodeRemoteStreamToFile(dstPath string, src io.Reader, encrypted bool, kdfCache *cairnMasterKeyCache, forceGunzip bool) (string, error) {
 	out, err := os.Create(dstPath)
 	if err != nil {
 		return "", err
 	}
-	defer out.Close()
+	var succeeded bool
+	defer func() {
+		_ = out.Close()
+		if !succeeded {
+			_ = os.Remove(dstPath)
+		}
+	}()
 
-	var plainReader io.Reader = src
-	var tmpPlainPath string
+	var (
+		plainReader io.Reader = src
+		decCloser   io.Closer
+		decErrCh    <-chan error
+		needGunzip  = forceGunzip
+	)
 	if encrypted {
-		tmpPlainPath = dstPath + ".dec"
-		defer os.Remove(tmpPlainPath)
-		decFile, cerr := os.Create(tmpPlainPath)
-		if cerr != nil {
-			return "", cerr
+		pr, flags, errCh, oerr := openCairnDecryptStream(src, kdfCache)
+		if oerr != nil {
+			return "", oerr
 		}
-		if derr := decryptCairnStream(decFile, src, password); derr != nil {
-			decFile.Close()
-			return "", derr
+		plainReader = pr
+		decCloser = pr
+		decErrCh = errCh
+		if flags&cairnEncFlagGzip != 0 {
+			needGunzip = true
 		}
-		if _, serr := decFile.Seek(0, io.SeekStart); serr != nil {
-			decFile.Close()
-			return "", serr
-		}
-		defer decFile.Close()
-		plainReader = decFile
 	}
 
 	h := sha256.New()
-	if gunzip {
+	var copyErr error
+	if needGunzip {
 		gz, gerr := gzip.NewReader(plainReader)
 		if gerr != nil {
+			if decCloser != nil {
+				_ = decCloser.Close()
+			}
+			if decErrCh != nil {
+				if derr := <-decErrCh; derr != nil {
+					return "", derr
+				}
+			}
 			return "", fmt.Errorf("解压快照数据失败: %w", gerr)
 		}
-		defer gz.Close()
-		if _, cerr := io.Copy(io.MultiWriter(out, h), gz); cerr != nil {
-			return "", fmt.Errorf("解压读取失败: %w", cerr)
+		_, copyErr = io.Copy(io.MultiWriter(out, h), gz)
+		if cerr := gz.Close(); copyErr == nil {
+			copyErr = cerr
+		}
+		// Drain to EOF so openCairnDecryptStream verifies the final authenticated EOF tag.
+		if decCloser != nil {
+			_, _ = io.Copy(io.Discard, plainReader)
+			_ = decCloser.Close()
 		}
 	} else {
-		if _, cerr := io.Copy(io.MultiWriter(out, h), plainReader); cerr != nil {
-			return "", cerr
+		_, copyErr = io.Copy(io.MultiWriter(out, h), plainReader)
+		if decCloser != nil {
+			_ = decCloser.Close()
 		}
+	}
+
+	if decErrCh != nil {
+		if derr := <-decErrCh; derr != nil {
+			return "", derr
+		}
+	}
+	if copyErr != nil {
+		return "", copyErr
 	}
 	if err := out.Sync(); err != nil {
 		return "", err
 	}
+	succeeded = true
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -1041,7 +1230,7 @@ func isValidHex64(s string) bool {
 	return err == nil
 }
 
-// POST /api/backup/restore (runs under requireAdminWithDBLock without outer dbMu.RLock)
+// POST /api/backup/restore
 func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SnapshotID         string `json:"snapshot_id"`
@@ -1121,6 +1310,7 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "该快照已加密，请输入备份解密密码")
 		return
 	}
+	kdfCache := newCairnMasterKeyCache(decPassword)
 
 	// 2. Stage & verify SQLite database inside DataDir (same volume for atomic rename)
 	stageDir, err := os.MkdirTemp(s.cfg.DataDir, ".restore-*")
@@ -1144,7 +1334,7 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stagingDBPath := filepath.Join(stageDir, "staging.db")
-	_, decErr := decodeRemoteStreamToFile(stagingDBPath, dbRC, meta.Encrypted, decPassword, true)
+	_, decErr := decodeRemoteStreamToFile(stagingDBPath, dbRC, meta.Encrypted, kdfCache, true)
 	dbRC.Close()
 	if decErr != nil {
 		if errors.Is(decErr, errBackupDecryptFailed) {
@@ -1159,49 +1349,99 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Download and verify SHA-256 of any missing attachment blobs BEFORE touching live DB
+	// 3. Download and verify SHA-256 of any missing attachment blobs via 16-worker concurrent pool
+	var missingRestoreSHAs []string
+	seenRestore := map[string]bool{}
+	for _, rawSHA := range meta.Blobs {
+		sha := strings.ToLower(strings.TrimSpace(rawSHA))
+		if !isValidHex64(sha) || seenRestore[sha] {
+			continue
+		}
+		seenRestore[sha] = true
+		if !verifyLocalBlobSHA(s.blobPath(sha), sha) {
+			missingRestoreSHAs = append(missingRestoreSHAs, sha)
+		}
+	}
+
 	restoredBlobs := 0
-	for _, sha := range meta.Blobs {
-		sha = strings.ToLower(strings.TrimSpace(sha))
-		if !isValidHex64(sha) {
-			continue
+	if len(missingRestoreSHAs) > 0 {
+		dlCtx, cancelDL := context.WithCancel(ctx)
+		defer cancelDL()
+
+		workCh := make(chan string, len(missingRestoreSHAs))
+		for _, sha := range missingRestoreSHAs {
+			workCh <- sha
 		}
-		dstBlob := s.blobPath(sha)
-		if verifyLocalBlobSHA(dstBlob, sha) {
-			continue
+		close(workCh)
+
+		var (
+			wg           sync.WaitGroup
+			errMu        sync.Mutex
+			errStatusNum int
+			errMsg       string
+			restoredCnt  atomic.Int64
+		)
+		setFail := func(code int, msg string) {
+			errMu.Lock()
+			if errStatusNum == 0 {
+				errStatusNum = code
+				errMsg = msg
+				cancelDL()
+			}
+			errMu.Unlock()
 		}
 
-		bKey := remoteBlobKey(cfg.Prefix, sha, meta.Encrypted)
-		bRC, berr := target.Get(ctx, bKey)
-		if berr != nil {
-			httpError(w, http.StatusBadGateway, fmt.Sprintf("下载缺失附件 %s 失败: %v", sha[:12], berr))
-			return
-		}
-		tmpBlob := filepath.Join(stageDir, "blob-"+sha)
-		gotSHA, derr := decodeRemoteStreamToFile(tmpBlob, bRC, meta.Encrypted, decPassword, meta.Encrypted)
-		bRC.Close()
-		if derr != nil {
-			httpError(w, http.StatusBadRequest, fmt.Sprintf("解密附件 %s 失败: %v", sha[:12], derr))
-			return
-		}
-		if !strings.EqualFold(gotSHA, sha) {
-			httpError(w, http.StatusBadGateway, fmt.Sprintf("附件 %s SHA-256 完整性校验不匹配", sha[:12]))
-			return
-		}
+		workers := min(backupWorkerPoolCap, len(missingRestoreSHAs))
+		for wid := 0; wid < workers; wid++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for sha := range workCh {
+					if dlCtx.Err() != nil {
+						return
+					}
+					bKey := remoteBlobKey(cfg.Prefix, sha, meta.Encrypted)
+					bRC, berr := target.Get(dlCtx, bKey)
+					if berr != nil {
+						setFail(http.StatusBadGateway, fmt.Sprintf("下载缺失附件 %s 失败: %v", sha[:12], berr))
+						return
+					}
+					tmpBlob := filepath.Join(stageDir, "blob-"+sha)
+					gotSHA, derr := decodeRemoteStreamToFile(tmpBlob, bRC, meta.Encrypted, kdfCache, false)
+					bRC.Close()
+					if derr != nil {
+						setFail(http.StatusBadRequest, fmt.Sprintf("解密附件 %s 失败: %v", sha[:12], derr))
+						return
+					}
+					if !strings.EqualFold(gotSHA, sha) {
+						_ = os.Remove(tmpBlob)
+						setFail(http.StatusBadGateway, fmt.Sprintf("附件 %s SHA-256 完整性校验不匹配", sha[:12]))
+						return
+					}
 
-		s.blobMu.Lock()
-		if err := os.MkdirAll(filepath.Dir(dstBlob), 0o755); err != nil {
-			s.blobMu.Unlock()
-			serverError(w, r, err)
+					dstBlob := s.blobPath(sha)
+					s.blobMu.Lock()
+					if err := os.MkdirAll(filepath.Dir(dstBlob), 0o755); err != nil {
+						s.blobMu.Unlock()
+						setFail(http.StatusInternalServerError, err.Error())
+						return
+					}
+					if err := os.Rename(tmpBlob, dstBlob); err != nil {
+						s.blobMu.Unlock()
+						setFail(http.StatusInternalServerError, err.Error())
+						return
+					}
+					s.blobMu.Unlock()
+					restoredCnt.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if errStatusNum != 0 {
+			httpError(w, errStatusNum, errMsg)
 			return
 		}
-		if err := os.Rename(tmpBlob, dstBlob); err != nil {
-			s.blobMu.Unlock()
-			serverError(w, r, err)
-			return
-		}
-		s.blobMu.Unlock()
-		restoredBlobs++
+		restoredBlobs = int(restoredCnt.Load())
 	}
 
 	// 4. Exclusive DB swap lock: close dual pools, replace qingjian.db, remove stale -wal/-shm, reopen & migrate
@@ -1223,7 +1463,6 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 	hadLive := false
 	if _, serr := os.Stat(liveDBPath); serr == nil {
 		if rerr := os.Rename(liveDBPath, backupLivePath); rerr != nil {
-			// Fallback recover pools
 			if wdb, rdb, oerr := openDualDB(s.cfg.DataDir); oerr == nil {
 				s.db, s.readDB = wdb, rdb
 			}
@@ -1257,7 +1496,6 @@ func (s *Server) restoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 	s.db = newWriteDB
 	s.readDB = newReadDB
 
-	// Clean up any in-flight 'running' backup_runs row captured inside VACUUM INTO
 	_, _ = s.db.Exec(`UPDATE backup_runs SET status = 'success', finished_at = COALESCE(finished_at, started_at) WHERE status = 'running'`)
 	if hasSavedBackup {
 		_ = s.setSetting(backupSettingKey, savedBackupRaw)

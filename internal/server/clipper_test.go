@@ -332,7 +332,7 @@ func TestClipperLifecycleLocalizationConflictAndTrash(t *testing.T) {
 	}
 	clipReq(t, e, auth, "GET", "/api/clip/docs/"+docID, nil, 404)
 	var ftsCount int
-	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE node_id = ?`, docID).Scan(&ftsCount); err != nil || ftsCount != 0 {
+	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE rowid = (SELECT rowid FROM nodes WHERE id = ?)`, docID).Scan(&ftsCount); err != nil || ftsCount != 0 {
 		t.Fatalf("expected 0 docs_fts rows after soft-delete, got %d (%v)", ftsCount, err)
 	}
 	_, trashRaw := e.raw(e.admin, "GET", "/api/trash", nil)
@@ -344,7 +344,7 @@ func TestClipperLifecycleLocalizationConflictAndTrash(t *testing.T) {
 		t.Fatalf("restore from trash: %d", code)
 	}
 	clipReq(t, e, auth, "GET", "/api/clip/docs/"+docID, nil, 200)
-	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE node_id = ?`, docID).Scan(&ftsCount); err != nil || ftsCount != 1 {
+	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE rowid = (SELECT rowid FROM nodes WHERE id = ?)`, docID).Scan(&ftsCount); err != nil || ftsCount != 1 {
 		t.Fatalf("expected restored doc to be re-indexed in docs_fts, got %d (%v)", ftsCount, err)
 	}
 }

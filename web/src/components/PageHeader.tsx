@@ -1,7 +1,7 @@
 import { useEffect, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { nodePath, type TreeNode } from '../api'
-import { nodeTitle, useStore, useStoreUI } from '../store'
+import { nodeTitle, useStore, useStoreActions, useStoreUI } from '../store'
 import { openMenu } from './dialog'
 import { IconChevron, IconClose, IconDoc, IconExternal, IconMenu, IconMore, IconSidebarOpen, IconSwap, IconTable } from './icons'
 import { Crumb } from './page'
@@ -10,7 +10,7 @@ import { usePaneContext, useWorkspace } from '../workspace/WorkspaceContext'
 
 /** Sticky page header; carries the mobile drawer toggle, desktop sidebar expand button, and secondary split controls. */
 export default function PageHeader({ children, className }: { children?: ReactNode; className?: string }) {
-  const { setSidebarOpen, setSidebarCollapsed } = useStore()
+  const { setSidebarOpen, setSidebarCollapsed } = useStoreActions()
   const { sidebarCollapsed } = useStoreUI()
   const { isSecondary } = usePaneContext()
   const ws = useWorkspace()
@@ -67,7 +67,8 @@ export function Crumbs({ children }: { children: ReactNode }) {
  * and links every ancestor page directly to its document or table route.
  */
 export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?: string | null }) {
-  const { tree, treeRepoId, loadTree } = useStore()
+  const { treeById, treeRepoId } = useStore()
+  const { loadTree } = useStoreActions()
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -76,15 +77,14 @@ export function AncestorCrumbs({ repoId, parentId }: { repoId: string; parentId?
 
   const chain = useMemo(() => {
     if (treeRepoId !== repoId || !parentId) return []
-    const byId = new Map(tree.map((n) => [n.id, n]))
     const out: TreeNode[] = []
-    let cur = byId.get(parentId)
+    let cur = treeById.get(parentId)
     while (cur && out.length < 16) {
       out.unshift(cur)
-      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
+      cur = cur.parent_id ? treeById.get(cur.parent_id) : undefined
     }
     return out
-  }, [tree, treeRepoId, repoId, parentId])
+  }, [treeById, treeRepoId, repoId, parentId])
 
   if (!chain.length) return null
   const collapsed = chain.length > 2 ? chain.slice(0, -2) : []

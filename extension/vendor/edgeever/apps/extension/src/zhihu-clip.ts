@@ -1,5 +1,5 @@
 import { clipDateTimeText } from "./clip-time";
-import { createDocument } from "@mixmark-io/domino";
+import { parseWorkerHtmlBody } from "./worker-html";
 import TurndownService from "turndown";
 import { resolveClipTargetId, type ImageNoteClient } from "./image-clip";
 
@@ -224,7 +224,7 @@ export const zhihuBodyFromHtml = (html: string, altFallback: string) => {
   const prepared = prepareZhihuHtml(html);
   // The extension background has no document. Give Turndown a parsed node so
   // its browser bundle never tries to create a document in the service worker.
-  const root = createDocument(prepared.html).body;
+  const root = parseWorkerHtmlBody(prepared.html);
   if (!root) throw new Error("zhihu-dom-unavailable");
   const turndown = new TurndownService({
     bulletListMarker: "-",

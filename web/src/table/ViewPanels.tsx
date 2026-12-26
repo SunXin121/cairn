@@ -1,16 +1,23 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { openMenu, openPopover } from '../components/dialog'
 import { IconClose, IconEdit, IconPlus, IconSearch } from '../components/icons'
 import { DateField } from './DatePicker'
 import { ChoicePicker, Tags } from './editors'
 import {
+  calendarEndField,
+  calendarField,
+  calendarFieldOk,
   cellValue,
+  coverField,
   DATE_PRESETS,
   defaultCondValue,
   defaultSummaryKind,
   displayText,
   exprField,
   filterOps,
+  ganttColorOk,
+  ganttDepOk,
+  ganttProgressOk,
   groupRows,
   kanbanField,
   kanbanFieldOk,
@@ -23,9 +30,6 @@ import { openFieldEditor } from './FieldEditor'
 import { compileFilter, compileFormula, FORMULA_FUNCTIONS, toDisplayExpr, toStoredExpr } from './formula'
 import { FieldTypeIcon } from './icons'
 import { orderIds, useTable, type TableModel } from './model'
-import { coverField } from './GalleryView'
-import { calendarEndField, calendarField, calendarFieldOk } from './CalendarView'
-import { ganttColorOk, ganttDepOk, ganttProgressOk } from './GanttView'
 import { baseField, fieldTypeLabel, isComputed, newId, type Field, type FilterCond, type SortRule, type SummaryKind, type View } from './types'
 
 /** select value standing for "use an expression" */
@@ -167,15 +171,32 @@ export function ExprInput({
   const [text, setText] = useState(() => toDisplayExpr(t, value))
   const ref = useRef<HTMLTextAreaElement>(null)
   const stored = text.trim() ? toStoredExpr(t, text) : ''
-  const res = stored ? (mode === 'filter' ? compileFilter(t, stored) : compileFormula(t, stored)) : null
+  const isLargeTable = t.records.length > 2000
+  const [debouncedStored, setDebouncedStored] = useState(stored)
+  useEffect(() => {
+    if (!isLargeTable) {
+      setDebouncedStored(stored)
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedStored(stored), 200)
+    return () => clearTimeout(timer)
+  }, [stored, isLargeTable])
+
+  const res = useMemo(
+    () => (stored ? (mode === 'filter' ? compileFilter(t, stored) : compileFormula(t, stored)) : null),
+    [t, stored, mode],
+  )
+  const evalStored = isLargeTable ? debouncedStored : stored
   const status = useMemo(() => {
-    if (!res?.ok) return null
-    if ('test' in res) {
+    if (!evalStored || (res && !res.ok)) return null
+    const evalRes = evalStored === stored ? res : mode === 'filter' ? compileFilter(t, evalStored) : compileFormula(t, evalStored)
+    if (!evalRes?.ok) return null
+    if ('test' in evalRes) {
       let n = 0
-      for (const r of t.records) if (res.test(r)) n++
+      for (const r of t.records) if (evalRes.test(r)) n++
       return `符合 ${n} 条记录`
     }
-    const f = exprField(t, stored)
+    const f = exprField(t, evalStored)
     if (!f) return null
     if (sample) {
       for (const r of t.records) {
@@ -188,7 +209,7 @@ export function ExprInput({
     for (const r of t.records) seen.add(displayText(f, cellValue(r, f)))
     seen.delete('')
     return `得到 ${seen.size} 个不同的值`
-  }, [res, t, stored, sample])
+  }, [res, t, stored, evalStored, mode, sample])
   const change = (v: string) => {
     setText(v)
     onChange(v.trim() ? toStoredExpr(t, v) : '')

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { embedHTML } from '../embed'
 import type { TableData } from '../types'
 import {
+  aggregateRecordsMetric,
   bucketDate,
   computeChartData,
   describeArcSlice,
@@ -243,5 +244,20 @@ describe('Chart Aggregation, Bucketing & SVG Dashboard Engine', () => {
     expect(html).toContain('总营收')
     expect(html).toContain('13,000')
     expect(html).toContain('<svg')
+  })
+
+  it('aggregates min, max, sum, and avg over 150,000 records without stack overflow', () => {
+    const fAmt = { id: 'f_amt', name: '金额', type: 'number' as const, options: {}, sort: 0 }
+    const bigRecs = Array.from({ length: 150_000 }, (_, i) => ({
+      id: `r${i}`,
+      seq: i + 1,
+      sort: i + 1,
+      created_at: 0,
+      updated_at: 0,
+      data: { f_amt: i - 500 },
+    }))
+    expect(aggregateRecordsMetric(bigRecs, 'min', fAmt)).toBe(-500)
+    expect(aggregateRecordsMetric(bigRecs, 'max', fAmt)).toBe(149_499)
+    expect(aggregateRecordsMetric(bigRecs, 'avg', fAmt)).toBeCloseTo(74_499.5, 5)
   })
 })

@@ -15,12 +15,13 @@ import type { AttachmentValue, Field, Rec, TableData, ValueKind } from './types'
 
 /** A point in time; `day` marks a date without a time, compared at day granularity. */
 export class DateV {
+  private _str?: string
   constructor(
     readonly t: number,
     readonly day: boolean,
   ) {}
   toString() {
-    return fmtDateTime(this.t, !this.day)
+    return (this._str ??= fmtDateTime(this.t, !this.day))
   }
 }
 
@@ -28,20 +29,103 @@ export type Value = number | string | boolean | null | DateV | Value[]
 
 const DAY = 86_400_000
 
-const dayStart = (t: number) => {
+export const dayStart = (t: number) => {
   const d = new Date(t)
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 }
 
+// Batch-hoisted TODAY() / NOW() cache during column / table passes so 100k-row evaluations
+// allocate 1 DateV singleton instead of 100,000 Date + DateV objects.
+let batchNowV: DateV | null = null
+let batchTodayV: DateV | null = null
+
+export function withFormulaBatch<T>(fn: () => T): T {
+  if (batchNowV !== null) return fn()
+  const now = Date.now()
+  batchNowV = new DateV(now, false)
+  batchTodayV = new DateV(dayStart(now), true)
+  try {
+    return fn()
+  } finally {
+    batchNowV = null
+    batchTodayV = null
+  }
+}
+
+// 2-generation bounded cache for canonical date strings -> immutable DateV instances
+let dateCacheCur = new Map<string, DateV | null>()
+let dateCachePrev = new Map<string, DateV | null>()
+
+/** Zero-regex ASCII charCode fast-path for canonical "YYYY-MM-DD" and "YYYY-MM-DD HH:mm". */
+function fastCanonicalDate(s: string): DateV | undefined {
+  const len = s.length
+  if (len !== 10 && len !== 16) return undefined
+  if (s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) return undefined
+  const d0 = s.charCodeAt(0) - 48
+  const d1 = s.charCodeAt(1) - 48
+  const d2 = s.charCodeAt(2) - 48
+  const d3 = s.charCodeAt(3) - 48
+  const m0 = s.charCodeAt(5) - 48
+  const m1 = s.charCodeAt(6) - 48
+  const a0 = s.charCodeAt(8) - 48
+  const a1 = s.charCodeAt(9) - 48
+  if ((d0 | d1 | d2 | d3 | m0 | m1 | a0 | a1) < 0 || d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9 || m0 > 9 || m1 > 9 || a0 > 9 || a1 > 9) {
+    return undefined
+  }
+  const y = d0 * 1000 + d1 * 100 + d2 * 10 + d3
+  const m = m0 * 10 + m1
+  const dd = a0 * 10 + a1
+  if (m < 1 || m > 12 || dd < 1 || dd > 31) return undefined
+  if (len === 10) {
+    const dt = new Date(y, m - 1, dd, 0, 0)
+    const t = dt.getTime()
+    return isNaN(t) ? undefined : new DateV(t, true)
+  }
+  const sep = s.charCodeAt(10)
+  if ((sep !== 32 && sep !== 84) || s.charCodeAt(13) !== 58) return undefined
+  const h0 = s.charCodeAt(11) - 48
+  const h1 = s.charCodeAt(12) - 48
+  const n0 = s.charCodeAt(14) - 48
+  const n1 = s.charCodeAt(15) - 48
+  if ((h0 | h1 | n0 | n1) < 0 || h0 > 9 || h1 > 9 || n0 > 9 || n1 > 9) return undefined
+  const hh = h0 * 10 + h1
+  const mm = n0 * 10 + n1
+  if (hh > 23 || mm > 59) return undefined
+  const dt = new Date(y, m - 1, dd, hh, mm)
+  const t = dt.getTime()
+  return isNaN(t) ? undefined : new DateV(t, false)
+}
+
 function dateFromString(s: string): DateV | null {
-  const p = parseDate(s, true)
-  if (!p) return null
-  const [d, tm] = p.split(' ')
-  const [y, m, dd] = d.split('-').map(Number)
-  const [hh, mm] = (tm ?? '00:00').split(':').map(Number)
-  // a time of 00:00 parsed from a string without one is a plain date
-  const hasTime = /\d[ T]+\d{1,2}[:：时]/.test(s)
-  return new DateV(new Date(y, m - 1, dd, hh, mm).getTime(), !hasTime)
+  let hit = dateCacheCur.get(s)
+  if (hit !== undefined) return hit
+  hit = dateCachePrev.get(s)
+  if (hit !== undefined) {
+    dateCacheCur.set(s, hit)
+    return hit
+  }
+  let res: DateV | null
+  const fast = fastCanonicalDate(s)
+  if (fast !== undefined) {
+    res = fast
+  } else {
+    const p = parseDate(s, true)
+    if (!p) {
+      res = null
+    } else {
+      const [d, tm] = p.split(' ')
+      const [y, m, dd] = d.split('-').map(Number)
+      const [hh, mm] = (tm ?? '00:00').split(':').map(Number)
+      const hasTime = /\d[ T]+\d{1,2}[:：时]/.test(s)
+      res = new DateV(new Date(y, m - 1, dd, hh, mm).getTime(), !hasTime)
+    }
+  }
+  if (dateCacheCur.size >= 4096) {
+    dateCachePrev = dateCacheCur
+    dateCacheCur = new Map()
+  }
+  dateCacheCur.set(s, res)
+  return res
 }
 
 /** Reads the cell value of a field (computed fields included) for a record. */
@@ -59,27 +143,53 @@ export function toFormulaValue(f: Field, v: any): Value {
       return !!v
     case 'select':
       return choiceOf(f, v)?.name ?? null
-    case 'multiselect':
-      return (Array.isArray(v) ? v : []).map((id) => choiceOf(f, id)?.name).filter((x): x is string => !!x)
-    case 'attachment':
-      return (Array.isArray(v) ? (v as AttachmentValue[]) : []).map((a) => a.name)
+    case 'multiselect': {
+      if (!Array.isArray(v) || v.length === 0) return []
+      const out: string[] = []
+      for (let i = 0; i < v.length; i++) {
+        const name = choiceOf(f, v[i])?.name
+        if (name) out.push(name)
+      }
+      return out
+    }
+    case 'attachment': {
+      if (!Array.isArray(v) || v.length === 0) return []
+      const out = new Array<string>(v.length)
+      for (let i = 0; i < v.length; i++) out[i] = (v[i] as AttachmentValue).name
+      return out
+    }
     case 'date':
       return typeof v === 'string' && v ? dateFromString(v) : null
     case 'created_time':
     case 'modified_time':
       return typeof v === 'number' ? new DateV(v, false) : null
     case 'link': {
+      if (!Array.isArray(v) || v.length === 0) return []
       const titles = f.rt?.titles
-      return (Array.isArray(v) ? v : []).map((id) => titles?.get(id)).filter((x): x is string => x !== undefined)
+      if (!titles) return []
+      const out: string[] = []
+      for (let i = 0; i < v.length; i++) {
+        const t = titles.get(v[i])
+        if (t !== undefined) out.push(t)
+      }
+      return out
     }
-    case 'lookup':
-      return Array.isArray(v) ? v.filter((x) => x !== null && x !== undefined && x !== '') : []
+    case 'lookup': {
+      if (!Array.isArray(v) || v.length === 0) return []
+      const out: any[] = []
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i]
+        if (x !== null && x !== undefined && x !== '') out.push(x)
+      }
+      return out
+    }
     case 'formula':
     case 'rollup': {
       const kind = f.rt?.kind
+      const isDateKind = kind === 'date' || kind === 'datetime'
       const one = (x: any): Value => {
         if (x === undefined || x === null || x === '') return null
-        if ((kind === 'date' || kind === 'datetime') && typeof x === 'string') return dateFromString(x) ?? x
+        if (isDateKind && typeof x === 'string') return dateFromString(x) ?? x
         return x
       }
       return Array.isArray(v) ? v.map(one) : one(v)
@@ -201,6 +311,34 @@ function shiftDays(d: DateV, n: number): DateV | null {
 }
 
 const num = (n: number): number | null => (isFinite(n) ? n : null)
+
+// ---------- fast surrogate-aware Unicode string helpers ----------
+
+function hasSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdfff) return true
+  }
+  return false
+}
+
+function codepointLen(s: string): number {
+  let count = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const low = s.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) i++
+    }
+    count++
+  }
+  return count
+}
+
+function sliceCodepoints(s: string, start: number, end?: number): string {
+  if (!hasSurrogate(s)) return s.slice(start, end)
+  return [...s].slice(start, end).join('')
+}
 
 // ---------- tokens ----------
 
@@ -325,7 +463,25 @@ function dateParts(v: Value): Date | null {
   return d ? new Date(d.t) : null
 }
 
-const nums = (args: Value[]) => args.flatMap(list).map(toNum).filter((n) => !isNaN(n))
+function collectNums(args: Value[], out: number[]) {
+  out.length = 0
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (Array.isArray(a)) {
+      for (let j = 0; j < a.length; j++) {
+        if (!isEmpty(a[j])) {
+          const n = toNum(a[j])
+          if (!isNaN(n)) out.push(n)
+        }
+      }
+    } else if (!isEmpty(a)) {
+      const n = toNum(a)
+      if (!isNaN(n)) out.push(n)
+    }
+  }
+}
+
+const scratchNums: number[] = []
 
 const FNS: FnDef[] = [
   // logic
@@ -355,9 +511,10 @@ const FNS: FnDef[] = [
     group: '文本',
     sig: 'CONTAINS(文本, 关键词1, …)',
     desc: '文本包含任一关键词（不区分大小写）',
-    fn: ([t, ...ks]) => {
-      const s = norm(str(t))
-      return ks.some((k) => s.includes(norm(str(k))))
+    fn: (args) => {
+      const s = norm(str(args[0]))
+      for (let i = 1; i < args.length; i++) if (s.includes(norm(str(args[i])))) return true
+      return false
     },
   },
   { name: 'STARTSWITH', min: 2, max: 2, group: '文本', sig: 'STARTSWITH(文本, 前缀)', desc: '以前缀开头', fn: ([t, k]) => norm(str(t)).startsWith(norm(str(k))) },
@@ -371,16 +528,50 @@ const FNS: FnDef[] = [
     desc: '文本匹配正则表达式，第三个参数为标志',
     fn: ([t, p, f]) => regex(str(p), f === undefined ? '' : str(f).replace(/[^gimsuy]/g, ''))?.test(str(t)) ?? false,
   },
-  { name: 'LEN', min: 1, max: 1, group: '文本', sig: 'LEN(值)', desc: '文本长度；多选 / 附件为个数', fn: ([a]) => (Array.isArray(a) ? a.length : [...str(a)].length) },
+  { name: 'LEN', min: 1, max: 1, group: '文本', sig: 'LEN(值)', desc: '文本长度；多选 / 附件为个数', fn: ([a]) => (Array.isArray(a) ? a.length : codepointLen(str(a))) },
   { name: 'LOWER', min: 1, max: 1, group: '文本', sig: 'LOWER(文本)', desc: '转小写', fn: ([a]) => str(a).toLowerCase() },
   { name: 'UPPER', min: 1, max: 1, group: '文本', sig: 'UPPER(文本)', desc: '转大写', fn: ([a]) => str(a).toUpperCase() },
   { name: 'TRIM', min: 1, max: 1, group: '文本', sig: 'TRIM(文本)', desc: '去掉首尾空白', fn: ([a]) => str(a).trim() },
-  { name: 'LEFT', min: 2, max: 2, group: '文本', sig: 'LEFT(文本, n)', desc: '取前 n 个字符', fn: ([a, n]) => [...str(a)].slice(0, Math.max(0, toNum(n))).join('') },
-  { name: 'RIGHT', min: 2, max: 2, group: '文本', sig: 'RIGHT(文本, n)', desc: '取后 n 个字符', fn: ([a, n]) => (toNum(n) > 0 ? [...str(a)].slice(-toNum(n)).join('') : '') },
-  { name: 'CONCAT', min: 1, max: 99, group: '文本', sig: 'CONCAT(值1, 值2, …)', desc: '拼接为文本，也可用 & 运算符', fn: (a) => a.map(str).join('') },
+  { name: 'LEFT', min: 2, max: 2, group: '文本', sig: 'LEFT(文本, n)', desc: '取前 n 个字符', fn: ([a, n]) => sliceCodepoints(str(a), 0, Math.max(0, toNum(n))) },
+  {
+    name: 'RIGHT',
+    min: 2,
+    max: 2,
+    group: '文本',
+    sig: 'RIGHT(文本, n)',
+    desc: '取后 n 个字符',
+    fn: ([a, n]) => {
+      const k = toNum(n)
+      return k > 0 ? sliceCodepoints(str(a), -k) : ''
+    },
+  },
+  {
+    name: 'CONCAT',
+    min: 1,
+    max: 99,
+    group: '文本',
+    sig: 'CONCAT(值1, 值2, …)',
+    desc: '拼接为文本，也可用 & 运算符',
+    fn: (a) => {
+      let out = ''
+      for (let i = 0; i < a.length; i++) out += str(a[i])
+      return out
+    },
+  },
   { name: 'TEXT', min: 1, max: 1, group: '文本', sig: 'TEXT(值)', desc: '转为文本', fn: ([a]) => str(a) },
-  { name: 'MID', min: 3, max: 3, group: '文本', sig: 'MID(文本, 起始, 长度)', desc: '从第几个字符（从 1 开始）起取若干字符', fn: ([a, i, n]) => [...str(a)].slice(Math.max(0, toNum(i) - 1), Math.max(0, toNum(i) - 1) + Math.max(0, toNum(n))).join('') },
-  { name: 'FIND', min: 2, max: 2, group: '文本', sig: 'FIND(关键词, 文本)', desc: '关键词在文本中的位置（从 1 开始），找不到为 0', fn: ([k, t]) => [...str(t)].join('').indexOf(str(k)) + 1 },
+  {
+    name: 'MID',
+    min: 3,
+    max: 3,
+    group: '文本',
+    sig: 'MID(文本, 起始, 长度)',
+    desc: '从第几个字符（从 1 开始）起取若干字符',
+    fn: ([a, i, n]) => {
+      const start = Math.max(0, toNum(i) - 1)
+      return sliceCodepoints(str(a), start, start + Math.max(0, toNum(n)))
+    },
+  },
+  { name: 'FIND', min: 2, max: 2, group: '文本', sig: 'FIND(关键词, 文本)', desc: '关键词在文本中的位置（从 1 开始），找不到为 0', fn: ([k, t]) => str(t).indexOf(str(k)) + 1 },
   {
     name: 'SUBSTITUTE',
     min: 3,
@@ -388,7 +579,10 @@ const FNS: FnDef[] = [
     group: '文本',
     sig: 'SUBSTITUTE(文本, 旧文本, 新文本)',
     desc: '把文本中的旧文本全部替换为新文本',
-    fn: ([t, a, b]) => (str(a) ? str(t).split(str(a)).join(str(b)) : str(t)),
+    fn: ([t, a, b]) => {
+      const needle = str(a)
+      return needle ? str(t).split(needle).join(str(b)) : str(t)
+    },
   },
   { name: 'REPT', min: 2, max: 2, group: '文本', sig: 'REPT(文本, 次数)', desc: '重复文本，例如 REPT("★", {评分})', fn: ([t, n]) => str(t).repeat(Math.max(0, Math.min(1000, Math.floor(toNum(n) || 0)))) },
   // number
@@ -419,10 +613,10 @@ const FNS: FnDef[] = [
     sig: 'MIN(数字1, …)',
     desc: '最小值',
     fn: (a) => {
-      const n = nums(a)
-      if (!n.length) return null
+      collectNums(a, scratchNums)
+      if (!scratchNums.length) return null
       let m = Infinity
-      for (const x of n) if (x < m) m = x
+      for (let i = 0; i < scratchNums.length; i++) if (scratchNums[i] < m) m = scratchNums[i]
       return m
     },
   },
@@ -434,14 +628,27 @@ const FNS: FnDef[] = [
     sig: 'MAX(数字1, …)',
     desc: '最大值',
     fn: (a) => {
-      const n = nums(a)
-      if (!n.length) return null
+      collectNums(a, scratchNums)
+      if (!scratchNums.length) return null
       let m = -Infinity
-      for (const x of n) if (x > m) m = x
+      for (let i = 0; i < scratchNums.length; i++) if (scratchNums[i] > m) m = scratchNums[i]
       return m
     },
   },
-  { name: 'SUM', min: 1, max: 99, group: '数字', sig: 'SUM(数字1, …)', desc: '求和', fn: (a) => nums(a).reduce((s, x) => s + x, 0) },
+  {
+    name: 'SUM',
+    min: 1,
+    max: 99,
+    group: '数字',
+    sig: 'SUM(数字1, …)',
+    desc: '求和',
+    fn: (a) => {
+      collectNums(a, scratchNums)
+      let s = 0
+      for (let i = 0; i < scratchNums.length; i++) s += scratchNums[i]
+      return s
+    },
+  },
   {
     name: 'AVERAGE',
     min: 1,
@@ -450,13 +657,17 @@ const FNS: FnDef[] = [
     sig: 'AVERAGE(数字1, …)',
     desc: '平均值',
     fn: (a) => {
-      const n = nums(a)
-      return n.length ? n.reduce((s, x) => s + x, 0) / n.length : null
+      collectNums(a, scratchNums)
+      const len = scratchNums.length
+      if (!len) return null
+      let s = 0
+      for (let i = 0; i < len; i++) s += scratchNums[i]
+      return s / len
     },
   },
   // date
-  { name: 'TODAY', min: 0, max: 0, group: '日期', sig: 'TODAY()', desc: '今天（按天比较）', fn: () => new DateV(dayStart(Date.now()), true) },
-  { name: 'NOW', min: 0, max: 0, group: '日期', sig: 'NOW()', desc: '当前时间', fn: () => new DateV(Date.now(), false) },
+  { name: 'TODAY', min: 0, max: 0, group: '日期', sig: 'TODAY()', desc: '今天（按天比较）', fn: () => batchTodayV ?? new DateV(dayStart(Date.now()), true) },
+  { name: 'NOW', min: 0, max: 0, group: '日期', sig: 'NOW()', desc: '当前时间', fn: () => batchNowV ?? new DateV(Date.now(), false) },
   {
     name: 'DATE',
     min: 1,
@@ -491,7 +702,10 @@ const FNS: FnDef[] = [
     group: '日期',
     sig: 'DATEADD(日期, 数量, "day")',
     desc: '加减时间，单位 day / week / month / year / hour；日期 ± 数字 按天计算',
-    fn: ([a, n, u]) => {
+    fn: (args) => {
+      const a = args[0]
+      const n = args[1]
+      const u = args.length > 2 ? args[2] : undefined
       const d = toDate(a)
       const k = toNum(n)
       if (!d || !isFinite(k)) return null
@@ -514,7 +728,13 @@ const FNS: FnDef[] = [
     group: '多选',
     sig: 'HAS({多选}, 选项1, …)',
     desc: '包含任一选项',
-    fn: ([a, ...vs]) => vs.some((v) => list(a).some((x) => equals(x, v))),
+    fn: (args) => {
+      const items = list(args[0])
+      for (let i = 1; i < args.length; i++) {
+        for (let j = 0; j < items.length; j++) if (equals(items[j], args[i])) return true
+      }
+      return false
+    },
   },
   {
     name: 'HASALL',
@@ -523,7 +743,20 @@ const FNS: FnDef[] = [
     group: '多选',
     sig: 'HASALL({多选}, 选项1, …)',
     desc: '包含全部选项',
-    fn: ([a, ...vs]) => vs.every((v) => list(a).some((x) => equals(x, v))),
+    fn: (args) => {
+      const items = list(args[0])
+      for (let i = 1; i < args.length; i++) {
+        let hit = false
+        for (let j = 0; j < items.length; j++) {
+          if (equals(items[j], args[i])) {
+            hit = true
+            break
+          }
+        }
+        if (!hit) return false
+      }
+      return true
+    },
   },
   { name: 'COUNT', min: 1, max: 1, group: '多选', sig: 'COUNT(值)', desc: '多选 / 附件的个数，空为 0', fn: ([a]) => list(a).length },
 ]
@@ -699,12 +932,85 @@ function compileExpr(t: FieldSource, src: string, read: CellReader = defaultRead
             throw new FormulaError(`${def.name} 需要 ${n}参数`, tk.pos)
           }
           const fn = def.fn
-          if (def.name === 'IF') {
-            // only evaluate the branch taken
-            const [c, a, b] = args
-            return (r) => (truthy(c(r)) ? a(r) : b ? b(r) : null)
+          const nArgs = args.length
+          // Short-circuiting & zero-allocation compiled nodes for logic & 0-arg functions
+          switch (def.name) {
+            case 'IF': {
+              const [c, a, b] = args
+              return (r) => (truthy(c(r)) ? a(r) : b ? b(r) : null)
+            }
+            case 'AND':
+              return (r) => {
+                for (let k = 0; k < nArgs; k++) if (!truthy(args[k](r))) return false
+                return true
+              }
+            case 'OR':
+              return (r) => {
+                for (let k = 0; k < nArgs; k++) if (truthy(args[k](r))) return true
+                return false
+              }
+            case 'SWITCH': {
+              const valExpr = args[0]
+              const hasDefault = (nArgs - 1) % 2 === 1
+              const defExpr = hasDefault ? args[nArgs - 1] : null
+              const pairEnd = hasDefault ? nArgs - 1 : nArgs
+              return (r) => {
+                const v = valExpr(r)
+                for (let k = 1; k < pairEnd; k += 2) {
+                  if (equals(v, args[k](r))) return args[k + 1](r)
+                }
+                return defExpr ? defExpr(r) : null
+              }
+            }
+            case 'NOT': {
+              const a0 = args[0]
+              return (r) => !truthy(a0(r))
+            }
+            case 'ISEMPTY': {
+              const a0 = args[0]
+              return (r) => {
+                const v = a0(r)
+                return isEmpty(v) || v === false
+              }
+            }
+            case 'ISNOTEMPTY': {
+              const a0 = args[0]
+              return (r) => {
+                const v = a0(r)
+                return !(isEmpty(v) || v === false)
+              }
+            }
+            case 'TODAY':
+              return () => batchTodayV ?? new DateV(dayStart(Date.now()), true)
+            case 'NOW':
+              return () => batchNowV ?? new DateV(Date.now(), false)
           }
-          return (r) => fn(args.map((a) => a(r)))
+          if (nArgs === 0) {
+            const emptyArgs: Value[] = []
+            return () => fn(emptyArgs)
+          }
+          // Per-callsite reusable arg buffer eliminates per-row args.map() array allocations
+          const buf = new Array<Value>(nArgs)
+          if (nArgs === 1) {
+            const a0 = args[0]
+            return (r) => {
+              buf[0] = a0(r)
+              return fn(buf)
+            }
+          }
+          if (nArgs === 2) {
+            const a0 = args[0]
+            const a1 = args[1]
+            return (r) => {
+              buf[0] = a0(r)
+              buf[1] = a1(r)
+              return fn(buf)
+            }
+          }
+          return (r) => {
+            for (let k = 0; k < nArgs; k++) buf[k] = args[k](r)
+            return fn(buf)
+          }
         }
         const kw = tk.v.toUpperCase()
         if (kw in KEYWORDS) {
@@ -763,6 +1069,8 @@ export function formulaRefs(src: string): string[] {
 export interface FormulaDeps {
   deps: Set<string>
   volatile: boolean
+  volatileToday: boolean
+  volatileNow: boolean
 }
 
 const depsCache = new WeakMap<TableData['fields'], Map<string, FormulaDeps>>()
@@ -774,7 +1082,8 @@ export function analyzeFormulaDeps(t: FieldSource, src: string): FormulaDeps {
   let hit = m.get(src)
   if (hit) return hit
   const deps = new Set<string>()
-  let volatile = false
+  let volatileToday = false
+  let volatileNow = false
   try {
     const toks = tokenize(src)
     const resolve = fieldResolver(t)
@@ -787,7 +1096,8 @@ export function analyzeFormulaDeps(t: FieldSource, src: string): FormulaDeps {
         const next = toks[i + 1]
         const upper = tk.v.toUpperCase()
         if (next?.k === 'op' && next.v === '(') {
-          if (upper === 'TODAY' || upper === 'NOW') volatile = true
+          if (upper === 'TODAY') volatileToday = true
+          else if (upper === 'NOW') volatileNow = true
         } else if (!(upper in KEYWORDS) && upper !== 'AND' && upper !== 'OR' && upper !== 'NOT') {
           const f = resolve(tk.v)
           if (f) deps.add(f.id)
@@ -797,7 +1107,7 @@ export function analyzeFormulaDeps(t: FieldSource, src: string): FormulaDeps {
   } catch {
     /* invalid expression: treated as having no dependencies */
   }
-  hit = { deps, volatile }
+  hit = { deps, volatile: volatileToday || volatileNow, volatileToday, volatileNow }
   if (m.size > 200) m.clear()
   m.set(src, hit)
   return hit

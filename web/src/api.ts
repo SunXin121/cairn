@@ -773,7 +773,14 @@ export const api = {
   restoreVersion: (vid: number) => request<{ updated_at: number }>('POST', `/api/versions/${vid}/restore`),
 
   tables: () => request<TableSummary[]>('GET', '/api/tables'),
-  table: (id: string) => request<TableData>('GET', `/api/tables/${id}`),
+  table: (id: string, opts?: { records?: number; limit?: number; offset?: number }) => {
+    const sp = new URLSearchParams()
+    if (opts?.records !== undefined) sp.set('records', String(opts.records))
+    if (opts?.limit !== undefined) sp.set('limit', String(opts.limit))
+    if (opts?.offset !== undefined) sp.set('offset', String(opts.offset))
+    const qs = sp.toString()
+    return request<TableData>('GET', `/api/tables/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`)
+  },
   tableOps: (id: string, payload: Op[] | { batch_id?: string; base_rev?: number; ops: Op[] }) => {
     const body = Array.isArray(payload) ? { ops: payload } : payload
     return request<{ ok?: boolean; rev?: number; dedup?: boolean; updated_at?: number }>('POST', `/api/tables/${id}/ops`, body).then((res) => {
@@ -933,8 +940,13 @@ export const shareApi = {
   auth: (token: string, password: string) => request('POST', `/api/s/${encodeURIComponent(token)}/auth`, { password }),
   tree: (token: string) => request<PublicNode[]>('GET', `/api/s/${encodeURIComponent(token)}/tree`),
   doc: (token: string, id: string) => request<PublicDoc>('GET', `/api/s/${encodeURIComponent(token)}/docs/${encodeURIComponent(id)}`),
-  table: (token: string, id: string, viewId?: string) =>
-    request<TableData>(`GET`, `/api/s/${encodeURIComponent(token)}/tables/${encodeURIComponent(id)}${viewId ? `?view=${encodeURIComponent(viewId)}` : ''}`),
+  table: (token: string, id: string, viewId?: string, opts?: { records?: number }) => {
+    const sp = new URLSearchParams()
+    if (viewId) sp.set('view', viewId)
+    if (opts?.records !== undefined) sp.set('records', String(opts.records))
+    const qs = sp.toString()
+    return request<TableData>('GET', `/api/s/${encodeURIComponent(token)}/tables/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`)
+  },
   search: (token: string, q: string) =>
     request<PublicSearchHit[] | { hits: PublicSearchHit[] }>(
       'GET',

@@ -4,7 +4,7 @@
 
 import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { toggleMark } from '@milkdown/prose/commands'
-import type { MarkType } from '@milkdown/prose/model'
+import type { MarkType, Node as PMNode } from '@milkdown/prose/model'
 import { NodeSelection, TextSelection } from '@milkdown/prose/state'
 import type { EditorView } from '@milkdown/prose/view'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -93,6 +93,25 @@ function LinkEditorForm({
   )
 }
 
+function hasNonWhitespaceSelection(doc: PMNode, from: number, to: number): boolean {
+  let found = false
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (found) return false
+    if (node.isText && node.text) {
+      const start = Math.max(0, from - pos)
+      const end = Math.min(node.text.length, to - pos)
+      for (let i = start; i < end; i++) {
+        if (node.text.charCodeAt(i) > 32) {
+          found = true
+          return false
+        }
+      }
+    }
+    return !found
+  })
+  return found
+}
+
 export default function BubbleToolbar({
   view,
   selectionTick,
@@ -112,8 +131,7 @@ export default function BubbleToolbar({
     if (selection instanceof NodeSelection) return false
     const { $from } = selection
     if ($from.parent.type.spec.code) return false
-    const text = view.state.doc.textBetween(selection.from, selection.to, ' ')
-    return text.trim().length > 0
+    return hasNonWhitespaceSelection(view.state.doc, selection.from, selection.to)
   })()
 
   useLayoutEffect(() => {

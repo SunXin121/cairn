@@ -966,20 +966,22 @@ func (s *Server) shareRecordDocVisible(sh *Share, d *Doc) bool {
 	if d.TableID == "" || d.RecordID == "" {
 		return false
 	}
-	t, err := s.loadTableData(s.roDB(), d.TableID)
+	tSchema, err := s.loadTableSchema(s.roDB(), d.TableID)
 	if err != nil {
 		return false
 	}
-	viewID, restricted, err := s.sharedTableView(sh, t, "")
+	viewID, restricted, err := s.sharedTableView(sh, tSchema, "")
 	if err != nil {
 		return false
 	}
 	if !restricted {
-		for _, r := range t.Records {
-			if r.ID == d.RecordID {
-				return true
-			}
-		}
+		var exists int
+		err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM bt_records WHERE table_node_id = ? AND id = ? AND doc_id = ?)`,
+			d.TableID, d.RecordID, d.ID).Scan(&exists)
+		return err == nil && exists == 1
+	}
+	t, err := s.loadTableData(s.roDB(), d.TableID)
+	if err != nil {
 		return false
 	}
 	if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
@@ -1228,7 +1230,7 @@ WHERE n.deleted_at IS NULL AND d.markdown LIKE '%`+"```"+`table%' AND `+cond, sc
 		embedRows.Close()
 	}
 
-	// 1. Search unrestricted covered tables via records_fts
+	// 1. Search unrestricted covered tables via contentless records_fts
 	if len(unrestrictedTableIDs) > 0 {
 		ph := strings.TrimRight(strings.Repeat("?,", len(unrestrictedTableIDs)), ",")
 		recArgs := make([]any, 0, 1+len(unrestrictedTableIDs))
@@ -1236,22 +1238,23 @@ WHERE n.deleted_at IS NULL AND d.markdown LIKE '%`+"```"+`table%' AND `+cond, sc
 		for _, tid := range unrestrictedTableIDs {
 			recArgs = append(recArgs, tid)
 		}
-		rRows, err := s.roDB().Query(`SELECT rf.table_id, rf.record_id, rf.title_raw, rf.line_raw,
-  COALESCE(br.updated_at, 0), bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0)
+		rRows, err := s.roDB().Query(`SELECT br.table_node_id, br.id, br.seq, br.data,
+  br.updated_at, bm25(records_fts, 10.0, 1.0)
 FROM records_fts rf
-LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_id
-WHERE records_fts MATCH ? AND rf.table_id IN (`+ph+`)
-ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArgs...)
+JOIN bt_records br ON br.rowid = rf.rowid
+WHERE records_fts MATCH ? AND br.table_node_id IN (`+ph+`)
+ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT 80`, recArgs...)
 		if err != nil {
 			serverError(w, r, err)
 			return
 		}
 		perTable := map[string]int{}
+		fieldsByTable := map[string][]indexableField{}
 		for rRows.Next() {
-			var tid, rid, rTitle, lineRaw string
-			var updatedAt int64
+			var tid, rid, rawData string
+			var seq, updatedAt int64
 			var score float64
-			if err := rRows.Scan(&tid, &rid, &rTitle, &lineRaw, &updatedAt, &score); err != nil {
+			if err := rRows.Scan(&tid, &rid, &seq, &rawData, &updatedAt, &score); err != nil {
 				rRows.Close()
 				serverError(w, r, err)
 				return
@@ -1265,6 +1268,12 @@ ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArg
 			if updatedAt == 0 {
 				updatedAt = tn.UpdatedAt
 			}
+			flds, fok := fieldsByTable[tid]
+			if !fok {
+				flds, _ = loadIndexableFields(s.roDB(), tid)
+				fieldsByTable[tid] = flds
+			}
+			rTitle, lineRaw := formatRecordSearchValues(flds, seq, rawData)
 			candidates = append(candidates, scoredPublicHit{
 				hit: PublicSearchHit{
 					ID:          tid,
@@ -1369,83 +1378,132 @@ ORDER BY bm25(records_fts, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0) LIMIT 80`, recArg
 		}
 	}
 
-	// 3. Search covered documents, record_docs & table titles via docs_fts
-	dRows, err := s.roDB().Query(`SELECT n.id, n.title, n.type, f.body_raw, n.updated_at,
+	// 3. Search covered documents, record_docs & table titles via contentless docs_fts scoped by repo_id BEFORE LIMIT 80
+	searchRepos := []string{}
+	seenRepo := map[string]bool{}
+	if sh.RepoID != "" {
+		seenRepo[sh.RepoID] = true
+		searchRepos = append(searchRepos, sh.RepoID)
+	}
+	for tid := range restrictedTables {
+		var trID string
+		if s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, tid).Scan(&trID) == nil && trID != "" && !seenRepo[trID] {
+			seenRepo[trID] = true
+			searchRepos = append(searchRepos, trID)
+		}
+	}
+	if len(searchRepos) > 0 {
+		repoPH := strings.TrimRight(strings.Repeat("?,", len(searchRepos)), ",")
+		docArgs := make([]any, 0, 1+len(searchRepos))
+		docArgs = append(docArgs, ftsExpr)
+		for _, rid := range searchRepos {
+			docArgs = append(docArgs, rid)
+		}
+		dRows, err := s.roDB().Query(`SELECT n.id, n.title, n.type, n.updated_at,
   COALESCE(br.table_node_id, ''), COALESCE(br.id, ''),
-  bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0)
+  bm25(docs_fts, 10.0, 1.0)
 FROM docs_fts f
-JOIN nodes n ON n.id = f.node_id
+JOIN nodes n ON n.rowid = f.rowid
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
-WHERE docs_fts MATCH ? AND n.deleted_at IS NULL
-ORDER BY bm25(docs_fts, 0.0, 0.0, 10.0, 1.0, 0.0) LIMIT 80`, ftsExpr)
-	if err != nil {
-		serverError(w, r, err)
-		return
-	}
-	unrestrictedSet := map[string]bool{}
-	for _, tid := range unrestrictedTableIDs {
-		unrestrictedSet[tid] = true
-	}
-	for dRows.Next() {
-		var h PublicSearchHit
-		var bodyRaw string
-		var score float64
-		if err := dRows.Scan(&h.ID, &h.Title, &h.Type, &bodyRaw, &h.UpdatedAt, &h.TableID, &h.RecordID, &score); err != nil {
-			dRows.Close()
+WHERE docs_fts MATCH ? AND n.repo_id IN (`+repoPH+`) AND n.deleted_at IS NULL
+ORDER BY bm25(docs_fts, 10.0, 1.0) LIMIT 80`, docArgs...)
+		if err != nil {
 			serverError(w, r, err)
 			return
 		}
-		if h.Type == "record_doc" {
-			if unrestrictedSet[h.TableID] {
-				tn := allowed[h.TableID]
-				h.RecordTitle = nonEmpty(h.Title, "未命名记录")
-				h.Title = tn.Title
-				h.Path = relPath(h.TableID)
-			} else if vis, ok := visibleRestrictedRecDocs[h.ID]; ok {
-				h.RecordTitle = nonEmpty(h.Title, "未命名记录")
-				h.Title = vis.tableTitle
-				h.TableID = vis.tableID
-				h.RecordID = vis.recordID
-				h.Path = relPath(vis.tableID)
-			} else {
-				continue
-			}
-			h.Snippet = makeSnippetMulti(bodyRaw, hlTerms)
-			candidates = append(candidates, scoredPublicHit{hit: h, score: score})
-			continue
+		unrestrictedSet := map[string]bool{}
+		for _, tid := range unrestrictedTableIDs {
+			unrestrictedSet[tid] = true
 		}
-		if _, ok := allowed[h.ID]; !ok {
-			continue
-		}
-		if h.Type == "table" {
-			if tableRowMatched[h.ID] {
-				continue
+		var docHitIndices []int
+		var docHitIDs []string
+		for dRows.Next() {
+			var h PublicSearchHit
+			var score float64
+			if err := dRows.Scan(&h.ID, &h.Title, &h.Type, &h.UpdatedAt, &h.TableID, &h.RecordID, &score); err != nil {
+				dRows.Close()
+				serverError(w, r, err)
+				return
 			}
-			if _, locked := restrictedTables[h.ID]; locked {
-				t, terr := s.loadTableData(s.roDB(), h.ID)
-				if terr != nil {
+			if h.Type == "record_doc" {
+				if unrestrictedSet[h.TableID] {
+					tn := allowed[h.TableID]
+					h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+					h.Title = tn.Title
+					h.Path = relPath(h.TableID)
+				} else if vis, ok := visibleRestrictedRecDocs[h.ID]; ok {
+					h.RecordTitle = nonEmpty(h.Title, "未命名记录")
+					h.Title = vis.tableTitle
+					h.TableID = vis.tableID
+					h.RecordID = vis.recordID
+					h.Path = relPath(vis.tableID)
+				} else {
 					continue
 				}
-				if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
-					if s.restrictLinkedShare(sh, linked) != nil {
+				docHitIndices = append(docHitIndices, len(candidates))
+				docHitIDs = append(docHitIDs, h.ID)
+				candidates = append(candidates, scoredPublicHit{hit: h, score: score})
+				continue
+			}
+			if _, ok := allowed[h.ID]; !ok {
+				continue
+			}
+			if h.Type == "table" {
+				if tableRowMatched[h.ID] {
+					continue
+				}
+				if _, locked := restrictedTables[h.ID]; locked {
+					t, terr := s.loadTableData(s.roDB(), h.ID)
+					if terr != nil {
 						continue
 					}
-					t.Linked = linked
+					if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+						if s.restrictLinkedShare(sh, linked) != nil {
+							continue
+						}
+						t.Linked = linked
+					}
+					vid, rest, verr := s.sharedTableView(sh, t, "")
+					if verr != nil || (rest && restrictShareView(t, vid) != nil) {
+						continue
+					}
 				}
-				vid, rest, verr := s.sharedTableView(sh, t, "")
-				if verr != nil || (rest && restrictShareView(t, vid) != nil) {
-					continue
+				h.Path = relPath(h.ID)
+				candidates = append(candidates, scoredPublicHit{hit: h, score: score})
+				continue
+			}
+			h.Path = relPath(h.ID)
+			docHitIndices = append(docHitIndices, len(candidates))
+			docHitIDs = append(docHitIDs, h.ID)
+			candidates = append(candidates, scoredPublicHit{hit: h, score: score})
+		}
+		dRows.Close()
+		if err := dRows.Err(); err != nil {
+			serverError(w, r, err)
+			return
+		}
+		if len(docHitIDs) > 0 {
+			mdByID := make(map[string]string, len(docHitIDs))
+			mdPH := strings.TrimRight(strings.Repeat("?,", len(docHitIDs)), ",")
+			mdArgs := make([]any, len(docHitIDs))
+			for i, id := range docHitIDs {
+				mdArgs[i] = id
+			}
+			if mRows, merr := s.roDB().Query(`SELECT node_id, markdown FROM doc_contents WHERE node_id IN (`+mdPH+`)`, mdArgs...); merr == nil {
+				for mRows.Next() {
+					var nid, md string
+					if mRows.Scan(&nid, &md) == nil {
+						mdByID[nid] = md
+					}
+				}
+				mRows.Close()
+			}
+			for _, idx := range docHitIndices {
+				if md := mdByID[candidates[idx].hit.ID]; md != "" {
+					candidates[idx].hit.Snippet = makeSnippetMulti(searchableText(md), hlTerms)
 				}
 			}
 		}
-		h.Path = relPath(h.ID)
-		h.Snippet = makeSnippetMulti(bodyRaw, hlTerms)
-		candidates = append(candidates, scoredPublicHit{hit: h, score: score})
-	}
-	dRows.Close()
-	if err := dRows.Err(); err != nil {
-		serverError(w, r, err)
-		return
 	}
 
 	slices.SortStableFunc(candidates, func(a, b scoredPublicHit) int {

@@ -4,11 +4,22 @@
 
 import { api, type TableSummary } from '../api'
 import { renderChartDashboardHTML } from './charts/chartEngine'
-import { cellValue, displayText, KANBAN_EMPTY, kanbanField, kanbanLayout, primaryField, viewRecords, visibleFields, type KanbanColumn } from './engine'
+import {
+  cellValue,
+  choiceOf,
+  displayText,
+  KANBAN_EMPTY,
+  kanbanField,
+  kanbanLayout,
+  primaryField,
+  viewRecords,
+  visibleFields,
+  type KanbanColumn,
+} from './engine'
 import { isWritableFormField, resolveFormFields } from './formEngine'
-import type { AttachmentValue, Field, Rec, TableData } from './types'
-import { baseField, ratingMax } from './types'
-import { derive } from './compute'
+import type { AttachmentValue, Field, Rec, TableData, ValueKind } from './types'
+import { baseField, isDerived, ratingMax } from './types'
+import { derive, ROLLUP_AGGS } from './compute'
 import './table.css'
 
 export interface EmbedRef {
@@ -19,8 +30,114 @@ export interface EmbedRef {
 type Fetcher = (id: string, viewId?: string) => Promise<TableData>
 type LinkFn = (t: TableData, viewId: string) => string | null
 
-let fetcher: Fetcher = (id) => api.table(id)
-let linkFor: LinkFn = (t, v) => (t.repo_id ? `/r/${t.repo_id}/t/${t.id}?view=${v}` : null)
+const MAX_ROWS = 50
+const KANBAN_EMBED_LIMIT = 600
+const CHART_EMBED_LIMIT = 5000
+
+interface PreQueriedMeta {
+  total: number
+  viewId: string
+}
+
+const preQueriedTables = new WeakMap<TableData, PreQueriedMeta>()
+
+function inferKindFromSample(v: unknown): ValueKind | undefined {
+  if (v === undefined || v === null || v === '') return undefined
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const k = inferKindFromSample(v[i])
+      if (k) return k
+    }
+    return undefined
+  }
+  if (typeof v === 'number') return 'number'
+  if (typeof v === 'boolean') return 'checkbox'
+  if (typeof v === 'string') {
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(v)) return 'datetime'
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return 'date'
+    return 'text'
+  }
+  return 'text'
+}
+
+function syntheticBaseForKind(f: Field, kind: ValueKind | undefined): Field {
+  switch (kind) {
+    case 'number':
+      return {
+        ...f,
+        type: 'number',
+        options: { precision: f.options.precision, thousands: f.options.thousands },
+      }
+    case 'date':
+    case 'datetime':
+      return { ...f, type: 'date', options: { time: kind === 'datetime' } }
+    case 'checkbox':
+      return { ...f, type: 'checkbox', options: {} }
+    default:
+      return { ...f, type: 'text', options: {} }
+  }
+}
+
+/**
+ * Windowed embed loader: fetches schema-only (`?records=0`) + server-filtered/sorted window via `api.queryTable`
+ * instead of downloading & deriving 100k rows just to `.slice(0, 50)`.
+ */
+async function defaultWindowedFetch(id: string, viewId?: string): Promise<TableData> {
+  const schema = await api.table(id, { records: 0 })
+  const view = schema.views.find((v) => v.id === viewId) ?? schema.views[0]
+  if (!view) return schema
+
+  const limit =
+    view.type === 'form'
+      ? 1
+      : view.type === 'kanban'
+        ? KANBAN_EMBED_LIMIT
+        : view.type === 'chart'
+          ? CHART_EMBED_LIMIT
+          : MAX_ROWS
+
+  const res = await api.queryTable(id, { view_id: view.id, limit })
+  const computedMap = res.computed ?? {}
+  const records: Rec[] = res.records.map((r) => {
+    const comp = computedMap[r.id]
+    return comp ? { ...r, data: { ...r.data, ...comp } } : r
+  })
+
+  const fields: Field[] = schema.fields.map((f) => {
+    if (f.type === 'link') {
+      const targetId = f.options.table
+      const lt = targetId === schema.id ? { ...schema, records } : targetId ? schema.linked?.[targetId] : undefined
+      if (!lt) return f
+      const titles = new Map<string, string>()
+      const pf = lt.fields[0]
+      for (const lr of lt.records) titles.set(lr.id, (pf ? displayText(pf, cellValue(lr, pf)) : '') || '未命名记录')
+      return { ...f, rt: { table: lt, titles } }
+    }
+    if (!isDerived(f.type)) return f
+    let kind: ValueKind | undefined
+    if (f.type === 'rollup') {
+      const agg = f.options.agg ?? 'sum'
+      kind = (ROLLUP_AGGS.find((a) => a.agg === agg) ?? ROLLUP_AGGS[0]).kind
+    }
+    for (let i = 0; i < records.length; i++) {
+      const sample = inferKindFromSample(records[i].data[f.id])
+      if (sample) {
+        if (!kind || (kind === 'date' && sample === 'datetime')) kind = sample
+        if (kind !== 'date') break
+      }
+    }
+    return { ...f, rt: { kind, base: syntheticBaseForKind(f, kind) } }
+  })
+
+  const out: TableData = { ...schema, fields, records }
+  preQueriedTables.set(out, { total: res.total, viewId: view.id })
+  return out
+}
+
+const defaultLinkFor: LinkFn = (t, v) => (t.repo_id ? `/r/${t.repo_id}/t/${t.id}?view=${v}` : null)
+
+let fetcher: Fetcher = defaultWindowedFetch
+let linkFor: LinkFn = defaultLinkFor
 
 /** Share pages read tables through the share token and link inside the share. */
 export function setEmbedSource(f: Fetcher, link: LinkFn) {
@@ -29,7 +146,7 @@ export function setEmbedSource(f: Fetcher, link: LinkFn) {
   cache.clear()
 }
 export function resetEmbedSource() {
-  setEmbedSource((id) => api.table(id), (t, v) => (t.repo_id ? `/r/${t.repo_id}/t/${t.id}?view=${v}` : null))
+  setEmbedSource(defaultWindowedFetch, defaultLinkFor)
 }
 
 const cache = new Map<string, { at: number; p: Promise<TableData> }>()
@@ -80,7 +197,7 @@ function cellHTML(f: Field, r: Rec): string {
     case 'multiselect': {
       const ids: string[] = f.type === 'select' ? (v ? [v] : []) : Array.isArray(v) ? v : []
       return ids
-        .map((id) => f.options.choices?.find((c) => c.id === id))
+        .map((id) => choiceOf(f, id))
         .filter(Boolean)
         .map((c) => `<span class="bt-tag c${c!.color % 10}"><span>${esc(c!.name)}</span></span>`)
         .join('')
@@ -107,21 +224,22 @@ function cellHTML(f: Field, r: Rec): string {
   }
 }
 
-const MAX_ROWS = 50
-
 export function embedHTML(t: TableData, viewId?: string): string {
-  t = derive(t)
+  const pre = preQueriedTables.get(t)
+  if (!pre) t = derive(t)
   const view = t.views.find((v) => v.id === viewId) ?? t.views[0]
   if (!view) return hint('表格没有视图')
   const fields = visibleFields(t, view)
-  const records = viewRecords(t, view)
+  const isPreForView = pre !== undefined && pre.viewId === view.id
+  const records = isPreForView ? t.records : viewRecords(t, view)
+  const totalCount = isPreForView ? pre.total : records.length
   const link = linkFor(t, view.id)
   const head = `<div class="bt-embed-head">${TABLE_ICON}<span class="bt-embed-title">${esc(t.title.trim() || '未命名表格')}</span><span class="bt-embed-view">${esc(view.name)}</span><span class="spacer"></span>${
     link ? `<a class="bt-embed-open" href="${esc(link)}" data-qj-nav>打开表格</a>` : ''
   }</div>`
   let body: string
   if (view.type === 'chart') {
-    body = renderChartDashboardHTML(t, view)
+    body = renderChartDashboardHTML(t, view, isPreForView ? records : undefined)
   } else if (view.type === 'form') {
     const resolved = resolveFormFields(t.fields, view.config.form).filter((x) => x.visible)
     const formTitle = view.config.form?.title?.trim() || t.title.trim() || '公开收集表单'
@@ -169,7 +287,7 @@ export function embedHTML(t: TableData, viewId?: string): string {
       .map((r) => `<tr>${fields.map((f) => `<td class="t-${f.type}">${cellHTML(f, r)}</td>`).join('')}</tr>`)
       .join('')}</tbody></table></div>`
   }
-  const foot = `<div class="bt-embed-foot">共 ${records.length} 条记录${view.type === 'grid' && records.length > MAX_ROWS ? `，显示前 ${MAX_ROWS} 条` : ''}</div>`
+  const foot = `<div class="bt-embed-foot">共 ${totalCount} 条记录${view.type === 'grid' && totalCount > MAX_ROWS ? `，显示前 ${MAX_ROWS} 条` : ''}</div>`
   return `<div class="bt-embed" contenteditable="false">${head}${body}${foot}</div>`
 }
 

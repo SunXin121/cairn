@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { chromium, request } from 'playwright'
 import { createServer } from 'node:http'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -163,7 +163,11 @@ try {
 } finally {
   await browser?.close()
   await admin?.dispose()
-  try { process.kill(-server.pid, 'SIGTERM') } catch { /* process already exited */ }
+  if (process.platform === 'win32' && server.pid) {
+    try { execFileSync('taskkill', ['/PID', String(server.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { /* process already exited */ }
+  } else {
+    try { process.kill(-server.pid, 'SIGTERM') } catch { /* process already exited */ }
+  }
   await new Promise((done) => fixture.close(done))
-  await rm(temp, { recursive: true, force: true })
+  await rm(temp, { recursive: true, force: true }).catch(() => {})
 }

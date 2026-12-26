@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { bundleTestScripts } from "./bundle-test-scripts.mjs";
 import { createDocument, createWindow } from "@mixmark-io/domino";
-import { markdownToDoc } from "../../packages/shared/src/content.ts";
+import { markdownToDoc } from "../../../../tests/markdown-to-doc.mjs";
 
 const [background, captureScript, pageCaptureScript] = bundleTestScripts(["background", "capture-platform", "capture"]);
 const urls = {

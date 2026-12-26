@@ -2,7 +2,7 @@
 // Powers both interactive `ChartView.tsx` (12-column dashboard + hover tooltips + drill-down)
 // and static/live Markdown document embeds (`embed.ts` inside `Editor` & `ShareMarkdownView`).
 
-import { cellValue, choiceOf, displayText, fmtDateTime, isEmptyValue, viewRecords } from '../engine'
+import { cellValue, choiceIndex, choiceOf, displayText, fmtDateTime, isEmptyValue, viewRecords } from '../engine'
 import { baseField, isNumeric, newId } from '../types'
 import type {
   ChartDateBucket,
@@ -206,25 +206,33 @@ export function aggregateRecordsMetric(records: Rec[], metric: ChartMetric, valu
 
   if (!valueField) return 0
   const bf = baseField(valueField)
-  const nums: number[] = []
-  for (const r of records) {
-    const raw = cellValue(r, valueField)
+  const isProg = bf.type === 'progress'
+  let count = 0
+  let sum = 0
+  let min = Infinity
+  let max = -Infinity
+  for (let i = 0; i < records.length; i++) {
+    const raw = cellValue(records[i], valueField)
     if (typeof raw === 'number' && Number.isFinite(raw)) {
-      nums.push(bf.type === 'progress' ? raw * 100 : raw)
+      const v = isProg ? raw * 100 : raw
+      count++
+      sum += v
+      if (v < min) min = v
+      if (v > max) max = v
     }
   }
-  if (!nums.length) return 0
+  if (!count) return 0
   switch (metric) {
     case 'sum':
-      return nums.reduce((a, b) => a + b, 0)
+      return sum
     case 'avg':
-      return nums.reduce((a, b) => a + b, 0) / nums.length
+      return sum / count
     case 'min':
-      return Math.min(...nums)
+      return min
     case 'max':
-      return Math.max(...nums)
+      return max
     default:
-      return nums.length
+      return count
   }
 }
 
@@ -284,48 +292,94 @@ interface DimToken {
   colorIndex?: number
 }
 
-function extractDimensionTokens(r: Rec, field: Field | undefined, dateBucket: ChartDateBucket): DimToken[] {
-  if (!field) {
-    return [{ key: '__all', label: '全部记录', orderKey: 0, colorIndex: 0 }]
+const TOK_ALL: DimToken[] = [{ key: '__all', label: '全部记录', orderKey: 0, colorIndex: 0 }]
+const TOK_EMPTY_DATE: DimToken[] = [{ key: '__empty', label: '未填写日期', orderKey: '9999-99-99', colorIndex: 9 }]
+const TOK_EMPTY_SELECT: DimToken[] = [{ key: '__empty', label: '未选择', orderKey: 999_999, colorIndex: 9 }]
+const TOK_CHECK_TRUE: DimToken[] = [{ key: 'true', label: '已勾选', orderKey: 0, colorIndex: 1 }]
+const TOK_CHECK_FALSE: DimToken[] = [{ key: 'false', label: '未勾选', orderKey: 1, colorIndex: 9 }]
+const TOK_EMPTY_LINK: DimToken[] = [{ key: '__empty', label: '未关联', orderKey: '~~~~', colorIndex: 9 }]
+const TOK_EMPTY_TEXT: DimToken[] = [{ key: '__empty', label: '未填写', orderKey: '~~~~', colorIndex: 9 }]
+
+/** Zero-Date fast bucketing for canonical `YYYY-MM-DD...` date strings on day/month/quarter/year buckets. */
+function fastBucketCanonicalDate(s: string, bucket: ChartDateBucket): DimToken[] | null {
+  if (bucket === 'week' || s.length < 10 || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) return null
+  const y0 = s.charCodeAt(0) - 48
+  const y1 = s.charCodeAt(1) - 48
+  const y2 = s.charCodeAt(2) - 48
+  const y3 = s.charCodeAt(3) - 48
+  const m0 = s.charCodeAt(5) - 48
+  const m1 = s.charCodeAt(6) - 48
+  const d0 = s.charCodeAt(8) - 48
+  const d1 = s.charCodeAt(9) - 48
+  if ((y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0 || y0 > 9 || y1 > 9 || y2 > 9 || y3 > 9 || m0 > 9 || m1 > 9 || d0 > 9 || d1 > 9) {
+    return null
   }
+  const mo = m0 * 10 + m1
+  const day = d0 * 10 + d1
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return null
+  switch (bucket) {
+    case 'day': {
+      const k = s.slice(0, 10)
+      return [{ key: k, label: s.slice(5, 10), orderKey: k }]
+    }
+    case 'quarter': {
+      const yr = s.slice(0, 4)
+      const q = ((mo - 1) / 3) | 0
+      const k = `${yr}-Q${q + 1}`
+      return [{ key: k, label: `${yr} Q${q + 1}`, orderKey: k }]
+    }
+    case 'year': {
+      const yr = s.slice(0, 4)
+      return [{ key: yr, label: `${yr}年`, orderKey: yr }]
+    }
+    case 'month':
+    default: {
+      const k = s.slice(0, 7)
+      return [{ key: k, label: k, orderKey: k }]
+    }
+  }
+}
+
+function extractDimensionTokens(r: Rec, field: Field | undefined, dateBucket: ChartDateBucket): DimToken[] {
+  if (!field) return TOK_ALL
   const raw = cellValue(r, field)
   const bf = baseField(field)
 
   if (isDateField(field)) {
+    if (typeof raw === 'string') {
+      const fast = fastBucketCanonicalDate(raw, dateBucket)
+      if (fast) return fast
+    }
     const d = parseRecordDate(raw)
-    if (!d) return [{ key: '__empty', label: '未填写日期', orderKey: '9999-99-99', colorIndex: 9 }]
+    if (!d) return TOK_EMPTY_DATE
     const b = bucketDate(d, dateBucket)
     return [{ key: b.key, label: b.label, orderKey: b.sortKey }]
   }
 
   if (bf.type === 'select') {
     const c = choiceOf(bf, raw)
-    if (!c) return [{ key: '__empty', label: '未选择', orderKey: 999_999, colorIndex: 9 }]
-    const idx = bf.options.choices?.findIndex((x) => x.id === c.id) ?? 0
-    return [{ key: c.id, label: c.name, orderKey: idx, colorIndex: c.color }]
+    if (!c) return TOK_EMPTY_SELECT
+    return [{ key: c.id, label: c.name, orderKey: choiceIndex(bf, c.id), colorIndex: c.color }]
   }
 
   if (bf.type === 'multiselect') {
     const ids = Array.isArray(raw) ? raw : []
     const tokens: DimToken[] = []
-    for (const id of ids) {
-      const c = choiceOf(bf, id)
+    for (let i = 0; i < ids.length; i++) {
+      const c = choiceOf(bf, ids[i])
       if (!c) continue
-      const idx = bf.options.choices?.findIndex((x) => x.id === c.id) ?? 0
-      tokens.push({ key: c.id, label: c.name, orderKey: idx, colorIndex: c.color })
+      tokens.push({ key: c.id, label: c.name, orderKey: choiceIndex(bf, c.id), colorIndex: c.color })
     }
-    return tokens.length ? tokens : [{ key: '__empty', label: '未选择', orderKey: 999_999, colorIndex: 9 }]
+    return tokens.length ? tokens : TOK_EMPTY_SELECT
   }
 
   if (bf.type === 'checkbox') {
-    return raw
-      ? [{ key: 'true', label: '已勾选', orderKey: 0, colorIndex: 1 }]
-      : [{ key: 'false', label: '未勾选', orderKey: 1, colorIndex: 9 }]
+    return raw ? TOK_CHECK_TRUE : TOK_CHECK_FALSE
   }
 
   if (field.type === 'link') {
     const ids: string[] = Array.isArray(raw) ? raw : []
-    if (!ids.length) return [{ key: '__empty', label: '未关联', orderKey: '~~~~', colorIndex: 9 }]
+    if (!ids.length) return TOK_EMPTY_LINK
     return ids.map((id) => {
       const title = field.rt?.titles?.get(id) || id
       return { key: id, label: title, orderKey: title }
@@ -333,7 +387,7 @@ function extractDimensionTokens(r: Rec, field: Field | undefined, dateBucket: Ch
   }
 
   if (isEmptyValue(raw) && bf.type !== 'autonumber') {
-    return [{ key: '__empty', label: '未填写', orderKey: '~~~~', colorIndex: 9 }]
+    return TOK_EMPTY_TEXT
   }
 
   const text =
@@ -822,8 +876,8 @@ export function renderChartWidgetSvgHTML(res: ComputedChartResult): string {
   return `<svg viewBox="0 0 ${W} ${H}" class="bt-chart-svg">${grid}${bars}</svg>`
 }
 
-export function renderChartDashboardHTML(table: TableData, view: View): string {
-  const records = viewRecords(table, view)
+export function renderChartDashboardHTML(table: TableData, view: View, preFilteredRecords?: Rec[]): string {
+  const records = preFilteredRecords ?? viewRecords(table, view)
   const rawWidgets = view.config.charts?.length ? view.config.charts : generateStarterCharts(table)
   const cards = rawWidgets
     .map((w) => {

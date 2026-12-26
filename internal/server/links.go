@@ -213,8 +213,24 @@ type NodeRef struct {
 func (s *Server) findNodes(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at,
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	baseArgs := append([]any{cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...)
+	if q == "" {
+		rows, err = s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at,
+  CASE WHEN `+repoReadableSQL("rp")+` THEN 1 ELSE 0 END
+FROM nodes n JOIN repos rp ON rp.id = n.repo_id
+LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
+LEFT JOIN nodes tn ON tn.id = br.table_node_id
+WHERE n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
+  AND `+nodeReadableSQL("n", "rp")+`
+  AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
+ORDER BY n.updated_at DESC LIMIT 30`, baseArgs...)
+	} else {
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
+		rows, err = s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at,
   CASE WHEN `+repoReadableSQL("rp")+` THEN 1 ELSE 0 END
 FROM nodes n JOIN repos rp ON rp.id = n.repo_id
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
@@ -224,7 +240,8 @@ WHERE n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND rp.d
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
   AND lower(n.title) LIKE ? ESCAPE '\'
 ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`,
-		append(append([]any{cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...), "%"+esc+"%", esc+"%")...)
+			append(baseArgs, "%"+esc+"%", esc+"%")...)
+	}
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -306,9 +323,17 @@ JOIN nodes n ON n.id = l.src JOIN doc_contents c ON c.node_id = n.id WHERE l.dst
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if len(changed) == 0 {
+		return nil
+	}
+	stmtUpd, err := tx.Prepare(`UPDATE doc_contents SET markdown = ? WHERE node_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmtUpd.Close()
 	t := now()
 	for _, d := range changed {
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ? WHERE node_id = ?`, d.md, d.id); err != nil {
+		if _, err := stmtUpd.Exec(d.md, d.id); err != nil {
 			return err
 		}
 		if err := indexDoc(tx, d.id, d.title, d.md, t); err != nil {

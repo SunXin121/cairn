@@ -2,12 +2,12 @@ import { lazy, Suspense, useRef, type MouseEvent, type PointerEvent as ReactPoin
 import ErrorBoundary from '../components/ErrorBoundary'
 import { IconClose, IconExternal, IconSwap } from '../components/icons'
 import { cn, EmptyState, IconButton, Loading } from '../components/ui'
-import RepoHome from '../pages/RepoHome'
 import { normalizeSplitTarget, parseSplitRoute } from './workspaceState'
 import { PaneContext, useWorkspace } from './WorkspaceContext'
 
 const DocPage = lazy(() => import('../pages/DocPage'))
 const TablePage = lazy(() => import('../pages/TablePage'))
+const RepoHome = lazy(() => import('../pages/RepoHome'))
 
 export default function SplitWorkspace({ children }: { children: ReactNode }) {
   const ws = useWorkspace()

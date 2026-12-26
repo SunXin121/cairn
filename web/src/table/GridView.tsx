@@ -39,6 +39,7 @@ import {
   cellMatches,
   cellValue,
   choiceCollector,
+  choiceOf,
   defaultCondValue,
   displayText,
   filterOps,
@@ -49,18 +50,18 @@ import {
   parseText,
   ruleField,
   searchNeedle,
+  SelectionStatsAccumulator,
   summarizeParts,
-  summarizeSelection,
   summaryKinds,
+  viewRecordIndexMap,
   viewRecords,
-  viewWatchedFields,
   visibleFields,
   type GridRow,
   type SummaryPart,
 } from './engine'
 import { getDerivedTransition } from './compute'
 import { openFieldEditor } from './FieldEditor'
-import { choiceOps, orderIds, tableLookup, type CellChange, type TableModel } from './model'
+import { choiceOps, orderIds, type CellChange, type TableModel } from './model'
 import { palette, useGridTheme } from './theme'
 import type { Field, FieldType, Rec, SummaryKind, TableData, View } from './types'
 import { baseField, isComputed, isNumeric, rowHeightInfo } from './types'
@@ -147,79 +148,48 @@ export default function GridView({
   const cfg = view.config
   const recRowH = rowHeightInfo(cfg.rowHeight).px
   const fields = useMemo(() => visibleFields(table, view), [table, view])
-  const prevViewCache = useRef<{
-    table: TableData
-    view: View
-    records: Rec[]
-    indexById: Map<string, number>
-  } | null>(null)
-  const records = useMemo(() => {
-    const prev = prevViewCache.current
-    const trans = getDerivedTransition(table)
-    if (
-      prev &&
-      prev.view.id === view.id &&
-      prev.view.config === view.config &&
-      trans &&
-      trans.prev === prev.table &&
-      !trans.orderOrMembershipChanged &&
-      trans.changedFieldIds !== 'all'
-    ) {
-      const watched = viewWatchedFields(table, view)
-      let touchesFilter = watched.volatileFilter
-      let touchesSort = watched.volatileSort
-      if (!touchesFilter) {
-        for (const fid of trans.changedFieldIds) {
-          if (watched.filterFields.has(fid)) {
-            // If every edited record is already sticky, filter membership still cannot drop them;
-            // only non-sticky or previously filtered-out rows could enter if they changed.
-            touchesFilter = true
-            break
-          }
-        }
-      }
-      if (!touchesSort) {
-        for (const fid of trans.changedFieldIds) {
-          if (watched.sortFields.has(fid)) {
-            touchesSort = true
-            break
-          }
-        }
-      }
-      if (!touchesFilter && !touchesSort) {
-        // O(|changedRecIds|) in-place pointer substitution — skips full-table filter & O(N log N) Collator sort!
-        const lk = tableLookup(table)
-        const next = [...prev.records]
-        for (const id of trans.changedRecIds) {
-          const pos = prev.indexById.get(id)
-          const rec = lk.recById.get(id)
-          if (pos !== undefined && rec) next[pos] = rec
-        }
-        prevViewCache.current = { table, view, records: next, indexById: prev.indexById }
-        return next
-      }
-    }
-    const full = viewRecords(table, view, model.sticky)
-    prevViewCache.current = { table, view, records: full, indexById: new Map(full.map((r, i) => [r.id, i])) }
-    return full
-  }, [table, view, model])
+  const records = useMemo(() => viewRecords(table, view, model.sticky), [table, view, model])
+  const recIndexMap = useMemo(() => viewRecordIndexMap(table, view, records, model.sticky), [table, view, records, model])
   const collapsed = useMemo(() => new Set(cfg.collapsed ?? []), [cfg.collapsed])
-  const rows = useMemo(() => groupRows(table, records, cfg.groups ?? [], collapsed), [table, records, cfg.groups, collapsed])
-  const ordinal = useMemo(() => new Map(records.map((r, i) => [r.id, i + 1])), [records])
+  const hasGroups = (cfg.groups?.length ?? 0) > 0
+  const groupedRows = useMemo(
+    () => (hasGroups ? groupRows(table, records, cfg.groups!, collapsed) : null),
+    [hasGroups, table, records, cfg.groups, collapsed],
+  )
+  const rowCount = groupedRows ? groupedRows.length : records.length
   const recordIds = useMemo(() => records.map((r) => r.id), [records])
-  const recordIdSet = useMemo(() => new Set(recordIds), [recordIds])
 
   const [liveWidths, setLiveWidths] = useState<Record<string, number>>({})
   const [selection, setSelection] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() })
 
+  const recAt = useCallback(
+    (row: number): Rec | undefined => {
+      if (row < 0 || row >= rowCount) return undefined
+      if (!groupedRows) return records[row]
+      const r = groupedRows[row]
+      return r?.kind === 'record' ? r.rec : undefined
+    },
+    [groupedRows, records, rowCount],
+  )
+
+  const itemAt = useCallback(
+    (row: number): GridRow | undefined => {
+      if (row < 0 || row >= rowCount) return undefined
+      if (groupedRows) return groupedRows[row]
+      const rec = records[row]
+      return rec ? { kind: 'record', rec, depth: 0 } : undefined
+    },
+    [groupedRows, records, rowCount],
+  )
+
   const activeSelectionRow = selection.current?.cell?.[1]
   useEffect(() => {
     if (!onFocusRecord || activeSelectionRow === undefined || activeSelectionRow < 0) return
-    const item = rows[activeSelectionRow]
-    if (item && item.kind === 'record') {
-      onFocusRecord(item.rec.id, recordIds)
+    const rec = recAt(activeSelectionRow)
+    if (rec) {
+      onFocusRecord(rec.id, recordIds)
     }
-  }, [activeSelectionRow, onFocusRecord, rows, recordIds])
+  }, [activeSelectionRow, onFocusRecord, recAt, recordIds])
   const [dragId, setDragId] = useState<string | null>(null)
   const [hoveredRow, setHoveredRow] = useState<number>(-1)
   const prevHoverRef = useRef<number>(-1)
@@ -229,37 +199,39 @@ export default function GridView({
   const checkedSet = useMemo(() => {
     if (!checkedRaw.size) return checkedRaw
     const next = new Set<string>()
-    for (const id of checkedRaw) if (recordIdSet.has(id)) next.add(id)
+    for (const id of checkedRaw) if (recIndexMap.has(id)) next.add(id)
     return next
-  }, [checkedRaw, recordIdSet])
-  const checkedIds = useMemo(() => recordIds.filter((id) => checkedSet.has(id)), [recordIds, checkedSet])
+  }, [checkedRaw, recIndexMap])
+  const checkedIds = useMemo(() => (checkedSet.size ? recordIds.filter((id) => checkedSet.has(id)) : []), [recordIds, checkedSet])
   const checkedRecords = useMemo(() => (checkedSet.size ? records.filter((r) => checkedSet.has(r.id)) : []), [records, checkedSet])
   const summarySubset = checkedRecords.length >= 2
 
   const hasAddRow = !readOnly
-  const addRowIdx = hasAddRow ? rows.length : -1
-  const summaryRowIdx = rows.length + (hasAddRow ? 1 : 0)
+  const addRowIdx = hasAddRow ? rowCount : -1
+  const summaryRowIdx = rowCount + (hasAddRow ? 1 : 0)
   const total = summaryRowIdx + 1
 
-  // cumulative y offsets of rows 0..rows.length for exact variable-height drag-and-drop
+  // cumulative y offsets ONLY allocated when variable-height groups exist (O(1) arithmetic when ungrouped!)
   const rowOffsets = useMemo(() => {
-    const out = new Array<number>(rows.length + 1)
+    if (!groupedRows) return null
+    const out = new Array<number>(groupedRows.length + 1)
     let y = 0
-    for (let i = 0; i < rows.length; i++) {
+    for (let i = 0; i < groupedRows.length; i++) {
       out[i] = y
-      y += rows[i].kind === 'group' ? GROUP_ROW_H : recRowH
+      y += groupedRows[i].kind === 'group' ? GROUP_ROW_H : recRowH
     }
-    out[rows.length] = y
+    out[groupedRows.length] = y
     return out
-  }, [rows, recRowH])
+  }, [groupedRows, recRowH])
 
   const getRowHeight = useCallback(
     (r: number) => {
       if (r === summaryRowIdx) return SUMMARY_ROW_H
       if (r === addRowIdx) return ADD_ROW_H
-      return rows[r]?.kind === 'group' ? GROUP_ROW_H : recRowH
+      if (!groupedRows) return recRowH
+      return groupedRows[r]?.kind === 'group' ? GROUP_ROW_H : recRowH
     },
-    [rows, recRowH, addRowIdx, summaryRowIdx],
+    [groupedRows, recRowH, addRowIdx, summaryRowIdx],
   )
 
   // repaint attachment cells when any thumbnail finishes decoding
@@ -268,13 +240,14 @@ export default function GridView({
       const cells: { cell: Item }[] = []
       fields.forEach((f, fi) => {
         if (f.type !== 'attachment') return
-        rows.forEach((r, ri) => {
-          if (r.kind === 'record' && r.rec.data[f.id]?.length) cells.push({ cell: [fi + 1, ri] })
-        })
+        for (let ri = 0; ri < rowCount; ri++) {
+          const rec = recAt(ri)
+          if (rec && rec.data[f.id]?.length) cells.push({ cell: [fi + 1, ri] })
+        }
       })
       if (cells.length) ref.current?.updateCells(cells)
     })
-  }, [fields, rows])
+  }, [fields, rowCount, recAt])
 
   // repaint previous & current hovered row so full-row tint and index controls update immediately
   useEffect(() => {
@@ -416,10 +389,6 @@ export default function GridView({
   )
 
   const fieldAt = (col: number): Field | undefined => fields[col - 1]
-  const recAt = (row: number): Rec | undefined => {
-    const r = rows[row]
-    return r?.kind === 'record' ? r.rec : undefined
-  }
 
   const drawHeader: DrawHeaderCallback = useCallback(
     (args, drawContent) => {
@@ -510,12 +479,11 @@ export default function GridView({
           span: [0, fields.length],
         } as AddRowCell
       }
-      const item = rows[row]
-      if (!item) return empty
-      if (item.kind === 'group') {
+      const gItem = groupedRows ? groupedRows[row] : undefined
+      if (gItem?.kind === 'group') {
         if (showGroupSummary && col >= 2) {
           const f = fields[col - 1]
-          const sum = f ? getGroupSummary(f, item.records) : { label: '', value: '' }
+          const sum = f ? getGroupSummary(f, gItem.records) : { label: '', value: '' }
           return {
             kind: GridCellKind.Custom,
             data: { kind: 'qj-summary', label: sum.label, value: sum.value, editable: !readOnly },
@@ -526,34 +494,35 @@ export default function GridView({
             themeOverride: { bgCell: palette.groupBg },
           } as SummaryCell
         }
-        const f = item.field
-        const color = f.type === 'select' ? f.options.choices?.find((c) => c.id === item.key)?.color : undefined
+        const f = gItem.field
+        const color = f.type === 'select' ? choiceOf(f, gItem.key)?.color : undefined
         return {
           kind: GridCellKind.Custom,
           data: {
             kind: 'qj-group',
             fieldName: f.name,
-            label: groupLabel(f, item.key),
-            count: item.count,
-            depth: item.depth,
-            collapsed: item.collapsed,
+            label: groupLabel(f, gItem.key),
+            count: gItem.count,
+            depth: gItem.depth,
+            collapsed: gItem.collapsed,
             color,
             canAdd: !readOnly && !isComputed(f.type),
           },
-          copyData: groupLabel(f, item.key),
+          copyData: groupLabel(f, gItem.key),
           allowOverlay: false,
           readonly: true,
           cursor: 'pointer',
           span: [0, showGroupSummary ? 1 : fields.length],
         } as GroupCell
       }
-      const rec = item.rec
+      const rec = groupedRows ? (gItem?.kind === 'record' ? gItem.rec : undefined) : records[row]
+      if (!rec) return empty
       if (col === 0)
         return {
           kind: GridCellKind.Custom,
           data: {
             kind: 'qj-index',
-            n: ordinal.get(rec.id) ?? 0,
+            n: (recIndexMap.get(rec.id) ?? -1) + 1,
             grip: !readOnly,
             checked: checkedSet.has(rec.id),
             anyChecked: checkedSet.size > 0,
@@ -568,28 +537,36 @@ export default function GridView({
       const f = fields[col - 1]
       if (!f) return empty
       const cell = makeCell(model, f, rec, readOnly, recRowH > 42)
-      const key = rec.id + ':' + f.id
-      if (!matchKeys.has(key)) return cell
+      const key = matchKeys.size ? rec.id + ':' + f.id : ''
+      if (!key || !matchKeys.has(key)) return cell
       return { ...cell, themeOverride: { ...cell.themeOverride, bgCell: key === currentKey ? palette.searchCurrent : palette.searchHit } } as GridCell
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, fields, ordinal, summaries, summarySubset, showGroupSummary, getGroupSummary, readOnly, model, matchKeys, currentKey, summaryRowIdx, addRowIdx, checkedSet, hoveredRow, recRowH, theme],
+    [groupedRows, records, fields, recIndexMap, summaries, summarySubset, showGroupSummary, getGroupSummary, readOnly, model, matchKeys, currentKey, summaryRowIdx, addRowIdx, checkedSet, hoveredRow, recRowH, theme],
   )
 
   const getRowThemeOverride = useCallback(
     (row: number) => {
-      if (row >= rows.length) return undefined
-      const item = rows[row]
-      if (item?.kind === 'group') return { bgCell: palette.groupBg }
-      if (item?.kind === 'record') {
-        if (item.rec.id === dragId) return { bgCell: palette.groupBg, textDark: palette.muted }
-        if (checkedSet.has(item.rec.id)) return { bgCell: palette.rowSelected }
-        if (row === hoveredRow) return { bgCell: palette.rowHover }
+      if (row >= rowCount) return undefined
+      if (groupedRows) {
+        const item = groupedRows[row]
+        if (item?.kind === 'group') return { bgCell: palette.groupBg }
+        if (item?.kind === 'record') {
+          if (item.rec.id === dragId) return { bgCell: palette.groupBg, textDark: palette.muted }
+          if (checkedSet.has(item.rec.id)) return { bgCell: palette.rowSelected }
+          if (row === hoveredRow) return { bgCell: palette.rowHover }
+        }
+        return undefined
       }
+      const rec = records[row]
+      if (!rec) return undefined
+      if (rec.id === dragId) return { bgCell: palette.groupBg, textDark: palette.muted }
+      if (checkedSet.has(rec.id)) return { bgCell: palette.rowSelected }
+      if (row === hoveredRow) return { bgCell: palette.rowHover }
       return undefined
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, dragId, checkedSet, hoveredRow, theme],
+    [groupedRows, records, rowCount, dragId, checkedSet, hoveredRow, theme],
   )
 
   // ---------- editing ----------
@@ -624,19 +601,23 @@ export default function GridView({
       return true
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, fields, model, readOnly],
+    [recAt, fields, model, readOnly],
   )
 
   const onPaste = useCallback(
     (target: Item, values: readonly (readonly string[])[]) => {
       if (readOnly) return false
       const [col0, row0] = target
-      const targetRecs = rows.slice(row0).filter((r) => r.kind === 'record') as Extract<GridRow, { kind: 'record' }>[]
+      const targetRecs: Rec[] = []
+      for (let r = row0; r < rowCount && targetRecs.length < values.length; r++) {
+        const rec = recAt(r)
+        if (rec) targetRecs.push(rec)
+      }
       const col = choiceCollector(table.fields)
       const changes: CellChange[] = []
       const newRows: Record<string, any>[] = []
       values.forEach((line, i) => {
-        const rec = targetRecs[i]?.rec
+        const rec = targetRecs[i]
         const data: Record<string, any> = {}
         line.forEach((text, j) => {
           const f = fields[col0 + j - 1]
@@ -654,28 +635,58 @@ export default function GridView({
       })
       return false
     },
-    [rows, fields, table.fields, model, readOnly],
+    [rowCount, recAt, fields, table.fields, model, readOnly],
   )
 
-  /** Every (record, field) pair covered by the selection. */
-  const selectedCells = (sel: GridSelection): { rec: Rec; field: Field }[] => {
-    const out: { rec: Rec; field: Field }[] = []
-    const seen = new Set<string>()
-    const add = (row: number, col: number) => {
-      const rec = recAt(row)
-      const f = fieldAt(col)
-      if (!rec || !f) return
-      const k = rec.id + ':' + f.id
-      if (seen.has(k)) return
-      seen.add(k)
-      out.push({ rec, field: f })
-    }
-    const ranges: Rectangle[] = sel.current ? [sel.current.range, ...sel.current.rangeStack] : []
-    for (const r of ranges) for (let y = r.y; y < r.y + r.height; y++) for (let x = Math.max(1, r.x); x < r.x + r.width; x++) add(y, x)
-    for (const row of sel.rows) for (let x = 1; x <= fields.length; x++) add(row, x)
-    for (const c of sel.columns) for (let y = 0; y < rows.length; y++) add(y, c)
-    return out
-  }
+  /** Streams every unique (rec, field) pair in `sel` without materializing 3M `{ rec, field }` objects or 3M string keys! */
+  const forEachSelectedCell = useCallback(
+    (sel: GridSelection, visit: (rec: Rec, field: Field) => void) => {
+      const fLen = fields.length
+      if (!fLen || !rowCount) return
+      const singleRect = Boolean(sel.current && sel.current.rangeStack.length === 0 && sel.rows.length === 0 && sel.columns.length === 0)
+      if (singleRect && sel.current) {
+        const rg = sel.current.range
+        const x0 = Math.max(1, rg.x)
+        const x1 = Math.min(fLen, rg.x + rg.width - 1)
+        const y0 = Math.max(0, rg.y)
+        const y1 = Math.min(rowCount - 1, rg.y + rg.height - 1)
+        for (let x = x0; x <= x1; x++) {
+          const f = fields[x - 1]
+          if (!f) continue
+          for (let y = y0; y <= y1; y++) {
+            const rec = recAt(y)
+            if (rec) visit(rec, f)
+          }
+        }
+        return
+      }
+      // Compact Uint32Array bitset deduplication (~375 KB for 100k rows x 30 cols vs 300 MB Set<string>)
+      const totalBits = rowCount * fLen
+      const seen = new Uint32Array((totalBits + 31) >>> 5)
+      const markAndVisit = (row: number, col: number) => {
+        if (row < 0 || row >= rowCount || col < 1 || col > fLen) return
+        const bit = row * fLen + (col - 1)
+        const word = bit >>> 5
+        const mask = 1 << (bit & 31)
+        if (seen[word] & mask) return
+        seen[word] |= mask
+        const rec = recAt(row)
+        const f = fields[col - 1]
+        if (rec && f) visit(rec, f)
+      }
+      const ranges: Rectangle[] = sel.current ? [sel.current.range, ...sel.current.rangeStack] : []
+      for (const r of ranges) {
+        const y1 = Math.min(rowCount, r.y + r.height)
+        const x1 = Math.min(fLen + 1, r.x + r.width)
+        for (let y = Math.max(0, r.y); y < y1; y++) {
+          for (let x = Math.max(1, r.x); x < x1; x++) markAndVisit(y, x)
+        }
+      }
+      for (const row of sel.rows) for (let x = 1; x <= fLen; x++) markAndVisit(row, x)
+      for (const c of sel.columns) for (let y = 0; y < rowCount; y++) markAndVisit(y, c)
+    },
+    [fields, rowCount, recAt],
+  )
 
   const selectedRecordIds = (sel: GridSelection, fallbackRow?: number): string[] => {
     if (checkedIds.length > 0) {
@@ -684,8 +695,17 @@ export default function GridView({
     }
     const ids = new Set<string>()
     const ranges: Rectangle[] = sel.current ? [sel.current.range, ...sel.current.rangeStack] : []
-    for (const r of ranges) for (let y = r.y; y < r.y + r.height; y++) recAt(y) && ids.add(recAt(y)!.id)
-    for (const row of sel.rows) recAt(row) && ids.add(recAt(row)!.id)
+    for (const r of ranges) {
+      const y1 = Math.min(rowCount, r.y + r.height)
+      for (let y = Math.max(0, r.y); y < y1; y++) {
+        const rec = recAt(y)
+        if (rec) ids.add(rec.id)
+      }
+    }
+    for (const row of sel.rows) {
+      const rec = recAt(row)
+      if (rec) ids.add(rec.id)
+    }
     if (fallbackRow !== undefined && recAt(fallbackRow) && !ids.has(recAt(fallbackRow)!.id)) return [recAt(fallbackRow)!.id]
     return [...ids]
   }
@@ -695,8 +715,8 @@ export default function GridView({
       const next = new Set(prev)
       const willCheck = !next.has(recId)
       if (shiftKey && lastCheckedIdRef.current && lastCheckedIdRef.current !== recId) {
-        const a = recordIds.indexOf(lastCheckedIdRef.current)
-        const b = recordIds.indexOf(recId)
+        const a = recIndexMap.get(lastCheckedIdRef.current) ?? -1
+        const b = recIndexMap.get(recId) ?? -1
         if (a >= 0 && b >= 0) {
           const [lo, hi] = a < b ? [a, b] : [b, a]
           for (let i = lo; i <= hi; i++) willCheck ? next.add(recordIds[i]) : next.delete(recordIds[i])
@@ -713,15 +733,14 @@ export default function GridView({
   const onDelete = useCallback(
     (sel: GridSelection) => {
       if (readOnly) return false
-      model.setCells(
-        selectedCells(sel)
-          .filter((c) => !isComputed(c.field.type))
-          .map((c) => ({ rec: c.rec.id, field: c.field.id, value: undefined })),
-      )
+      const changes: CellChange[] = []
+      forEachSelectedCell(sel, (rec, f) => {
+        if (!isComputed(f.type)) changes.push({ rec: rec.id, field: f.id, value: undefined })
+      })
+      if (changes.length) model.setCells(changes)
       return false
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, fields, model, readOnly],
+    [forEachSelectedCell, model, readOnly],
   )
 
   // ---------- rows ----------
@@ -753,12 +772,31 @@ export default function GridView({
     return id
   }
 
+  const groupedRowsRef = useRef(groupedRows)
+  groupedRowsRef.current = groupedRows
+  const recordsRef = useRef(records)
+  recordsRef.current = records
+  const recIndexMapRef = useRef(recIndexMap)
+  recIndexMapRef.current = recIndexMap
+  const rowCountRef = useRef(rowCount)
+  rowCountRef.current = rowCount
+  const fieldsRef = useRef(fields)
+  fieldsRef.current = fields
+  const rowOffsetsRef = useRef(rowOffsets)
+  rowOffsetsRef.current = rowOffsets
+
+  const findGridRowByRecId = (id: string): number => {
+    const gr = groupedRowsRef.current
+    if (!gr) return recIndexMapRef.current.get(id) ?? -1
+    return gr.findIndex((r) => r.kind === 'record' && r.rec.id === id)
+  }
+
   const addAndFocus = (near?: Rec, above = false, focusCol = 1, startTyping = false) => {
     const id = insertRecord(near, above)
     const col = Math.max(1, Math.min(fieldsRef.current.length, focusCol))
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        const row = rowsRef.current.findIndex((r) => r.kind === 'record' && r.rec.id === id)
+        const row = findGridRowByRecId(id)
         if (row < 0) return
         ref.current?.scrollTo(col, row)
         setSelection(cellSelection(col, row))
@@ -773,12 +811,6 @@ export default function GridView({
       }),
     )
   }
-  const rowsRef = useRef(rows)
-  rowsRef.current = rows
-  const fieldsRef = useRef(fields)
-  fieldsRef.current = fields
-  const rowOffsetsRef = useRef(rowOffsets)
-  rowOffsetsRef.current = rowOffsets
 
   // jump to the current search match, expanding the groups it is collapsed in
   const jumpRef = useRef('')
@@ -787,7 +819,7 @@ export default function GridView({
   }, [currentKey])
   useEffect(() => {
     if (!current || jumpRef.current !== currentKey) return
-    const row = rows.findIndex((r) => r.kind === 'record' && r.rec.id === current.rec.id)
+    const row = groupedRows ? groupedRows.findIndex((r) => r.kind === 'record' && r.rec.id === current.rec.id) : (recIndexMap.get(current.rec.id) ?? -1)
     const col = fields.findIndex((f) => f.id === current.field.id) + 1
     if (col < 1) return
     if (row < 0) {
@@ -801,7 +833,7 @@ export default function GridView({
     ref.current?.scrollTo(col, row, 'both', 0, 0, { vAlign: 'center' })
     setSelection(cellSelection(col, row))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentKey, rows])
+  }, [currentKey, groupedRows, recIndexMap])
 
   const toggleGroup = (path: string) => {
     const s = new Set(collapsed)
@@ -851,7 +883,7 @@ export default function GridView({
         addAndFocus(records.at(-1), false, Math.max(1, col), true)
         return
       }
-      const item = rows[row]
+      const item = itemAt(row)
       if (!item) return
       if (item.kind === 'group') {
         if (showGroupSummary && col >= 2 && !readOnly) {
@@ -874,7 +906,7 @@ export default function GridView({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, records, fields, cfg.summary, showGroupSummary, openSummaryMenu, readOnly, recordIds, collapsed, summaryRowIdx, addRowIdx],
+    [itemAt, records, fields, cfg.summary, showGroupSummary, openSummaryMenu, readOnly, recordIds, collapsed, summaryRowIdx, addRowIdx],
   )
 
   const onCellActivated = useCallback(
@@ -883,16 +915,16 @@ export default function GridView({
       if (rec && col === 0) onOpenRecord(rec.id, recordIds)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, recordIds],
+    [recAt, recordIds],
   )
 
   const onCellContextMenu = useCallback(
     ([col, row]: Item, e: { bounds: Rectangle; localEventX: number; localEventY: number; preventDefault: () => void }) => {
       e.preventDefault()
       const at = { left: e.bounds.x + e.localEventX, right: e.bounds.x + e.localEventX, top: e.bounds.y + e.localEventY, bottom: e.bounds.y + e.localEventY }
-      const item = rows[row]
-      if (item?.kind === 'group') {
-        const allPaths = rows.filter((x): x is Extract<GridRow, { kind: 'group' }> => x.kind === 'group').map((x) => x.path)
+      const item = itemAt(row)
+      if (item?.kind === 'group' && groupedRows) {
+        const allPaths = groupedRows.filter((x): x is Extract<GridRow, { kind: 'group' }> => x.kind === 'group').map((x) => x.path)
         openMenu(
           at,
           [
@@ -953,7 +985,7 @@ export default function GridView({
       openMenu(at, items, { align: 'left', width: 184 })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, fields, selection, readOnly, recordIds, checkedIds, collapsed],
+    [itemAt, groupedRows, recAt, fields, selection, readOnly, recordIds, checkedIds, collapsed],
   )
 
   // ---------- row drag ----------
@@ -970,9 +1002,12 @@ export default function GridView({
     return { top, bottom: foot ? foot.y : top + height }
   }
 
-  const rowAtRelY = (relY: number, offsets: number[]): number => {
-    const n = offsets.length - 1
+  const totalRowsHeight = (offsets: number[] | null, n: number) => (offsets ? offsets[n] : n * recRowH)
+  const offsetAtGap = (offsets: number[] | null, gap: number) => (offsets ? offsets[gap] : gap * recRowH)
+
+  const rowAtRelY = (relY: number, offsets: number[] | null, n: number): number => {
     if (n <= 0 || relY <= 0) return 0
+    if (!offsets) return Math.min(n - 1, Math.floor(relY / recRowH))
     if (relY >= offsets[n]) return n - 1
     let lo = 0
     let hi = n - 1
@@ -985,26 +1020,34 @@ export default function GridView({
     return Math.min(lo, n - 1)
   }
 
+  const itemAtRef = (idx: number): GridRow | undefined => {
+    const gr = groupedRowsRef.current
+    if (gr) return gr[idx]
+    const r = recordsRef.current[idx]
+    return r ? { kind: 'record', rec: r, depth: 0 } : undefined
+  }
+
   const dropTarget = (clientY: number, rec: Rec): DropTarget | null => {
     const b0 = ref.current?.getBounds(0, 0)
     if (!b0) return null
-    const rs = rowsRef.current
+    const n = rowCountRef.current
     const offsets = rowOffsetsRef.current
-    if (!rs.length) return null
+    if (!n) return null
     const { top, bottom } = bodyRange()
     const relY = Math.max(top, Math.min(bottom - 1, clientY)) - b0.y
+    const totalH = totalRowsHeight(offsets, n)
     let gap: number
-    if (relY >= offsets[rs.length]) {
-      gap = rs.length
+    if (relY >= totalH) {
+      gap = n
     } else if (relY <= 0) {
       gap = 0
     } else {
-      const r = rowAtRelY(relY, offsets)
-      const mid = (offsets[r] + offsets[r + 1]) / 2
+      const r = rowAtRelY(relY, offsets, n)
+      const mid = (offsetAtGap(offsets, r) + offsetAtGap(offsets, r + 1)) / 2
       gap = relY < mid ? r : r + 1
     }
-    const above = rs[gap - 1]
-    const below = rs[gap]
+    const above = itemAtRef(gap - 1)
+    const below = itemAtRef(gap)
     const [anchor, place]: [Rec, 'before' | 'after'] | [undefined, undefined] =
       above?.kind === 'record' ? [above.rec, 'after'] : below?.kind === 'record' ? [below.rec, 'before'] : [undefined, undefined]
     if (!anchor) return null
@@ -1017,9 +1060,9 @@ export default function GridView({
       if (isComputed(f.type)) return null
       data[f.id] = v ?? null
     }
-    const from = rs.findIndex((x) => x.kind === 'record' && x.rec.id === rec.id)
+    const from = findGridRowByRecId(rec.id)
     if (anchor.id === rec.id || (!Object.keys(data).length && (gap === from || gap === from + 1))) return null
-    return { anchor, place, data, gap, y: b0.y + offsets[gap] }
+    return { anchor, place, data, gap, y: b0.y + offsetAtGap(offsets, gap) }
   }
 
   const startRowDrag = (rec: Rec, x0: number, y0: number) => {
@@ -1111,8 +1154,9 @@ export default function GridView({
     if (e.clientY < top || e.clientY >= bottom) return
     const relY = e.clientY - b0.y
     const offsets = rowOffsetsRef.current
-    if (relY < 0 || relY >= offsets[rowsRef.current.length]) return
-    const item = rowsRef.current[rowAtRelY(relY, offsets)]
+    const n = rowCountRef.current
+    if (relY < 0 || relY >= totalRowsHeight(offsets, n)) return
+    const item = itemAtRef(rowAtRelY(relY, offsets, n))
     if (item?.kind !== 'record') return
     e.preventDefault()
     e.stopPropagation()
@@ -1139,7 +1183,7 @@ export default function GridView({
       return
     }
     const { top, bottom } = bodyRange()
-    const endIdx = hasAddRow ? addRowIdx : rowsRef.current.length - 1
+    const endIdx = hasAddRow ? addRowIdx : rowCountRef.current - 1
     const last = endIdx >= 0 ? g.getBounds(0, endIdx) : undefined
     const rowsEnd = last ? last.y + last.height : top
     if (e.clientY <= rowsEnd || e.clientY >= bottom) return
@@ -1259,7 +1303,7 @@ export default function GridView({
 
   const openTyping = (col: number, row: number, b: Rectangle, initial: string) => {
     const el = typeRef.current
-    const item = rowsRef.current[row]
+    const item = itemAtRef(row)
     const rec = item?.kind === 'record' ? item.rec : undefined
     const f = fieldsRef.current[col - 1]
     if (!el || !rec || !f) return
@@ -1292,7 +1336,7 @@ export default function GridView({
     ref.current?.focus()
     if (move) {
       const c = Math.max(1, Math.min(fields.length, t.col + move[0]))
-      const r = Math.max(0, Math.min(rowsRef.current.length - 1, t.row + move[1]))
+      const r = Math.max(0, Math.min(rowCountRef.current - 1, t.row + move[1]))
       setSelection(cellSelection(c, r))
     }
   }
@@ -1364,8 +1408,23 @@ export default function GridView({
   }, [])
 
   // ---------- selection & batch bar actions ----------
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const selectionStats = useMemo(() => summarizeSelection(selectedCells(selection)), [selection, rows, fields])
+  const selectionStats = useMemo(() => {
+    // Quick exit when fewer than 2 cells can possibly be selected
+    if (!selection.current && selection.rows.length === 0 && selection.columns.length === 0) return []
+    if (
+      selection.current &&
+      selection.current.range.width <= 1 &&
+      selection.current.range.height <= 1 &&
+      selection.current.rangeStack.length === 0 &&
+      selection.rows.length === 0 &&
+      selection.columns.length === 0
+    ) {
+      return []
+    }
+    const acc = new SelectionStatsAccumulator()
+    forEachSelectedCell(selection, (rec, f) => acc.add(rec, f))
+    return acc.finish()
+  }, [selection, forEachSelectedCell])
 
   const openBatchSummary = (el: HTMLElement) => {
     openPopover(el, () => <BatchSummaryPopover fields={fields} records={checkedRecords} summaryCfg={cfg.summary} />, { width: 348, align: 'left' })

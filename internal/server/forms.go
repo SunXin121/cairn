@@ -31,54 +31,134 @@ var formWritableFieldTypes = map[string]bool{
 	"progress": true, "phone": true, "email": true,
 }
 
-// formRateLimiter enforces a per-(token, IP) sliding 60-second submission window.
+const maxFormRateEntries = 16384
+
+type formRateSlot struct {
+	key  string
+	hits []int64
+	prev int32
+	next int32
+}
+
+// formRateLimiter enforces a per-(token, IP) sliding 60-second submission window
+// using a fixed-capacity O(1) array-backed doubly-linked LRU (0 full-map scans, bounded RAM).
 type formRateLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]int64
+	mu    sync.Mutex
+	cap   int
+	index map[string]int32
+	slots []formRateSlot
+	head  int32 // MRU slot index (-1 when empty)
+	tail  int32 // LRU slot index (-1 when empty)
 }
 
 func newFormRateLimiter() *formRateLimiter {
-	return &formRateLimiter{hits: map[string][]int64{}}
+	return newFormRateLimiterWithCap(maxFormRateEntries)
+}
+
+func newFormRateLimiterWithCap(capacity int) *formRateLimiter {
+	if capacity <= 0 {
+		capacity = maxFormRateEntries
+	}
+	return &formRateLimiter{
+		cap:   capacity,
+		index: make(map[string]int32, min(capacity, 256)),
+		head:  -1,
+		tail:  -1,
+	}
+}
+
+func (l *formRateLimiter) pushHead(idx int32) {
+	l.slots[idx].prev = -1
+	l.slots[idx].next = l.head
+	if l.head != -1 {
+		l.slots[l.head].prev = idx
+	} else {
+		l.tail = idx
+	}
+	l.head = idx
+}
+
+func (l *formRateLimiter) moveToHead(idx int32) {
+	if l.head == idx {
+		return
+	}
+	p := l.slots[idx].prev
+	n := l.slots[idx].next
+	if p != -1 {
+		l.slots[p].next = n
+	}
+	if n != -1 {
+		l.slots[n].prev = p
+	} else {
+		l.tail = p
+	}
+	l.slots[idx].prev = -1
+	l.slots[idx].next = l.head
+	if l.head != -1 {
+		l.slots[l.head].prev = idx
+	}
+	l.head = idx
+	if l.tail == -1 {
+		l.tail = idx
+	}
+}
+
+func (l *formRateLimiter) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.slots)
 }
 
 func (l *formRateLimiter) allow(key string, limitPerMin int) bool {
+	return l.allowAt(key, limitPerMin, now())
+}
+
+func (l *formRateLimiter) allowAt(key string, limitPerMin int, nowMs int64) bool {
 	if limitPerMin <= 0 {
 		limitPerMin = defaultFormRateLimit
 	}
-	nowMs := now()
 	cutoff := nowMs - 60_000
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if len(l.hits) > 4096 {
-		for k, tsList := range l.hits {
-			kept := tsList[:0]
-			for _, ts := range tsList {
-				if ts > cutoff {
-					kept = append(kept, ts)
-				}
-			}
-			if len(kept) == 0 {
-				delete(l.hits, k)
-			} else {
-				l.hits[k] = kept
+	if idx, ok := l.index[key]; ok {
+		l.moveToHead(idx)
+		slot := &l.slots[idx]
+		kept := slot.hits[:0]
+		for _, ts := range slot.hits {
+			if ts > cutoff {
+				kept = append(kept, ts)
 			}
 		}
+		if len(kept) >= limitPerMin {
+			slot.hits = kept
+			return false
+		}
+		slot.hits = append(kept, nowMs)
+		return true
 	}
 
-	prev := l.hits[key]
-	kept := prev[:0]
-	for _, ts := range prev {
-		if ts > cutoff {
-			kept = append(kept, ts)
-		}
+	if len(l.slots) < l.cap {
+		idx := int32(len(l.slots))
+		l.slots = append(l.slots, formRateSlot{
+			key:  key,
+			hits: []int64{nowMs},
+			prev: -1,
+			next: -1,
+		})
+		l.index[key] = idx
+		l.pushHead(idx)
+		return true
 	}
-	if len(kept) >= limitPerMin {
-		l.hits[key] = kept
-		return false
-	}
-	l.hits[key] = append(kept, nowMs)
+
+	// Capacity full: evict LRU tail in O(1), reusing its backing timestamp slice.
+	victim := l.tail
+	delete(l.index, l.slots[victim].key)
+	l.slots[victim].key = key
+	l.slots[victim].hits = append(l.slots[victim].hits[:0], nowMs)
+	l.index[key] = victim
+	l.moveToHead(victim)
 	return true
 }
 
@@ -1188,6 +1268,9 @@ func (s *Server) submitPublicForm(w http.ResponseWriter, r *http.Request) {
 		if err := applyTableOp(tx, fm.TableID, createOp, ts, h, l); err != nil {
 			return err
 		}
+		if err := h.capTouchedHistory(); err != nil {
+			return err
+		}
 
 		// If the table has a default_template_id configured, initialize record_doc automatically!
 		var liveDefaultTpl string
@@ -1224,6 +1307,7 @@ func (s *Server) submitPublicForm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	invalidateTableCache(s.roDB(), fm.TableID)
 
 	s.emitTableOps(fm.TableID, fm.RepoID, newRev, "", "form", []tableOp{createOp}, recDocEvt)
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true})

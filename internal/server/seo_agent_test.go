@@ -137,6 +137,27 @@ func TestShareSEOAndMarkdown(t *testing.T) {
 	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") || !strings.Contains(mdDot, "## 环境要求") {
 		t.Fatalf(".md share endpoint failed: %d %v\n%s", code, hdr, mdDot)
 	}
+	// Streaming /s/{token}/llms-full.txt concatenates full repo docs and compresses when >= 1024 B
+	_, _ = e.do(e.admin, "POST", "/api/nodes", map[string]any{
+		"repo_id":  repoID,
+		"type":     "doc",
+		"title":    "大容量架构附录",
+		"markdown": strings.Repeat("高吞吐流式输出章节内容验证。\n", 80),
+	})
+	code, fullHdr, fullTxt := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+"/llms-full.txt", nil)
+	if code != 200 || !strings.Contains(fullTxt, "部署指南") || !strings.Contains(fullTxt, "大容量架构附录") {
+		t.Fatalf("streaming llms-full.txt failed: %d %v", code, fullHdr)
+	}
+	gzFullReq, _ := http.NewRequest(http.MethodGet, e.ts.URL+"/s/"+token+"/llms-full.txt", nil)
+	gzFullReq.Header.Set("Accept-Encoding", "gzip")
+	gzFullResp, err := visitor.Do(gzFullReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gzFullResp.Body.Close()
+	if gzFullResp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected >=1KB text/markdown llms-full.txt to compress with gzip, got %v", gzFullResp.Header)
+	}
 	code, hdr, mdBody := getWithHeaders(t, visitor, e.ts.URL+"/s/"+token+"/"+docID, map[string]string{"Accept": "text/markdown"})
 	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/markdown") {
 		t.Fatalf("markdown negotiation failed: %d %v", code, hdr)

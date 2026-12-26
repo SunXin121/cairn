@@ -14,15 +14,8 @@ export const isJikeWebCard = (card: Element): boolean => {
   return card.matches(JIKE_WEB_CARD_SELECTOR) && !!header && !!body && !body.contains(header) && header.closest(JIKE_WEB_CARD_SELECTOR) === card && body.closest(JIKE_WEB_CARD_SELECTOR) === card;
 };
 
-/** The Web site redirects signed-out post/feed requests to this login URL. */
-export const jikeLoginPost = (pageUrl: string): boolean => {
-  try {
-    const url=new URL(pageUrl);
-    if (url.origin !== "https://web.okjike.com" || url.pathname !== "/login" || url.searchParams.getAll("redirectURL").length !== 1) return false;
-    const redirect=new URL(url.searchParams.get("redirectURL")!,url.origin);
-    return redirect.origin === url.origin && (platformTarget(redirect.href)?.platform === "jike" || socialPlatform(redirect.href) === "jike");
-  } catch {return false;}
-};
+import { jikeLoginPost } from "./platform-target";
+export { jikeLoginPost } from "./platform-target";
 const pageData = (doc: Document): { post?: JikePost; posts?: JikePost[]; id?: string } => {
   try {
     const state=JSON.parse(doc.querySelector("#__NEXT_DATA__")?.textContent || "");

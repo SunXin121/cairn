@@ -5,7 +5,6 @@ import { transform } from 'esbuild'
 
 const extensionRoot = fileURLToPath(new URL('..', import.meta.url))
 const webSrcRoot = resolvePath(extensionRoot, 'vendor/edgeever/apps/web/src')
-const sharedSrcRoot = resolvePath(extensionRoot, 'vendor/edgeever/packages/shared/src')
 const harnessUrl = pathToFileURL(resolvePath(extensionRoot, 'tests/harness.mjs')).href
 
 const CANDIDATE_SUFFIXES = ['', '.ts', '.tsx', '.mjs', '.js', '.json', '/index.ts', '/index.tsx', '/index.js']
@@ -31,16 +30,6 @@ export async function resolve(specifier, context, nextResolve) {
 
   if (specifier.startsWith('@/')) {
     const found = probeFile(resolvePath(webSrcRoot, specifier.slice(2)))
-    if (found) return { url: pathToFileURL(found).href, shortCircuit: true }
-  }
-
-  if (specifier === '@edgeever/shared') {
-    const found = probeFile(resolvePath(sharedSrcRoot, 'index')) ?? probeFile(resolvePath(sharedSrcRoot, 'types'))
-    if (found) return { url: pathToFileURL(found).href, shortCircuit: true }
-  }
-
-  if (specifier.startsWith('@edgeever/shared/')) {
-    const found = probeFile(resolvePath(sharedSrcRoot, specifier.slice('@edgeever/shared/'.length)))
     if (found) return { url: pathToFileURL(found).href, shortCircuit: true }
   }
 

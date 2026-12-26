@@ -64,21 +64,24 @@ func loadNodeTagsBatch(q querier, ids []string) map[string][]string {
 	if len(ids) == 0 {
 		return out
 	}
-	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := q.Query(`SELECT node_id, tag FROM node_tags WHERE node_id IN (`+ph+`) ORDER BY tag`, args...)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var nid, tag string
-		if rows.Scan(&nid, &tag) == nil {
-			out[nid] = append(out[nid], tag)
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
 		}
+		rows, err := q.Query(`SELECT node_id, tag FROM node_tags WHERE node_id IN (`+ph+`) ORDER BY tag`, args...)
+		if err != nil {
+			return out
+		}
+		for rows.Next() {
+			var nid, tag string
+			if rows.Scan(&nid, &tag) == nil {
+				out[nid] = append(out[nid], tag)
+			}
+		}
+		rows.Close()
 	}
 	return out
 }
@@ -87,8 +90,16 @@ func replaceNodeTagsTx(tx *sql.Tx, nodeID string, tags []string) error {
 	if _, err := tx.Exec(`DELETE FROM node_tags WHERE node_id = ?`, nodeID); err != nil {
 		return err
 	}
+	if len(tags) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`INSERT INTO node_tags(node_id, tag) VALUES(?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for _, tag := range tags {
-		if _, err := tx.Exec(`INSERT INTO node_tags(node_id, tag) VALUES(?, ?)`, nodeID, tag); err != nil {
+		if _, err := stmt.Exec(nodeID, tag); err != nil {
 			return err
 		}
 	}
@@ -236,9 +247,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 			if err := initTable(tx, n.ID, n.CreatedAt); err != nil {
 				return err
 			}
-			// tables are found by title in search
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-				n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
+			if err := upsertDocFTS(tx, n.ID, tokenizeForFTS(n.Title), ""); err != nil {
 				return err
 			}
 		}
@@ -318,7 +327,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if in.Title != nil {
-			if _, err := tx.Exec(`UPDATE docs_fts SET title_seg = ? WHERE node_id = ?`, tokenizeForFTS(n.Title), id); err != nil {
+			if err := reindexNodeTitleTx(tx, id, n.Type, n.Title); err != nil {
 				return err
 			}
 		}
@@ -411,21 +420,20 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			for _, subID := range ids {
-				if subID != id {
-					if _, err := tx.Exec(`UPDATE nodes SET repo_id = ? WHERE id = ?`, targetRepo, subID); err != nil {
-						return err
-					}
+			for start := 0; start < len(ids); start += 500 {
+				chunk := ids[start:min(len(ids), start+500)]
+				ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+				args := make([]any, 0, 1+len(chunk))
+				args = append(args, targetRepo)
+				for _, subID := range chunk {
+					args = append(args, subID)
 				}
-				if _, err := tx.Exec(`UPDATE docs_fts SET repo_id = ? WHERE node_id = ?`, targetRepo, subID); err != nil {
+				if _, err := tx.Exec(`UPDATE nodes SET repo_id = ? WHERE id IN (`+ph+`)`, args...); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`UPDATE records_fts SET repo_id = ? WHERE table_id = ?`, targetRepo, subID); err != nil {
-					return err
-				}
-				if err := rewriteLinkRepo(tx, subID, oldRepo, targetRepo); err != nil {
-					return err
-				}
+			}
+			if err := rewriteLinksBatchRepo(tx, ids, oldRepo, targetRepo); err != nil {
+				return err
 			}
 			t := now()
 			if err := touchRepo(tx, oldRepo, t); err != nil {
@@ -449,38 +457,74 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 	ok(w)
 }
 
-func rewriteLinkRepo(tx *sql.Tx, nodeID, oldRepo, newRepo string) error {
-	if oldRepo == newRepo {
+func rewriteLinksBatchRepo(tx *sql.Tx, nodeIDs []string, oldRepo, newRepo string) error {
+	if oldRepo == newRepo || len(nodeIDs) == 0 {
 		return nil
 	}
-	re, err := regexp.Compile(`/r/` + regexp.QuoteMeta(oldRepo) + `/([dt])/` + regexp.QuoteMeta(nodeID) + `\b`)
+	movedSet := make(map[string]bool, len(nodeIDs))
+	for _, nid := range nodeIDs {
+		movedSet[nid] = true
+	}
+	re, err := regexp.Compile(`/r/` + regexp.QuoteMeta(oldRepo) + `/([dt])/([0-9a-z]+)\b`)
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT c.node_id, c.markdown FROM doc_links l JOIN doc_contents c ON c.node_id = l.src WHERE l.dst = ?`, nodeID)
-	if err != nil {
-		return err
-	}
+
+	seenSrc := map[string]bool{}
 	type patch struct{ id, md string }
 	var patches []patch
-	for rows.Next() {
-		var p patch
-		if err := rows.Scan(&p.id, &p.md); err != nil {
-			rows.Close()
+
+	for start := 0; start < len(nodeIDs); start += 500 {
+		chunk := nodeIDs[start:min(len(nodeIDs), start+500)]
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, nid := range chunk {
+			args[i] = nid
+		}
+		rows, err := tx.Query(`SELECT DISTINCT c.node_id, c.markdown
+FROM doc_links l
+JOIN doc_contents c ON c.node_id = l.src
+WHERE l.dst IN (`+ph+`)`, args...)
+		if err != nil {
 			return err
 		}
-		next := re.ReplaceAllString(p.md, `/r/`+newRepo+`/$1/`+nodeID)
-		if next != p.md {
-			patches = append(patches, patch{id: p.id, md: next})
+		for rows.Next() {
+			var srcID, md string
+			if err := rows.Scan(&srcID, &md); err != nil {
+				rows.Close()
+				return err
+			}
+			if seenSrc[srcID] {
+				continue
+			}
+			seenSrc[srcID] = true
+			next := re.ReplaceAllStringFunc(md, func(m string) string {
+				sub := re.FindStringSubmatch(m)
+				if len(sub) == 3 && movedSet[sub[2]] {
+					return `/r/` + newRepo + `/` + sub[1] + `/` + sub[2]
+				}
+				return m
+			})
+			if next != md {
+				patches = append(patches, patch{id: srcID, md: next})
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
 		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, p := range patches {
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ? WHERE node_id = ?`, p.md, p.id); err != nil {
+
+	if len(patches) > 0 {
+		stmt, err := tx.Prepare(`UPDATE doc_contents SET markdown = ? WHERE node_id = ?`)
+		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		for _, p := range patches {
+			if _, err := stmt.Exec(p.md, p.id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -591,15 +635,20 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 				recPairs = append(recPairs, rec.ID, nr)
 			}
 			recRemapper := strings.NewReplacer(append(replPairs, recPairs...)...)
-			for _, rec := range tbl.Records {
-				data := recRemapper.Replace(string(rec.Data))
-				if _, err := tx.Exec(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
-					recMap[rec.ID], copyNode.ID, rec.Seq, data, rec.Sort, t, t); err != nil {
+			if len(tbl.Records) > 0 {
+				recStmt, err := tx.Prepare(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`)
+				if err != nil {
 					return err
 				}
+				defer recStmt.Close()
+				for _, rec := range tbl.Records {
+					data := recRemapper.Replace(string(rec.Data))
+					if _, err := recStmt.Exec(recMap[rec.ID], copyNode.ID, rec.Seq, data, rec.Sort, t, t); err != nil {
+						return err
+					}
+				}
 			}
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-				copyNode.ID, copyNode.RepoID, tokenizeForFTS(copyNode.Title)); err != nil {
+			if err := upsertDocFTS(tx, copyNode.ID, tokenizeForFTS(copyNode.Title), ""); err != nil {
 				return err
 			}
 			if err := queueTableIndex(tx, copyNode.ID, t); err != nil {
@@ -774,17 +823,21 @@ func softDeleteNodeTx(tx *sql.Tx, id string) error {
 		return err
 	}
 	t := now()
-	for _, x := range ids {
-		if _, err := tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = ? WHERE id = ?`, t, boolInt(x == id), x); err != nil {
+	// Batch soft-delete in chunks of 500; trg_nodes_fts_softdel automatically cleans docs_fts, records_fts & bt_record_dirty.
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		updArgs := make([]any, 0, 2+len(chunk))
+		updArgs = append(updArgs, t, id)
+		delArgs := make([]any, len(chunk))
+		for i, x := range chunk {
+			updArgs = append(updArgs, x)
+			delArgs[i] = x
+		}
+		if _, err := tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE id IN (`+ph+`)`, updArgs...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ?`, x); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id = ?`, x); err != nil {
+		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id IN (`+ph+`)`, delArgs...); err != nil {
 			return err
 		}
 	}

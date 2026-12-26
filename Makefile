@@ -1,4 +1,4 @@
-.PHONY: build web server dev-server dev-web test lint clean
+.PHONY: build web server extension dev-server dev-web test lint clean
 
 build: web server
 
@@ -7,6 +7,9 @@ web:
 
 server:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o bin/qingjian ./cmd/qingjian
+
+extension:
+	cd extension && npm ci --no-audit --no-fund && npm run build
 
 # 开发：终端 1 运行 make dev-server，终端 2 运行 make dev-web，然后打开 http://localhost:5173
 dev-server:

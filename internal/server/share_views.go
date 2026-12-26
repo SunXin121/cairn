@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -76,12 +77,35 @@ WHERE n.deleted_at IS NULL AND d.markdown LIKE ? AND `+cond+` ORDER BY n.id`, ap
 // Apply that boundary before collecting computed-field dependencies. Tables exposed
 // only through a visible association retain the existing dependency-only projection.
 func (s *Server) restrictLinkedShare(sh *Share, linked map[string]*TableData) error {
+	if len(linked) == 0 {
+		return nil
+	}
+	// Snapshot the already-loaded TableData headers so we reuse their Records without
+	// calling loadTableData a second time, even if another entry in linked is restricted first.
+	orig := make(map[string]TableData, len(linked))
+	for id, tbl := range linked {
+		if tbl != nil {
+			orig[id] = *tbl
+		}
+	}
+
 	for _, table := range linked {
-		full, err := s.loadTableData(s.roDB(), table.ID)
+		if table == nil {
+			continue
+		}
+		// Only load schema + views (0 bt_records queried); reuse already-loaded table.Records!
+		schema, err := s.loadTableSchema(s.roDB(), table.ID)
 		if err != nil {
 			return err
 		}
-		view, restricted, err := s.sharedTableView(sh, full, "")
+		base := orig[table.ID]
+		cand := base
+		cand.Node = schema.Node
+		cand.Rev = schema.Rev
+		cand.Fields = schema.Fields
+		cand.Views = schema.Views
+
+		view, restricted, err := s.sharedTableView(sh, &cand, "")
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -89,13 +113,44 @@ func (s *Server) restrictLinkedShare(sh *Share, linked map[string]*TableData) er
 			return err
 		}
 		if restricted {
-			if subLinked := s.linkedTables(s.roDB(), full); len(subLinked) > 0 {
-				full.Linked = subLinked
+			cand.Records = slices.Clone(base.Records)
+			// Collect reachable linked tables for cand, reusing already-loaded entries from orig.
+			subLinked := map[string]*TableData{}
+			queue := []*TableData{&cand}
+			for len(queue) > 0 && len(subLinked) < maxLinkedTables {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, f := range cur.Fields {
+					if f.Type != "link" {
+						continue
+					}
+					subID := parseOpts(f.Options).Table
+					if subID == "" || subID == cand.ID || subLinked[subID] != nil {
+						continue
+					}
+					if existing, ok := orig[subID]; ok {
+						cp := existing
+						cp.Views = []View{}
+						subLinked[subID] = &cp
+						queue = append(queue, &cp)
+						continue
+					}
+					lt, lerr := s.loadTableData(s.roDB(), subID)
+					if lerr != nil {
+						continue
+					}
+					lt.Views = []View{}
+					subLinked[subID] = lt
+					queue = append(queue, lt)
+				}
 			}
-			if err := restrictShareView(full, view); err != nil {
+			if len(subLinked) > 0 {
+				cand.Linked = subLinked
+			}
+			if err := restrictShareView(&cand, view); err != nil {
 				return err
 			}
-			*table = *full
+			*table = cand
 		}
 	}
 	return nil

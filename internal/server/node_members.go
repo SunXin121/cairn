@@ -7,7 +7,275 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 )
+
+const maxCachedRepoTrees = 512
+
+type nodeGrant struct {
+	role           RepoRole
+	includeSubtree bool
+}
+
+type repoNodeMeta struct {
+	id       string
+	parentID string
+	typ      string
+	title    string
+}
+
+type repoTreeSnap struct {
+	repoID      string
+	ownerID     string
+	repoName    string
+	treeVer     int64
+	repoMembers map[string]RepoRole
+	nodes       []Node
+	metaByID    map[string]repoNodeMeta
+	directCount map[string]int
+	userGrants  map[string]map[string]nodeGrant
+}
+
+func (snap *repoTreeSnap) roleOf(userID string) RepoRole {
+	if snap == nil || userID == "" {
+		return RoleNone
+	}
+	if snap.ownerID == userID {
+		return RoleOwner
+	}
+	return snap.repoMembers[userID]
+}
+
+func (snap *repoTreeSnap) cloneNodes() []Node {
+	out := make([]Node, len(snap.nodes))
+	copy(out, snap.nodes)
+	return out
+}
+
+func (snap *repoTreeSnap) nodeAccess(nodeID, userID string) (NodeAccess, bool) {
+	meta, exists := snap.metaByID[nodeID]
+	if !exists {
+		return NodeAccess{}, false
+	}
+	repoRole := snap.roleOf(userID)
+	if repoRole == RoleOwner {
+		return NodeAccess{
+			EffectiveRole:    RoleOwner,
+			RepoRole:         RoleOwner,
+			CanManageMembers: true,
+			CanEditSubtree:   true,
+		}, true
+	}
+	eff := repoRole
+	canEditSub := repoRole.CanEdit()
+	grants := snap.userGrants[userID]
+	if len(grants) > 0 {
+		cur := meta
+		for depth := 0; depth < 32; depth++ {
+			if g, ok := grants[cur.id]; ok {
+				applies := depth == 0 || g.includeSubtree || (depth == 1 && meta.typ == "record_doc")
+				if applies {
+					eff = maxRepoRole(eff, g.role)
+					if g.role.CanEdit() && g.includeSubtree {
+						canEditSub = true
+					}
+				}
+			}
+			if cur.parentID == "" {
+				break
+			}
+			parent, ok := snap.metaByID[cur.parentID]
+			if !ok {
+				break
+			}
+			cur = parent
+		}
+	}
+	return NodeAccess{
+		EffectiveRole:    eff,
+		RepoRole:         repoRole,
+		CanManageMembers: false,
+		CanEditSubtree:   canEditSub,
+	}, true
+}
+
+type repoTreeCache struct {
+	mu         sync.RWMutex
+	dbPtr      *sql.DB
+	snaps      map[string]*repoTreeSnap
+	nodeToRepo map[string]string
+}
+
+func (c *repoTreeCache) clear() {
+	c.mu.Lock()
+	c.dbPtr = nil
+	clear(c.snaps)
+	clear(c.nodeToRepo)
+	c.mu.Unlock()
+}
+
+func (c *repoTreeCache) invalidate(repoID string) {
+	if repoID == "" {
+		c.clear()
+		return
+	}
+	c.mu.Lock()
+	delete(c.snaps, repoID)
+	c.mu.Unlock()
+}
+
+func (s *Server) getRepoTreeSnap(q querier, repoID string) (*repoTreeSnap, error) {
+	if repoID == "" {
+		return nil, sql.ErrNoRows
+	}
+	var ownerID, repoName string
+	var treeVer int64
+	if err := q.QueryRow(`SELECT owner_id, name, tree_ver FROM repos WHERE id = ? AND deleted_at IS NULL`, repoID).
+		Scan(&ownerID, &repoName, &treeVer); err != nil {
+		if errors.Is(err, sql.ErrNoRows) && s != nil {
+			s.treeCache.invalidate(repoID)
+		}
+		return nil, err
+	}
+
+	ro := s.roDB()
+	useCache := s != nil && s.db != nil && q == ro
+	if useCache {
+		s.treeCache.mu.RLock()
+		if s.treeCache.dbPtr == ro && s.treeCache.snaps != nil {
+			if hit := s.treeCache.snaps[repoID]; hit != nil && hit.treeVer == treeVer {
+				s.treeCache.mu.RUnlock()
+				return hit, nil
+			}
+		}
+		s.treeCache.mu.RUnlock()
+	}
+
+	snap := &repoTreeSnap{
+		repoID:      repoID,
+		ownerID:     ownerID,
+		repoName:    repoName,
+		treeVer:     treeVer,
+		repoMembers: map[string]RepoRole{},
+		nodes:       []Node{},
+		metaByID:    map[string]repoNodeMeta{},
+		directCount: map[string]int{},
+		userGrants:  map[string]map[string]nodeGrant{},
+	}
+
+	rmRows, err := q.Query(`SELECT user_id, role FROM repo_members WHERE repo_id = ?`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	for rmRows.Next() {
+		var uid, roleStr string
+		if rmRows.Scan(&uid, &roleStr) == nil {
+			snap.repoMembers[uid] = RepoRole(roleStr)
+		}
+	}
+	rmRows.Close()
+	if err := rmRows.Err(); err != nil {
+		return nil, err
+	}
+
+	nRows, err := q.Query(`SELECT id, repo_id, parent_id, type, title, icon, sort, created_at, updated_at
+FROM nodes WHERE repo_id = ? AND deleted_at IS NULL ORDER BY sort, created_at`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	idxByID := map[string]int{}
+	for nRows.Next() {
+		var n Node
+		if serr := nRows.Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &n.Sort, &n.CreatedAt, &n.UpdatedAt); serr != nil {
+			nRows.Close()
+			return nil, serr
+		}
+		pid := ""
+		if n.ParentID != nil {
+			pid = *n.ParentID
+		}
+		snap.metaByID[n.ID] = repoNodeMeta{id: n.ID, parentID: pid, typ: n.Type, title: n.Title}
+		if n.Type == "doc" || n.Type == "table" {
+			idxByID[n.ID] = len(snap.nodes)
+			snap.nodes = append(snap.nodes, n)
+		}
+	}
+	nRows.Close()
+	if err := nRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(snap.nodes) > 0 {
+		tagRows, terr := q.Query(`SELECT nt.node_id, nt.tag
+FROM node_tags nt
+JOIN nodes n ON n.id = nt.node_id
+WHERE n.repo_id = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL
+ORDER BY nt.tag`, repoID)
+		if terr != nil {
+			return nil, terr
+		}
+		for tagRows.Next() {
+			var nid, tag string
+			if tagRows.Scan(&nid, &tag) == nil {
+				if idx, ok := idxByID[nid]; ok {
+					snap.nodes[idx].Tags = append(snap.nodes[idx].Tags, tag)
+				}
+			}
+		}
+		tagRows.Close()
+		if err := tagRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	nmRows, err := q.Query(`SELECT nm.node_id, nm.user_id, nm.role, nm.include_subtree
+FROM node_members nm
+JOIN nodes n ON n.id = nm.node_id
+WHERE n.repo_id = ? AND n.deleted_at IS NULL`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	for nmRows.Next() {
+		var nid, uid, roleStr string
+		var inc int
+		if nmRows.Scan(&nid, &uid, &roleStr, &inc) == nil {
+			snap.directCount[nid]++
+			ug := snap.userGrants[uid]
+			if ug == nil {
+				ug = map[string]nodeGrant{}
+				snap.userGrants[uid] = ug
+			}
+			ug[nid] = nodeGrant{role: RepoRole(roleStr), includeSubtree: inc != 0}
+		}
+	}
+	nmRows.Close()
+	if err := nmRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if useCache {
+		s.treeCache.mu.Lock()
+		if s.treeCache.dbPtr != ro || s.treeCache.snaps == nil {
+			s.treeCache.dbPtr = ro
+			s.treeCache.snaps = map[string]*repoTreeSnap{}
+			s.treeCache.nodeToRepo = map[string]string{}
+		}
+		if len(s.treeCache.snaps) >= maxCachedRepoTrees {
+			clear(s.treeCache.snaps)
+			clear(s.treeCache.nodeToRepo)
+		}
+		s.treeCache.snaps[repoID] = snap
+		if len(s.treeCache.nodeToRepo) > 200_000 {
+			clear(s.treeCache.nodeToRepo)
+		}
+		for nid := range snap.metaByID {
+			s.treeCache.nodeToRepo[nid] = repoID
+		}
+		s.treeCache.mu.Unlock()
+	}
+
+	return snap, nil
+}
 
 func repoRoleRank(r RepoRole) int {
 	switch r {
@@ -29,11 +297,13 @@ func maxRepoRole(a, b RepoRole) RepoRole {
 	return b
 }
 
-// nodeReadableSQL evaluates whether userID can read nodeAlias (in repoAlias).
+// nodeReadableSQL evaluates whether userID can read nodeAlias (in repoAlias) using an
+// uncorrelated top-down subtree expansion materialized ONCE per SQL statement via nodes_parent
+// rather than running a 32-level correlated upward CTE per candidate row.
 // Always pair with nodeReadableArgs(userID) (4 arguments).
 func nodeReadableSQL(nodeAlias, repoAlias string) string {
-	return fmt.Sprintf(`(%s.owner_id = ? OR EXISTS(SELECT 1 FROM repo_members rm WHERE rm.repo_id = %s.id AND rm.user_id = ?) OR (EXISTS(SELECT 1 FROM node_members nm_chk JOIN nodes n_chk ON n_chk.id = nm_chk.node_id WHERE nm_chk.user_id = ? AND n_chk.repo_id = %s.id AND n_chk.deleted_at IS NULL) AND EXISTS(WITH RECURSIVE anc(id, parent_id, depth) AS (SELECT %s.id, %s.parent_id, 0 UNION ALL SELECT p.id, p.parent_id, anc.depth + 1 FROM anc JOIN nodes p ON p.id = anc.parent_id WHERE p.deleted_at IS NULL AND anc.depth < 32) SELECT 1 FROM anc JOIN node_members nm ON nm.node_id = anc.id WHERE nm.user_id = ? AND (anc.depth = 0 OR nm.include_subtree = 1 OR (anc.depth = 1 AND %s.type = 'record_doc')))))`,
-		repoAlias, repoAlias, repoAlias, nodeAlias, nodeAlias, nodeAlias)
+	return fmt.Sprintf(`(%s.owner_id = ? OR EXISTS(SELECT 1 FROM repo_members rm WHERE rm.repo_id = %s.id AND rm.user_id = ?) OR %s.id IN (WITH RECURSIVE readable_sub(id, inc, depth) AS (SELECT nm.node_id, nm.include_subtree, 0 FROM node_members nm JOIN nodes gn ON gn.id = nm.node_id WHERE nm.user_id = ? AND gn.deleted_at IS NULL UNION ALL SELECT c.id, rs.inc, rs.depth + 1 FROM readable_sub rs JOIN nodes c ON c.parent_id = rs.id WHERE c.deleted_at IS NULL AND rs.depth < 32 AND (rs.inc = 1 OR (rs.depth = 0 AND c.type = 'record_doc'))) SELECT id FROM readable_sub WHERE ? IS NOT NULL))`,
+		repoAlias, repoAlias, nodeAlias)
 }
 
 func nodeReadableArgs(userID string) []any {
@@ -59,6 +329,33 @@ func (s *Server) nodeAccessAlive(q querier, nodeID, userID string) NodeAccess {
 	if nodeID == "" || userID == "" {
 		return NodeAccess{}
 	}
+	ro := s.roDB()
+	if s != nil && s.db != nil && q == ro {
+		var hintedRepo string
+		s.treeCache.mu.RLock()
+		if s.treeCache.dbPtr == ro && s.treeCache.nodeToRepo != nil {
+			hintedRepo = s.treeCache.nodeToRepo[nodeID]
+		}
+		s.treeCache.mu.RUnlock()
+		if hintedRepo != "" {
+			if snap, err := s.getRepoTreeSnap(q, hintedRepo); err == nil && snap != nil {
+				if acc, ok := snap.nodeAccess(nodeID, userID); ok {
+					return acc
+				}
+			}
+		}
+		var repoID string
+		if err := q.QueryRow(`SELECT n.repo_id FROM nodes n JOIN repos r ON r.id = n.repo_id WHERE n.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, nodeID).Scan(&repoID); err != nil {
+			return NodeAccess{}
+		}
+		if snap, err := s.getRepoTreeSnap(q, repoID); err == nil && snap != nil {
+			if acc, ok := snap.nodeAccess(nodeID, userID); ok {
+				return acc
+			}
+		}
+		return NodeAccess{}
+	}
+
 	var (
 		repoID   string
 		nodeType string
@@ -220,6 +517,12 @@ func (s *Server) hasAnyNodeAccessInRepo(q querier, repoID, userID string) bool {
 	if repoID == "" || userID == "" {
 		return false
 	}
+	if s != nil && s.db != nil && q == s.roDB() {
+		if snap, err := s.getRepoTreeSnap(q, repoID); err == nil && snap != nil {
+			return len(snap.userGrants[userID]) > 0
+		}
+		return false
+	}
 	var ok int
 	err := q.QueryRow(`SELECT EXISTS(
   SELECT 1 FROM node_members nm
@@ -240,6 +543,79 @@ func (s *Server) nodeParentPathsForUser(q querier, ids []string, userID string) 
 	if len(ids) == 0 {
 		return out
 	}
+
+	if s != nil && s.db != nil && q == s.roDB() {
+		repoByNode := make(map[string]string, len(ids))
+		var missing []string
+		s.treeCache.mu.RLock()
+		if s.treeCache.dbPtr == q && s.treeCache.nodeToRepo != nil {
+			for _, id := range ids {
+				if rid := s.treeCache.nodeToRepo[id]; rid != "" {
+					repoByNode[id] = rid
+				} else {
+					missing = append(missing, id)
+				}
+			}
+		} else {
+			missing = ids
+		}
+		s.treeCache.mu.RUnlock()
+
+		if len(missing) > 0 {
+			ph := strings.TrimRight(strings.Repeat("?,", len(missing)), ",")
+			args := make([]any, len(missing))
+			for i, id := range missing {
+				args[i] = id
+			}
+			if rows, err := q.Query(`SELECT id, repo_id FROM nodes WHERE id IN (`+ph+`) AND deleted_at IS NULL`, args...); err == nil {
+				for rows.Next() {
+					var nid, rid string
+					if rows.Scan(&nid, &rid) == nil {
+						repoByNode[nid] = rid
+					}
+				}
+				rows.Close()
+			}
+		}
+
+		snaps := map[string]*repoTreeSnap{}
+		for _, id := range ids {
+			rid := repoByNode[id]
+			if rid == "" {
+				continue
+			}
+			snap, loaded := snaps[rid]
+			if !loaded {
+				snap, _ = s.getRepoTreeSnap(q, rid)
+				snaps[rid] = snap
+			}
+			if snap == nil {
+				continue
+			}
+			meta, ok := snap.metaByID[id]
+			if !ok || meta.parentID == "" {
+				continue
+			}
+			var parts []string
+			curPID := meta.parentID
+			for depth := 0; curPID != "" && depth < 16; depth++ {
+				pMeta, pok := snap.metaByID[curPID]
+				if !pok {
+					break
+				}
+				if acc, aok := snap.nodeAccess(pMeta.id, userID); aok && acc.EffectiveRole.CanRead() {
+					parts = append(parts, nodeDisplayTitle(pMeta.title, pMeta.typ))
+				}
+				curPID = pMeta.parentID
+			}
+			if len(parts) > 0 {
+				slices.Reverse(parts)
+				out[id] = strings.Join(parts, " / ")
+			}
+		}
+		return out
+	}
+
 	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
 	args := make([]any, len(ids))
 	for i, id := range ids {
@@ -296,13 +672,93 @@ ORDER BY anc.target_id, anc.depth DESC`, args...)
 // If userID only has node-level access in repoID, ONLY accessible nodes are returned and unreadable
 // parent_ids are rewritten to nil so private parent nodes are never leaked.
 func (s *Server) treeNodesForUser(q querier, repoID, userID string) ([]Node, error) {
+	if s != nil && s.db != nil && q == s.roDB() {
+		snap, err := s.getRepoTreeSnap(q, repoID)
+		if errors.Is(err, sql.ErrNoRows) || snap == nil {
+			return nil, errStatus(http.StatusNotFound, "知识库不存在")
+		} else if err != nil {
+			return nil, err
+		}
+		repoRole := snap.roleOf(userID)
+		hasFullRepo := repoRole.CanRead()
+		userGrants := snap.userGrants[userID]
+		if !hasFullRepo && len(userGrants) == 0 {
+			return nil, errStatus(http.StatusNotFound, "知识库不存在")
+		}
+		if len(snap.nodes) == 0 {
+			return []Node{}, nil
+		}
+
+		resolveSnapNode := func(n *Node) (eff RepoRole, canEditSub bool, hasDirect bool) {
+			if repoRole.IsOwner() {
+				return RoleOwner, true, snap.directCount[n.ID] > 0
+			}
+			eff = repoRole
+			canEditSub = repoRole.CanEdit()
+			if len(userGrants) == 0 {
+				return eff, canEditSub, false
+			}
+			curID := n.ID
+			for depth := 0; curID != "" && depth < 32; depth++ {
+				if g, ok := userGrants[curID]; ok {
+					if depth == 0 {
+						hasDirect = true
+						eff = maxRepoRole(eff, g.role)
+						if g.role.CanEdit() && g.includeSubtree {
+							canEditSub = true
+						}
+					} else if g.includeSubtree {
+						eff = maxRepoRole(eff, g.role)
+						if g.role.CanEdit() {
+							canEditSub = true
+						}
+					}
+				}
+				meta, ok := snap.metaByID[curID]
+				if !ok {
+					break
+				}
+				curID = meta.parentID
+			}
+			return eff, canEditSub, hasDirect
+		}
+
+		readableSet := make(map[string]bool, len(snap.nodes))
+		filtered := make([]Node, 0, len(snap.nodes))
+		for i := range snap.nodes {
+			eff, canEditSub, hasDirect := resolveSnapNode(&snap.nodes[i])
+			if !eff.CanRead() {
+				continue
+			}
+			cp := snap.nodes[i]
+			cp.Role = string(eff)
+			cp.CanManageMembers = repoRole.IsOwner()
+			cp.CanEditSubtree = canEditSub
+			cp.DirectCollab = hasDirect
+			if repoRole.IsOwner() {
+				cp.MemberCount = snap.directCount[cp.ID]
+			}
+			cp.RepoAccessible = hasFullRepo
+			readableSet[cp.ID] = true
+			filtered = append(filtered, cp)
+		}
+		if !hasFullRepo {
+			for i := range filtered {
+				if filtered[i].ParentID != nil && !readableSet[*filtered[i].ParentID] {
+					filtered[i].ParentID = nil
+				}
+			}
+		}
+		return filtered, nil
+	}
+
 	repoRole := s.repoRoleAlive(q, repoID, userID)
 	hasFullRepo := repoRole.CanRead()
 	if !hasFullRepo && !s.hasAnyNodeAccessInRepo(q, repoID, userID) {
 		return nil, errStatus(http.StatusNotFound, "知识库不存在")
 	}
 
-	all, err := s.treeNodes(repoID)
+	all, err := loadTreeNodesUncached(q, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +766,6 @@ func (s *Server) treeNodesForUser(q querier, repoID, userID string) ([]Node, err
 		return all, nil
 	}
 
-	// Load direct node_members in this repo (counts for owner; user's grants for role propagation).
 	directCount := map[string]int{}
 	if repoRole.IsOwner() {
 		cRows, cerr := q.Query(`SELECT nm.node_id, COUNT(*)
@@ -330,10 +785,6 @@ GROUP BY nm.node_id`, repoID)
 		}
 	}
 
-	type nodeGrant struct {
-		role           RepoRole
-		includeSubtree bool
-	}
 	userGrants := map[string]nodeGrant{}
 	if !repoRole.IsOwner() {
 		gRows, gerr := q.Query(`SELECT nm.node_id, nm.role, nm.include_subtree
@@ -501,8 +952,15 @@ ORDER BY rm.created_at ASC, u.username ASC`, n.RepoID)
 	}
 	rRows.Close()
 
-	// 2. Ancestor node_members with include_subtree = 1
+	// 2. Ancestor node_members with include_subtree = 1 (close cursor BEFORE resolving viewer readability)
 	if n.ParentID != nil && *n.ParentID != "" {
+		type rawAncMember struct {
+			ancID    string
+			ancTitle string
+			ancTyp   string
+			member   NodeMember
+		}
+		var ancList []rawAncMember
 		aRows, aerr := q.Query(`WITH RECURSIVE anc(id, parent_id, title, typ, depth) AS (
   SELECT id, parent_id, title, type, 1 FROM nodes WHERE id = ? AND deleted_at IS NULL
   UNION ALL
@@ -517,35 +975,46 @@ JOIN users u ON u.id = nm.user_id
 ORDER BY anc.depth DESC, nm.created_at ASC`, *n.ParentID)
 		if aerr == nil {
 			for aRows.Next() {
-				var ancID, ancTitle, ancTyp string
-				var m NodeMember
-				if aRows.Scan(&ancID, &ancTitle, &ancTyp, &m.UserID, &m.Username, &m.DisplayName, &m.Avatar, &m.Role, &m.CreatedAt) != nil {
-					continue
-				}
-				if m.DisplayName == "" {
-					m.DisplayName = m.Username
-				}
-				srcTitle := nodeDisplayTitle(ancTitle, ancTyp)
-				if viewerID != "" && !s.nodeRoleAlive(q, ancID, viewerID).CanRead() {
-					srcTitle = "上级页面"
-				}
-				if ex, exists := byUser[m.UserID]; exists {
-					if ex.Role != string(RoleOwner) && repoRoleRank(RepoRole(m.Role)) > repoRoleRank(RepoRole(ex.Role)) {
-						ex.Role = m.Role
-						ex.Source = "ancestor"
-						ex.SourceTitle = srcTitle
-					}
-				} else {
-					m.IncludeSubtree = true
-					m.Inherited = true
-					m.Source = "ancestor"
-					m.SourceTitle = srcTitle
-					cp := m
-					byUser[m.UserID] = &cp
-					order = append(order, m.UserID)
+				var rm rawAncMember
+				if aRows.Scan(&rm.ancID, &rm.ancTitle, &rm.ancTyp, &rm.member.UserID, &rm.member.Username, &rm.member.DisplayName, &rm.member.Avatar, &rm.member.Role, &rm.member.CreatedAt) == nil {
+					ancList = append(ancList, rm)
 				}
 			}
 			aRows.Close()
+		}
+
+		ancReadable := map[string]bool{}
+		for _, rm := range ancList {
+			m := rm.member
+			if m.DisplayName == "" {
+				m.DisplayName = m.Username
+			}
+			srcTitle := nodeDisplayTitle(rm.ancTitle, rm.ancTyp)
+			if viewerID != "" {
+				rd, seen := ancReadable[rm.ancID]
+				if !seen {
+					rd = s.nodeRoleAlive(q, rm.ancID, viewerID).CanRead()
+					ancReadable[rm.ancID] = rd
+				}
+				if !rd {
+					srcTitle = "上级页面"
+				}
+			}
+			if ex, exists := byUser[m.UserID]; exists {
+				if ex.Role != string(RoleOwner) && repoRoleRank(RepoRole(m.Role)) > repoRoleRank(RepoRole(ex.Role)) {
+					ex.Role = m.Role
+					ex.Source = "ancestor"
+					ex.SourceTitle = srcTitle
+				}
+			} else {
+				m.IncludeSubtree = true
+				m.Inherited = true
+				m.Source = "ancestor"
+				m.SourceTitle = srcTitle
+				cp := m
+				byUser[m.UserID] = &cp
+				order = append(order, m.UserID)
+			}
 		}
 	}
 
@@ -573,7 +1042,6 @@ ORDER BY nm.created_at ASC, u.username ASC`, n.ID)
 			if ex.Role == string(RoleOwner) {
 				continue
 			}
-			// Direct entry becomes editable in UI while effective role remains max(inherited, direct).
 			effRole := maxRepoRole(RepoRole(ex.Role), RepoRole(m.Role))
 			ex.DirectRole = m.Role
 			ex.Role = string(effRole)
@@ -809,24 +1277,15 @@ func (s *Server) removeNodeMember(w http.ResponseWriter, r *http.Request) {
 		if cnt, _ := res.RowsAffected(); cnt == 0 {
 			return errStatus(http.StatusNotFound, "页面协作者不存在")
 		}
-		// Clean up any pins in this repo that uid can no longer read after removal.
-		pRows, perr := tx.Query(`SELECT p.node_id FROM pins p JOIN nodes pn ON pn.id = p.node_id WHERE p.user_id = ? AND pn.repo_id = ?`, uid, n.RepoID)
-		if perr == nil {
-			var pinIDs []string
-			for pRows.Next() {
-				var pid string
-				if pRows.Scan(&pid) == nil {
-					pinIDs = append(pinIDs, pid)
-				}
-			}
-			pRows.Close()
-			for _, pid := range pinIDs {
-				if !s.nodeRoleAlive(tx, pid, uid).CanRead() {
-					_, _ = tx.Exec(`DELETE FROM pins WHERE user_id = ? AND node_id = ?`, uid, pid)
-				}
-			}
-		}
-		return nil
+		// Clean up any pins in this repo that uid can no longer read after removal in a single set-based DELETE.
+		_, err = tx.Exec(`DELETE FROM pins
+WHERE user_id = ? AND node_id IN (
+  SELECT pn.id FROM pins p
+  JOIN nodes pn ON pn.id = p.node_id
+  JOIN repos pr ON pr.id = pn.repo_id
+  WHERE p.user_id = ? AND pn.repo_id = ? AND NOT `+nodeReadableSQL("pn", "pr")+`
+)`, append([]any{uid, uid, n.RepoID}, nodeReadableArgs(uid)...)...)
+		return err
 	})
 	if err != nil {
 		writeError(w, err, r)
@@ -857,12 +1316,12 @@ ORDER BY n.updated_at DESC, nm.created_at DESC`, cur.ID, cur.ID)
 		return
 	}
 	type rawItem struct {
-		it     SharedNodeItem
-		dbRole RepoRole
+		it          SharedNodeItem
+		rawRepoName string
 	}
 	var rawList []rawItem
 	var nodeIDs []string
-	repoReadableCache := map[string]bool{}
+	snapsByRepo := map[string]*repoTreeSnap{}
 	for rows.Next() {
 		var it SharedNodeItem
 		var roleStr, rawRepoName string
@@ -876,10 +1335,11 @@ ORDER BY n.updated_at DESC, nm.created_at DESC`, cur.ID, cur.ID)
 			serverError(w, r, err)
 			return
 		}
+		_ = roleStr
 		it.IncludeSubtree = inc != 0
-		rawList = append(rawList, rawItem{it: it, dbRole: RepoRole(roleStr)})
+		rawList = append(rawList, rawItem{it: it, rawRepoName: rawRepoName})
 		nodeIDs = append(nodeIDs, it.ID)
-		repoReadableCache[it.RepoID] = false
+		snapsByRepo[it.RepoID] = nil
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -887,29 +1347,26 @@ ORDER BY n.updated_at DESC, nm.created_at DESC`, cur.ID, cur.ID)
 		return
 	}
 
-	// Re-read repo names only for repos where the user also has repo-level read access.
-	repoNames := map[string]string{}
-	for rid := range repoReadableCache {
-		if s.repoRoleAlive(s.roDB(), rid, cur.ID).CanRead() {
-			repoReadableCache[rid] = true
-			var rname string
-			_ = s.roDB().QueryRow(`SELECT name FROM repos WHERE id = ?`, rid).Scan(&rname)
-			repoNames[rid] = rname
-		}
+	for rid := range snapsByRepo {
+		snapsByRepo[rid], _ = s.getRepoTreeSnap(s.roDB(), rid)
 	}
 
 	tagsByID := loadNodeTagsBatch(s.roDB(), nodeIDs)
 	out := make([]SharedNodeItem, 0, len(rawList))
 	for _, entry := range rawList {
-		acc := s.nodeAccessAlive(s.roDB(), entry.it.ID, cur.ID)
-		if !acc.EffectiveRole.CanRead() {
+		snap := snapsByRepo[entry.it.RepoID]
+		if snap == nil {
+			continue
+		}
+		acc, ok := snap.nodeAccess(entry.it.ID, cur.ID)
+		if !ok || !acc.EffectiveRole.CanRead() {
 			continue
 		}
 		it := entry.it
 		it.Role = string(acc.EffectiveRole)
-		it.RepoAccessible = repoReadableCache[it.RepoID]
+		it.RepoAccessible = acc.RepoRole.CanRead()
 		if it.RepoAccessible {
-			it.RepoName = repoNames[it.RepoID]
+			it.RepoName = entry.rawRepoName
 		}
 		it.Tags = tagsByID[it.ID]
 		out = append(out, it)

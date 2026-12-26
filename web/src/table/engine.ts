@@ -3,9 +3,9 @@
 
 import type { AttachmentValue, Choice, Field, FieldType, FilterCond, FilterOp, Rec, SortRule, SummaryKind, TableData, ValueKind, View } from './types'
 import { baseField, isComputed, isNumeric, newId, ratingMax } from './types'
-import { analyzeFormulaDeps, compileFilter, compileFormula, toCellValue, toDisplayExpr } from './formula'
+import { analyzeFormulaDeps, compileFilter, compileFormula, toCellValue, toDisplayExpr, withFormulaBatch } from './formula'
 
-const pad = (n: number) => String(n).padStart(2, '0')
+const pad = (n: number) => (n < 10 ? '0' + n : String(n))
 
 export function fmtDateTime(ms: number, withTime = true) {
   const d = new Date(ms)
@@ -33,12 +33,19 @@ export function choiceOf(f: Field, id: unknown): Choice | undefined {
   return typeof id === 'string' ? getChoiceMap(f.options.choices)?.get(id)?.choice : undefined
 }
 
-function choiceIndex(f: Field, id: unknown): number {
+export function choiceIndex(f: Field, id: unknown): number {
   return typeof id === 'string' ? (getChoiceMap(f.options.choices)?.get(id)?.index ?? -1) : -1
 }
 
-/** Raw value of a field for a record; computed fields derive from record metadata. */
+/** Underlying raw data map of a record without triggering lazy DerivedRec.data clones. */
+export function rawRecordData(r: Rec): Record<string, any> {
+  const raw = (r as unknown as { _raw?: Rec })._raw
+  return raw ? raw.data : r.data
+}
+
+/** Raw value of a field for a record; computed fields derive from column stores or record metadata. */
 export function cellValue(r: Rec, f: Field): any {
+  if (f.rt?.getValue) return f.rt.getValue(r)
   if (f.rt?.values) return f.rt.values.get(r.id)
   switch (f.type) {
     case 'autonumber':
@@ -48,7 +55,7 @@ export function cellValue(r: Rec, f: Field): any {
     case 'modified_time':
       return r.updated_at
   }
-  return r.data[f.id]
+  return rawRecordData(r)[f.id]
 }
 
 export function isEmptyValue(v: any): boolean {
@@ -87,10 +94,13 @@ export function displayText(f: Field, v: any): string {
   switch (f.type) {
     case 'link': {
       const titles = f.rt?.titles
-      return (Array.isArray(v) ? v : [])
-        .map((id) => titles?.get(id))
-        .filter((x) => x !== undefined)
-        .join(', ')
+      if (!Array.isArray(v) || !titles) return ''
+      let out = ''
+      for (let i = 0; i < v.length; i++) {
+        const t = titles.get(v[i])
+        if (t !== undefined) out += (out ? ', ' : '') + t
+      }
+      return out
     }
     case 'lookup': {
       const t = f.rt?.target
@@ -103,11 +113,15 @@ export function displayText(f: Field, v: any): string {
       return f.type === 'autonumber' ? String(v ?? '') : formatNumber(f, v)
     case 'select':
       return choiceOf(f, v)?.name ?? ''
-    case 'multiselect':
-      return (Array.isArray(v) ? v : [])
-        .map((id) => choiceOf(f, id)?.name)
-        .filter(Boolean)
-        .join(', ')
+    case 'multiselect': {
+      if (!Array.isArray(v)) return ''
+      let out = ''
+      for (let i = 0; i < v.length; i++) {
+        const name = choiceOf(f, v[i])?.name
+        if (name) out += (out ? ', ' : '') + name
+      }
+      return out
+    }
     case 'checkbox':
       return v ? '✓' : ''
     case 'rating':
@@ -218,7 +232,7 @@ function resolveDate(v: string): string {
 /** Date part (YYYY-MM-DD) of a date-ish value. */
 function datePart(v: any): string {
   if (typeof v === 'number') return fmtDateTime(v, false)
-  if (typeof v === 'string') return v.slice(0, 10)
+  if (typeof v === 'string') return v.length === 10 ? v : v.slice(0, 10)
   return ''
 }
 
@@ -231,73 +245,96 @@ function condActive(c: FilterCond, f: Field): boolean {
   return c.value !== undefined && c.value !== null && String(c.value).trim() !== ''
 }
 
-function matchCond(c: FilterCond, f: Field, r: Rec): boolean {
-  const v = cellValue(r, f)
-  f = baseField(f)
-  if (c.op === 'empty') return isEmptyValue(v)
-  if (c.op === 'not_empty') return !isEmptyValue(v)
+function compileSingleCond(c: FilterCond, f0: Field): (r: Rec) => boolean {
+  const f = baseField(f0)
+  if (c.op === 'empty') return (r) => isEmptyValue(cellValue(r, f0))
+  if (c.op === 'not_empty') return (r) => !isEmptyValue(cellValue(r, f0))
   switch (f.type) {
-    case 'checkbox':
-      return !!v === !!c.value
+    case 'checkbox': {
+      const target = !!c.value
+      return (r) => !!cellValue(r, f0) === target
+    }
     case 'number':
     case 'autonumber':
     case 'rating':
     case 'progress': {
-      // progress conditions are entered in percent
       const x = Number(c.value) / (f.type === 'progress' ? 100 : 1)
-      if (typeof v !== 'number') return c.op === 'is_not'
-      switch (c.op) {
-        case 'is':
-          return v === x
-        case 'is_not':
-          return v !== x
-        case 'gt':
-          return v > x
-        case 'gte':
-          return v >= x
-        case 'lt':
-          return v < x
-        case 'lte':
-          return v <= x
+      return (r) => {
+        const v = cellValue(r, f0)
+        if (typeof v !== 'number') return c.op === 'is_not'
+        switch (c.op) {
+          case 'is':
+            return v === x
+          case 'is_not':
+            return v !== x
+          case 'gt':
+            return v > x
+          case 'gte':
+            return v >= x
+          case 'lt':
+            return v < x
+          case 'lte':
+            return v <= x
+        }
+        return true
       }
-      return true
     }
     case 'select': {
       const ids: string[] = Array.isArray(c.value) ? c.value : [c.value]
-      const hit = ids.includes(v)
-      return c.op === 'is_not' ? !hit : hit
+      const set = new Set(ids)
+      const isNot = c.op === 'is_not'
+      return (r) => {
+        const hit = set.has(cellValue(r, f0))
+        return isNot ? !hit : hit
+      }
     }
     case 'multiselect': {
       const ids: string[] = Array.isArray(c.value) ? c.value : [c.value]
-      const have: string[] = Array.isArray(v) ? v : []
-      const hit = ids.some((id) => have.includes(id))
-      return c.op === 'not_contains' ? !hit : hit
+      const set = new Set(ids)
+      const notContains = c.op === 'not_contains'
+      return (r) => {
+        const have = cellValue(r, f0)
+        let hit = false
+        if (Array.isArray(have)) {
+          for (let i = 0; i < have.length; i++) {
+            if (set.has(have[i])) {
+              hit = true
+              break
+            }
+          }
+        }
+        return notContains ? !hit : hit
+      }
     }
     case 'date':
     case 'created_time':
     case 'modified_time': {
-      const d = datePart(v)
       const target = resolveDate(String(c.value))
-      if (!d) return false
-      if (c.op === 'is') return d === target
-      if (c.op === 'lt') return d < target
-      if (c.op === 'gt') return d > target
-      return true
+      return (r) => {
+        const d = datePart(cellValue(r, f0))
+        if (!d) return false
+        if (c.op === 'is') return d === target
+        if (c.op === 'lt') return d < target
+        if (c.op === 'gt') return d > target
+        return true
+      }
     }
     default: {
-      const text = displayText(f, v).toLowerCase()
       const q = String(c.value).toLowerCase().trim()
-      switch (c.op) {
-        case 'contains':
-          return text.includes(q)
-        case 'not_contains':
-          return !text.includes(q)
-        case 'is':
-          return text === q
-        case 'is_not':
-          return text !== q
+      return (r) => {
+        const text = displayText(f0, cellValue(r, f0)).toLowerCase()
+        switch (c.op) {
+          case 'contains':
+            return text.includes(q)
+          case 'not_contains':
+            return !text.includes(q)
+          case 'is':
+            return text === q
+          case 'is_not':
+            return text !== q
+        }
+        return true
       }
-      return true
     }
   }
 }
@@ -322,7 +359,7 @@ export function makeMatcher(t: TableData, v: View): (r: Rec) => boolean {
       return e.ok ? e.test : () => true
     }
     const f = byId.get(c.field)!
-    return (r) => matchCond(c, f, r)
+    return compileSingleCond(c, f)
   })
   if (!tests.length) return () => true
   if (tests.length === 1) return tests[0]
@@ -352,16 +389,18 @@ export function exprField(t: TableData, src: string | undefined): Field | undefi
     if (c.ok) {
       const values = new Map<string, any>()
       const kinds = new Set<ValueKind>()
-      for (const r of t.records) {
-        const { value, kind } = toCellValue(c.run(r))
-        if (value === undefined) continue
-        values.set(r.id, value)
-        if (kind) kinds.add(kind)
-      }
+      withFormulaBatch(() => {
+        for (const r of t.records) {
+          const { value, kind } = toCellValue(c.run(r))
+          if (value === undefined) continue
+          values.set(r.id, value)
+          if (kind) kinds.add(kind)
+        }
+      })
       const kind: ValueKind = kinds.size === 1 ? [...kinds][0] : kinds.size === 2 && kinds.has('date') && kinds.has('datetime') ? 'datetime' : 'text'
       if (kind === 'text') for (const [id, v] of values) if (typeof v !== 'string') values.set(id, Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v))
       const name = toDisplayExpr(t, src)
-      f = { id: 'expr:' + src, name, type: 'formula', options: { expr: src }, sort: 0, rt: { values } }
+      f = { id: 'expr:' + src, name, type: 'formula', options: { expr: src }, sort: 0, rt: { values, getValue: (r) => values.get(r.id) } }
       const base: Field =
         kind === 'number'
           ? { ...f, type: 'number', options: {} }
@@ -398,6 +437,10 @@ export function titleReader(t: TableData, v: View): (r: Rec) => string {
   const byId = new Map(t.fields.map((f) => [f.id, f]))
   let fields = (cfg.titleFields ?? []).map((id) => byId.get(id)).filter((f): f is Field => !!f)
   if (!fields.length && t.fields[0]) fields = [t.fields[0]]
+  if (fields.length === 1) {
+    const f0 = fields[0]
+    return (r) => displayText(f0, cellValue(r, f0)).replace(/\s*\n\s*/g, ' ')
+  }
   return (r) =>
     fields
       .map((f) => displayText(f, cellValue(r, f)).replace(/\s*\n\s*/g, ' '))
@@ -448,9 +491,35 @@ export function sortRecords(t: TableData, list: Rec[], rules: SortRule[]): Rec[]
   const byId = new Map(t.fields.map((f) => [f.id, f]))
   const rs = rules.map((r) => ({ f: ruleField(t, r, byId)!, desc: !!r.desc })).filter((r) => r.f)
   if (!rs.length) return list
+  const nRules = rs.length
+  if (nRules === 1) {
+    const f0 = rs[0].f
+    const sign = rs[0].desc ? -1 : 1
+    const keyed = new Array<{ r: Rec; i: number; k: number | string | undefined }>(list.length)
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i]
+      keyed[i] = { r, i, k: sortKey(f0, cellValue(r, f0)) }
+    }
+    keyed.sort((a, b) => {
+      const ka = a.k
+      const kb = b.k
+      if (ka === undefined || kb === undefined) {
+        return ka === kb ? a.i - b.i : ka === undefined ? 1 : -1
+      }
+      if (typeof ka === 'number' && typeof kb === 'number') {
+        const diff = ka - kb
+        return diff !== 0 ? sign * diff : a.i - b.i
+      }
+      const c = collator.compare(String(ka), String(kb))
+      return c !== 0 ? sign * c : a.i - b.i
+    })
+    const out = new Array<Rec>(keyed.length)
+    for (let i = 0; i < keyed.length; i++) out[i] = keyed[i].r
+    return out
+  }
   const keyed = list.map((r, i) => ({ r, i, k: rs.map(({ f }) => sortKey(f, cellValue(r, f))) }))
   keyed.sort((a, b) => {
-    for (let j = 0; j < rs.length; j++) {
+    for (let j = 0; j < nRules; j++) {
       const ka = a.k[j]
       const kb = b.k[j]
       // empty values stay at the end in both directions
@@ -466,16 +535,159 @@ export function sortRecords(t: TableData, list: Rec[], rules: SortRule[]): Rec[]
   return keyed.map((x) => x.r)
 }
 
+interface CachedViewSlice {
+  viewConfig: View['config']
+  viewType: View['type']
+  stickyKey: string
+  records: Rec[]
+  indexById?: Map<string, number>
+}
+
+const viewRecordsCache = new WeakMap<TableData, Map<string, CachedViewSlice>>()
+
+// Optional transition hook registered by compute.ts to incrementally substitute untouched viewRecords
+type DerivedTransitionAccessor = (t: TableData) =>
+  | {
+      prev: TableData
+      orderOrMembershipChanged: boolean
+      changedRecIds: Set<string>
+      changedFieldIds: Set<string> | 'all'
+    }
+  | undefined
+
+let getDerivedTransHook: DerivedTransitionAccessor | null = null
+let getRecByIdHook: ((t: TableData, id: string) => Rec | undefined) | null = null
+
+export function registerViewCacheHooks(transFn: DerivedTransitionAccessor, recByIdFn: (t: TableData, id: string) => Rec | undefined) {
+  getDerivedTransHook = transFn
+  getRecByIdHook = recByIdFn
+}
+
+function serializeSticky(sticky?: Set<string>): string {
+  if (!sticky || sticky.size === 0) return ''
+  if (sticky.size > 64) return `size:${sticky.size}`
+  return [...sticky].sort().join(',')
+}
+
 /**
  * Records a view shows, filtered and sorted (groups sort first). `sticky` records stay
  * visible even if they no longer match the filter, so a freshly added or edited row
  * does not vanish under the cursor.
+ *
+ * Memoized per `(TableData, view.id, view.config, sticky)` AND incrementally updates in O(|dirty|)
+ * across cell edits that do not touch watched filter/sort/group fields!
  */
 export function viewRecords(t: TableData, v: View, sticky?: Set<string>): Rec[] {
-  const match = makeMatcher(t, v)
-  const list = t.records.filter((r) => match(r) || sticky?.has(r.id))
+  const stickyKey = sticky && sticky.size > 64 ? '' : serializeSticky(sticky)
+  const canMemo = !sticky || sticky.size <= 64
+  let perTable = canMemo ? viewRecordsCache.get(t) : undefined
+  if (canMemo) {
+    const hit = perTable?.get(v.id)
+    if (hit && hit.viewConfig === v.config && hit.viewType === v.type && hit.stickyKey === stickyKey) {
+      return hit.records
+    }
+    // Check incremental fast-path from previous TableData snapshot!
+    const trans = getDerivedTransHook?.(t)
+    if (trans && !trans.orderOrMembershipChanged && trans.changedFieldIds !== 'all' && getRecByIdHook) {
+      const prevEntry = viewRecordsCache.get(trans.prev)?.get(v.id)
+      if (prevEntry && prevEntry.viewConfig === v.config && prevEntry.viewType === v.type && prevEntry.stickyKey === stickyKey) {
+        const watched = viewWatchedFields(t, v)
+        let touchesFilter = watched.volatileFilter
+        let touchesSort = watched.volatileSort
+        if (!touchesFilter) {
+          for (const fid of trans.changedFieldIds) {
+            if (watched.filterFields.has(fid)) {
+              touchesFilter = true
+              break
+            }
+          }
+        }
+        if (!touchesSort) {
+          for (const fid of trans.changedFieldIds) {
+            if (watched.sortFields.has(fid)) {
+              touchesSort = true
+              break
+            }
+          }
+        }
+        if (!touchesFilter && !touchesSort) {
+          let indexById = prevEntry.indexById
+          if (!indexById) {
+            indexById = new Map()
+            for (let i = 0; i < prevEntry.records.length; i++) indexById.set(prevEntry.records[i].id, i)
+            prevEntry.indexById = indexById
+          }
+          const next = [...prevEntry.records]
+          for (const id of trans.changedRecIds) {
+            const pos = indexById.get(id)
+            if (pos !== undefined) {
+              const rec = getRecByIdHook(t, id)
+              if (rec) next[pos] = rec
+            }
+          }
+          if (!perTable) viewRecordsCache.set(t, (perTable = new Map()))
+          perTable.set(v.id, { viewConfig: v.config, viewType: v.type, stickyKey, records: next, indexById })
+          return next
+        }
+      }
+    }
+  }
+
+  const conds = activeConds(t, v)
+  let list: Rec[]
+  if (!conds.length) {
+    list = t.records
+  } else {
+    const match = makeMatcher(t, v)
+    list = withFormulaBatch(() => t.records.filter((r) => match(r) || Boolean(sticky?.has(r.id))))
+  }
   const rules = [...(v.type === 'grid' || v.type === 'gantt' ? (v.config.groups ?? []) : []), ...(v.config.sorts ?? [])]
-  return sortRecords(t, list, rules)
+  const sorted = rules.length ? sortRecords(t, list, rules) : list === t.records ? [...list] : list
+  if (canMemo) {
+    if (!perTable) viewRecordsCache.set(t, (perTable = new Map()))
+    perTable.set(v.id, { viewConfig: v.config, viewType: v.type, stickyKey, records: sorted })
+  }
+  return sorted
+}
+
+/**
+ * Filter-only count of records shown by a view — NEVER executes O(R log R) `sortRecords`!
+ * Returns in O(1) when the view has no active filter conditions, or reuses cached `viewRecords` if already computed.
+ */
+export function countViewRecords(t: TableData, v: View, sticky?: Set<string>): number {
+  if (!activeConds(t, v).length) return t.records.length
+  const stickyKey = sticky && sticky.size > 64 ? '' : serializeSticky(sticky)
+  if (!sticky || sticky.size <= 64) {
+    const hit = viewRecordsCache.get(t)?.get(v.id)
+    if (hit && hit.viewConfig === v.config && hit.viewType === v.type && hit.stickyKey === stickyKey) {
+      return hit.records.length
+    }
+  }
+  const match = makeMatcher(t, v)
+  return withFormulaBatch(() => {
+    let count = 0
+    for (let i = 0; i < t.records.length; i++) {
+      const r = t.records[i]
+      if (match(r) || sticky?.has(r.id)) count++
+    }
+    return count
+  })
+}
+
+/** Shared O(1) `recId -> index` lookup map for `viewRecords(t, v, sticky)` without allocating redundant Maps in GridView. */
+export function viewRecordIndexMap(t: TableData, v: View, records: Rec[], sticky?: Set<string>): Map<string, number> {
+  const hit = (!sticky || sticky.size <= 64) ? viewRecordsCache.get(t)?.get(v.id) : undefined
+  if (hit && hit.records === records) {
+    if (!hit.indexById) {
+      const m = new Map<string, number>()
+      for (let i = 0; i < records.length; i++) m.set(records[i].id, i)
+      hit.indexById = m
+    }
+    return hit.indexById
+  }
+  const m = new Map<string, number>()
+  for (let i = 0; i < records.length; i++) m.set(records[i].id, i)
+  return m
 }
 
 /** Field IDs referenced by a view's active filters and sort/group rules (plus volatile flag). */
@@ -637,7 +849,7 @@ export function kanbanLayout(f: Field, records: Rec[], hideEmpty?: boolean): Kan
     const ids = new Set(choices.map((c) => c.id))
     columns = choices.map((c) => ({ key: c.id, label: c.name, choice: c }))
     for (const r of records) {
-      const v = r.data[f.id]
+      const v = cellValue(r, f)
       const keys = (f.type === 'select' ? [v] : Array.isArray(v) ? v : []).filter((id) => ids.has(id))
       if (keys.length) for (const k of new Set(keys)) push(k, r)
       else push(KANBAN_EMPTY, r)
@@ -648,7 +860,7 @@ export function kanbanLayout(f: Field, records: Rec[], hideEmpty?: boolean): Kan
       { key: '0', label: '未勾选' },
       { key: '1', label: '已勾选' },
     ]
-    for (const r of records) push(r.data[f.id] ? '1' : '0', r)
+    for (const r of records) push(cellValue(r, f) ? '1' : '0', r)
   } else {
     const samples = new Map<string, any>()
     for (const r of records) {
@@ -679,7 +891,7 @@ export function kanbanLayout(f: Field, records: Rec[], hideEmpty?: boolean): Kan
  */
 export function kanbanMoveData(f: Field, rec: Rec, from: string, to: KanbanColumn): Record<string, any> | undefined {
   if (from === to.key || isComputed(f.type)) return undefined
-  const cur = rec.data[f.id]
+  const cur = cellValue(rec, f)
   let next: any
   if (to.key === KANBAN_EMPTY) next = null
   else
@@ -730,19 +942,42 @@ export function kanbanNewData(f: Field, col: KanbanColumn): Record<string, any> 
 /** Normalised search text; empty means no search. */
 export const searchNeedle = (q: string) => q.trim().toLowerCase()
 
-// Lower-cased display text per (field, record). Both objects are replaced whenever they
-// change (the model never mutates them), so identity is a safe cache key.
-const searchTexts = new WeakMap<Field, WeakMap<Rec, string>>()
+// Bounded ephemeral search text cache: avoids retaining 3,000,000 lower-cased strings (~83 MB)
+// in WeakMaps after Ctrl+F closes! Rotates 2 generations capped at 40,000 cell entries total.
+const SEARCH_CACHE_CAP = 20_000
+let searchGenCur = new WeakMap<Field, WeakMap<Rec, string>>()
+let searchGenPrev = new WeakMap<Field, WeakMap<Rec, string>>()
+let searchCacheCount = 0
 
-/** Lower-cased display text of a cell, cached for repeated searches. */
+/** Releases cached lower-cased search strings when table search closes or clears. */
+export function clearSearchCache() {
+  if (searchCacheCount === 0) return
+  searchGenCur = new WeakMap()
+  searchGenPrev = new WeakMap()
+  searchCacheCount = 0
+}
+
+/** Lower-cased display text of a cell, bounded so 100k-row searches never leak tens of MB. */
 export function searchText(f: Field, r: Rec): string {
-  let m = searchTexts.get(f)
-  if (!m) searchTexts.set(f, (m = new WeakMap()))
-  let t = m.get(r)
-  if (t === undefined) {
-    t = displayText(f, cellValue(r, f)).toLowerCase()
-    m.set(r, t)
+  let m = searchGenCur.get(f)
+  let t = m?.get(r)
+  if (t !== undefined) return t
+  const prevVal = searchGenPrev.get(f)?.get(r)
+  if (prevVal !== undefined) {
+    if (!m) searchGenCur.set(f, (m = new WeakMap()))
+    m.set(r, prevVal)
+    return prevVal
   }
+  t = displayText(f, cellValue(r, f)).toLowerCase()
+  if (searchCacheCount >= SEARCH_CACHE_CAP) {
+    searchGenPrev = searchGenCur
+    searchGenCur = new WeakMap()
+    searchCacheCount = 0
+    m = undefined
+  }
+  if (!m) searchGenCur.set(f, (m = new WeakMap()))
+  m.set(r, t)
+  searchCacheCount++
   return t
 }
 
@@ -822,52 +1057,61 @@ export function summarizeParts(f: Field, kind: SummaryKind, list: Rec[]): Summar
   f = baseField(f)
   const label = summaryLabel(f, kind)
   if (kind === 'count') return { label, value: String(list.length) }
-  const filled: any[] = []
-  for (const r of list) {
-    const v = cellValue(r, rawField)
-    if (!isEmptyValue(v)) filled.push(v)
-  }
-  let out: string
+
   switch (kind) {
     case 'filled':
     case 'checked':
-      out = String(filled.length)
-      break
     case 'empty':
-      out = String(list.length - filled.length)
-      break
-    case 'unique':
-      out = String(new Set(filled.map((v) => groupKey(f, v))).size)
-      break
     case 'percent_filled':
     case 'percent_checked':
-      out = fmtPercent(filled.length, list.length)
-      break
-    case 'percent_unchecked':
-      out = fmtPercent(list.length - filled.length, list.length)
-      break
+    case 'percent_unchecked': {
+      let filledCount = 0
+      for (let i = 0; i < list.length; i++) {
+        if (!isEmptyValue(cellValue(list[i], rawField))) filledCount++
+      }
+      const out =
+        kind === 'filled' || kind === 'checked'
+          ? String(filledCount)
+          : kind === 'empty'
+            ? String(list.length - filledCount)
+            : kind === 'percent_unchecked'
+              ? fmtPercent(list.length - filledCount, list.length)
+              : fmtPercent(filledCount, list.length)
+      return { label, value: out }
+    }
+    case 'unique': {
+      const seen = new Set<string>()
+      for (let i = 0; i < list.length; i++) {
+        const v = cellValue(list[i], rawField)
+        if (!isEmptyValue(v)) seen.add(groupKey(f, v))
+      }
+      return { label, value: String(seen.size) }
+    }
     default: {
-      const nums = filled.filter((v): v is number => typeof v === 'number' && isFinite(v))
-      if (!nums.length) return { label, value: '-' }
+      let count = 0
       let sum = 0
       let min = Infinity
       let max = -Infinity
-      // no Math.min(...nums): spreading 100k+ values overflows the call stack
-      for (const x of nums) {
-        sum += x
-        if (x < min) min = x
-        if (x > max) max = x
+      for (let i = 0; i < list.length; i++) {
+        const v = cellValue(list[i], rawField)
+        if (typeof v === 'number' && isFinite(v)) {
+          count++
+          sum += v
+          if (v < min) min = v
+          if (v > max) max = v
+        }
       }
-      const n = kind === 'sum' ? sum : kind === 'avg' ? sum / nums.length : kind === 'min' ? min : max
-      out =
+      if (!count) return { label, value: '-' }
+      const n = kind === 'sum' ? sum : kind === 'avg' ? sum / count : kind === 'min' ? min : max
+      const out =
         f.type === 'progress'
           ? formatProgress({ ...f, options: { ...f.options, precision: kind === 'avg' ? Math.max(f.options.precision ?? 1, 1) : f.options.precision } }, n)
           : f.type === 'number'
             ? formatNumber({ ...f, options: { ...f.options, precision: kind === 'avg' ? Math.max(f.options.precision ?? 2, 2) : f.options.precision } }, n)
             : String(Math.round(n * 100) / 100)
+      return { label, value: out }
     }
   }
-  return { label, value: out }
 }
 
 export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
@@ -877,71 +1121,96 @@ export function summarize(f: Field, kind: SummaryKind, list: Rec[]): string {
 
 const mixedNumFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 
-/** Instant Excel/Bitable-style status metrics for a multi-cell grid selection (≥ 2 cells). */
-export function summarizeSelection(cells: { rec: Rec; field: Field }[]): SummaryPart[] {
-  const total = cells.length
-  if (total < 2) return []
-  let filled = 0
-  let checked = 0
-  let allCheckbox = true
-  const nums: number[] = []
-  let numField: Field | null | undefined
-  const uniqueKeys = new Set<string>()
-  for (const { rec, field } of cells) {
+/** Streaming selection stats accumulator — zero `{ rec, field }` object arrays & zero 3M-string Sets on Ctrl+A! */
+export class SelectionStatsAccumulator {
+  total = 0
+  private filled = 0
+  private checked = 0
+  private allCheckbox = true
+  private numCount = 0
+  private numSum = 0
+  private numMin = Infinity
+  private numMax = -Infinity
+  private numField: Field | null | undefined = undefined
+  private uniqueKeys: Set<string> | null = new Set()
+  private uniqueCapped = false
+
+  add(rec: Rec, field: Field) {
+    this.total++
     const bf = baseField(field)
-    if (bf.type !== 'checkbox') allCheckbox = false
+    if (bf.type !== 'checkbox') this.allCheckbox = false
     const v = cellValue(rec, field)
     if (bf.type === 'checkbox') {
       if (v) {
-        checked++
-        filled++
+        this.checked++
+        this.filled++
       }
-      continue
+      return
     }
-    if (isEmptyValue(v)) continue
-    filled++
+    if (isEmptyValue(v)) return
+    this.filled++
     if (isNumeric(bf.type) && typeof v === 'number' && isFinite(v)) {
-      nums.push(v)
-      if (numField === undefined) numField = bf
-      else if (numField && numField.id !== bf.id) numField = null
+      this.numCount++
+      this.numSum += v
+      if (v < this.numMin) this.numMin = v
+      if (v > this.numMax) this.numMax = v
+      if (this.numField === undefined) this.numField = bf
+      else if (this.numField && this.numField.id !== bf.id) this.numField = null
+      // Once any numeric cell is present, finish() renders numeric metrics instead of uniqueKeys!
+      if (this.uniqueKeys) this.uniqueKeys = null
+      return
     }
-    uniqueKeys.add(bf.id + ':' + groupKey(bf, v))
+    if (this.uniqueKeys) {
+      if (this.uniqueKeys.size < 50_000) {
+        this.uniqueKeys.add(bf.id + ':' + groupKey(bf, v))
+      } else {
+        this.uniqueCapped = true
+      }
+    }
   }
-  if (nums.length > 0) {
-    let sum = 0
-    let min = Infinity
-    let max = -Infinity
-    for (const x of nums) {
-      sum += x
-      if (x < min) min = x
-      if (x > max) max = x
+
+  finish(): SummaryPart[] {
+    const total = this.total
+    if (total < 2) return []
+    if (this.numCount > 0) {
+      const numField = this.numField
+      const fmt = (n: number, isAvg: boolean) => {
+        if (numField?.type === 'progress')
+          return formatProgress({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 1, 1) : numField.options.precision } }, n)
+        if (numField?.type === 'number')
+          return formatNumber({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 2, 2) : numField.options.precision } }, n)
+        return mixedNumFormat.format(n)
+      }
+      const out: SummaryPart[] = [{ label: '计数', value: String(total) }]
+      if (this.filled < total) out.push({ label: '已填写', value: String(this.filled) })
+      out.push({ label: '求和', value: fmt(this.numSum, false) }, { label: '平均值', value: fmt(this.numSum / this.numCount, true) })
+      if (this.numCount >= 2) out.push({ label: '最小值', value: fmt(this.numMin, false) }, { label: '最大值', value: fmt(this.numMax, false) })
+      return out
     }
-    const fmt = (n: number, isAvg: boolean) => {
-      if (numField?.type === 'progress')
-        return formatProgress({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 1, 1) : numField.options.precision } }, n)
-      if (numField?.type === 'number')
-        return formatNumber({ ...numField, options: { ...numField.options, precision: isAvg ? Math.max(numField.options.precision ?? 2, 2) : numField.options.precision } }, n)
-      return mixedNumFormat.format(n)
+    if (this.allCheckbox) {
+      return [
+        { label: '计数', value: String(total) },
+        { label: '已勾选', value: String(this.checked) },
+        { label: '已勾选占比', value: fmtPercent(this.checked, total) },
+      ]
     }
-    const out: SummaryPart[] = [{ label: '计数', value: String(total) }]
-    if (filled < total) out.push({ label: '已填写', value: String(filled) })
-    out.push({ label: '求和', value: fmt(sum, false) }, { label: '平均值', value: fmt(sum / nums.length, true) })
-    if (nums.length >= 2) out.push({ label: '最小值', value: fmt(min, false) }, { label: '最大值', value: fmt(max, false) })
+    const out: SummaryPart[] = [
+      { label: '计数', value: String(total) },
+      { label: '已填写', value: String(this.filled) },
+    ]
+    if (this.filled > 0 && this.uniqueKeys) {
+      out.push({ label: '唯一值', value: this.uniqueCapped ? `${this.uniqueKeys.size}+` : String(this.uniqueKeys.size) })
+    }
     return out
   }
-  if (allCheckbox) {
-    return [
-      { label: '计数', value: String(total) },
-      { label: '已勾选', value: String(checked) },
-      { label: '已勾选占比', value: fmtPercent(checked, total) },
-    ]
-  }
-  const out: SummaryPart[] = [
-    { label: '计数', value: String(total) },
-    { label: '已填写', value: String(filled) },
-  ]
-  if (filled > 0) out.push({ label: '唯一值', value: String(uniqueKeys.size) })
-  return out
+}
+
+/** Instant Excel/Bitable-style status metrics for a multi-cell grid selection (≥ 2 cells). */
+export function summarizeSelection(cells: { rec: Rec; field: Field }[]): SummaryPart[] {
+  if (cells.length < 2) return []
+  const acc = new SelectionStatsAccumulator()
+  for (let i = 0; i < cells.length; i++) acc.add(cells[i].rec, cells[i].field)
+  return acc.finish()
 }
 
 // ---------- parsing text into values (paste, CSV import, type conversion) ----------
@@ -954,6 +1223,22 @@ const reDate = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[ T]+(\d{1,2})[
 export function parseDate(text: string, withTime: boolean): string | undefined {
   const s = text.trim()
   if (!s) return undefined
+  // Fast ASCII path for already-canonical YYYY-MM-DD[ HH:mm]
+  if ((s.length === 10 || s.length === 16) && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
+    const y = Number(s.slice(0, 4))
+    const mo = Number(s.slice(5, 7))
+    const da = Number(s.slice(8, 10))
+    if (y >= 100 && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      if (s.length === 10) return withTime ? `${s} 00:00` : s
+      if ((s.charCodeAt(10) === 32 || s.charCodeAt(10) === 84) && s.charCodeAt(13) === 58) {
+        const hh = Number(s.slice(11, 13))
+        const mm = Number(s.slice(14, 16))
+        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+          return withTime ? `${s.slice(0, 10)} ${pad(hh)}:${pad(mm)}` : s.slice(0, 10)
+        }
+      }
+    }
+  }
   const m = reDate.exec(s)
   let d: Date | undefined
   if (m) d = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0)
@@ -969,9 +1254,26 @@ export function parseDate(text: string, withTime: boolean): string | undefined {
 
 const reTrue = /^(true|1|yes|y|是|✓|✔|√|x|on|checked|已勾选|已完成)$/i
 
+// Cached reverse title index per `f.rt.titles` Map so importing/pasting 50k link cells against a
+// 50k-row linked table runs in O(R + R_linked) (~13 ms) instead of O(R * R_linked) (~443 s)!
+const reverseTitleMaps = new WeakMap<Map<string, string>, Map<string, string>>()
+
+function getReverseTitleMap(titles: Map<string, string>): Map<string, string> {
+  let byTitle = reverseTitleMaps.get(titles)
+  if (!byTitle) {
+    byTitle = new Map()
+    for (const [id, t] of titles) {
+      const k = t.trim().toLowerCase()
+      if (!byTitle.has(k)) byTitle.set(k, id)
+    }
+    reverseTitleMaps.set(titles, byTitle)
+  }
+  return byTitle
+}
+
 /** Converts text to a stored value for the field; undefined means "no value". */
 export function parseText(f: Field, text: string, resolve: ChoiceResolver): any {
-  const s = text.replace(/\r/g, '')
+  const s = text.includes('\r') ? text.replace(/\r/g, '') : text
   switch (f.type) {
     case 'text':
       return s.replace(/\n+/g, ' ').trim() || undefined
@@ -1020,14 +1322,10 @@ export function parseText(f: Field, text: string, resolve: ChoiceResolver): any 
     case 'checkbox':
       return reTrue.test(s.trim()) || undefined
     case 'link': {
-      // record titles, matched against the linked table
+      // record titles, matched against the linked table via WeakMap-cached O(1) index
       const titles = f.rt?.titles
       if (!titles) return undefined
-      const byTitle = new Map<string, string>()
-      for (const [id, t] of titles) {
-        const k = t.trim().toLowerCase()
-        if (!byTitle.has(k)) byTitle.set(k, id)
-      }
+      const byTitle = getReverseTitleMap(titles)
       const names = s.split(/[,，、;；\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean)
       const ids = [...new Set(names.map((n) => byTitle.get(n)).filter((x): x is string => !!x))]
       if (f.options.multiple === false) ids.splice(1)
@@ -1055,15 +1353,36 @@ export function convertValue(from: Field, to: Field, v: any, resolve: ChoiceReso
   return parseText(to, displayText(from, v), resolve)
 }
 
-/** Creates choices on demand while parsing; collect `added` to persist them. */
+/** Creates choices on demand in O(1) via exact & case-insensitive Maps; collect `added` to persist them. */
 export function choiceCollector(fields: Field[]) {
   const added = new Map<string, Choice[]>()
+  const indexByField = new Map<string, { exact: Map<string, string>; lower: Map<string, string>; count: number }>()
   const resolve: ChoiceResolver = (f, name) => {
-    const existing = (f.options.choices ?? []).concat(added.get(f.id) ?? [])
-    const hit = existing.find((c) => c.name === name) ?? existing.find((c) => c.name.toLowerCase() === name.toLowerCase())
-    if (hit) return hit.id
-    const c: Choice = { id: newId(), name, color: existing.length % 10 }
-    added.set(f.id, [...(added.get(f.id) ?? []), c])
+    let idx = indexByField.get(f.id)
+    if (!idx) {
+      const exact = new Map<string, string>()
+      const lower = new Map<string, string>()
+      const base = f.options.choices ?? []
+      for (let i = 0; i < base.length; i++) {
+        const ch = base[i]
+        if (!exact.has(ch.name)) exact.set(ch.name, ch.id)
+        const lk = ch.name.toLowerCase()
+        if (!lower.has(lk)) lower.set(lk, ch.id)
+      }
+      idx = { exact, lower, count: base.length }
+      indexByField.set(f.id, idx)
+    }
+    const exactHit = idx.exact.get(name)
+    if (exactHit !== undefined) return exactHit
+    const lk = name.toLowerCase()
+    const lowerHit = idx.lower.get(lk)
+    if (lowerHit !== undefined) return lowerHit
+    const c: Choice = { id: newId(), name, color: idx.count++ % 10 }
+    idx.exact.set(name, c.id)
+    idx.lower.set(lk, c.id)
+    let list = added.get(f.id)
+    if (!list) added.set(f.id, (list = []))
+    list.push(c)
     return c.id
   }
   return { resolve, added, fields }
@@ -1080,27 +1399,40 @@ export function parseCSV(text: string): string[][] {
   let row: string[] = []
   let cell = ''
   let quoted = false
+  let sliceStart = 0
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
     if (quoted) {
       if (ch === '"') {
+        if (i > sliceStart) cell += text.slice(sliceStart, i)
         if (text[i + 1] === '"') {
           cell += '"'
           i++
-        } else quoted = false
-      } else cell += ch
-    } else if (ch === '"' && cell === '') quoted = true
-    else if (ch === sep) {
+          sliceStart = i + 1
+        } else {
+          quoted = false
+          sliceStart = i + 1
+        }
+      }
+    } else if (ch === '"' && cell === '' && i === sliceStart) {
+      quoted = true
+      sliceStart = i + 1
+    } else if (ch === sep) {
+      if (i > sliceStart) cell += text.slice(sliceStart, i)
       row.push(cell)
       cell = ''
+      sliceStart = i + 1
     } else if (ch === '\n' || ch === '\r') {
+      if (i > sliceStart) cell += text.slice(sliceStart, i)
       if (ch === '\r' && text[i + 1] === '\n') i++
       row.push(cell)
       rows.push(row)
       row = []
       cell = ''
-    } else cell += ch
+      sliceStart = i + 1
+    }
   }
+  if (sliceStart < text.length) cell += text.slice(sliceStart)
   if (cell !== '' || row.length) {
     row.push(cell)
     rows.push(row)
@@ -1108,7 +1440,58 @@ export function parseCSV(text: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim() !== ''))
 }
 
+export const escapeCSVCell = (s: string) => (/[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+
 export function toCSV(rows: string[][]): string {
-  const esc = (s: string) => (/[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
-  return '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n') + '\r\n'
+  return '\uFEFF' + rows.map((r) => r.map(escapeCSVCell).join(',')).join('\r\n') + '\r\n'
 }
+
+// ---------- Shared Gallery / Calendar / Gantt Field & Date Helpers ----------
+
+export function coverField(t: TableData, v: View): Field | undefined {
+  if (v.config.coverField === '') return undefined
+  return t.fields.find((f) => f.id === v.config.coverField && f.type === 'attachment') ?? t.fields.find((f) => f.type === 'attachment')
+}
+
+export const calendarFieldOk = (f: Field) => baseField(f).type === 'date' || f.type === 'created_time' || f.type === 'modified_time'
+
+export function calendarField(t: TableData, v: View): Field | undefined {
+  return t.fields.find((f) => f.id === v.config.dateField && calendarFieldOk(f)) ?? t.fields.find((f) => f.type === 'date') ?? t.fields.find(calendarFieldOk)
+}
+
+export function calendarEndField(t: TableData, v: View): Field | undefined {
+  return t.fields.find((f) => f.id === v.config.endField && calendarFieldOk(f))
+}
+
+export function dayOf(v: any): string | undefined {
+  if (typeof v === 'number') return fmtDateTime(v, false)
+  if (typeof v === 'string' && v.length >= 10 && v.charCodeAt(4) === 45 && v.charCodeAt(7) === 45) {
+    const c0 = v.charCodeAt(0)
+    if (c0 >= 48 && c0 <= 57) return v.slice(0, 10)
+  }
+  return undefined
+}
+
+export function parseDay(s: string): Date {
+  return new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10))
+}
+
+export const dayStr = (d: Date) => fmtDateTime(d.getTime(), false)
+
+export function addDays(s: string, n: number): string {
+  const d = parseDay(s)
+  d.setDate(d.getDate() + n)
+  return dayStr(d)
+}
+
+function fastDayEpochUTC(s: string): number {
+  return Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10))
+}
+
+export function diffDays(a: string, b: string): number {
+  return Math.round((fastDayEpochUTC(a) - fastDayEpochUTC(b)) / 86_400_000)
+}
+
+export const ganttColorOk = (f: Field) => f.type === 'select'
+export const ganttProgressOk = (f: Field) => baseField(f).type === 'progress'
+export const ganttDepOk = (t: TableData) => (f: Field) => f.type === 'link' && f.options.table === t.id

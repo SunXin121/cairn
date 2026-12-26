@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"strings"
@@ -68,14 +69,24 @@ func TestDeltaRoundTrip(t *testing.T) {
 		doc = next
 	}
 	for i, c := range cases {
+		// 1. HTTP client line-delta compatibility
 		d := makeDelta(c[0], c[1])
 		got, err := applyDelta(c[0], d)
 		if err != nil || got != c[1] {
-			t.Fatalf("case %d: err=%v\nbase=%q\nwant=%q\ngot =%q\ndelta=%s", i, err, c[0], c[1], got, d)
+			t.Fatalf("line delta case %d: err=%v\nbase=%q\nwant=%q\ngot =%q\ndelta=%s", i, err, c[0], c[1], got, d)
+		}
+		// 2. Reverse binary varint byte-offset delta (c[1] -> c[0])
+		bd := makeBinaryDelta(c[1], c[0])
+		revGot, berr := applyBinaryDelta(c[1], bd)
+		if berr != nil || revGot != c[0] {
+			t.Fatalf("binary delta case %d: err=%v\nsrc=%q\nwant=%q\ngot =%q\ndelta=%s", i, berr, c[1], c[0], revGot, bd)
 		}
 	}
 	if _, err := applyDelta("a\n", `[[0,5]]`); err == nil {
 		t.Fatal("out of range copy accepted")
+	}
+	if _, err := applyBinaryDelta("abc", "BDR1:invalid!!!"); err == nil {
+		t.Fatal("corrupt binary delta accepted")
 	}
 }
 
@@ -91,6 +102,19 @@ func TestDeltaIsSmallForSmallEdits(t *testing.T) {
 	}
 	if len(d) > 2000 {
 		t.Fatalf("delta for two small edits is %d bytes (doc %d bytes)", len(d), len(base))
+	}
+
+	bStart := time.Now()
+	bd := makeBinaryDelta(next, base)
+	if el := time.Since(bStart); el > 500*time.Millisecond {
+		t.Fatalf("binary delta of a 1 MB document took %v", el)
+	}
+	if len(bd) > 500 {
+		t.Fatalf("binary reverse delta for two small edits is %d bytes (doc %d bytes)", len(bd), len(base))
+	}
+	gotBase, err := applyBinaryDelta(next, bd)
+	if err != nil || gotBase != base {
+		t.Fatalf("binary reverse delta failed on 1 MB doc: %v", err)
 	}
 }
 
@@ -117,17 +141,25 @@ func TestVersionsStoredAsDeltas(t *testing.T) {
 	doc := randomDoc(rng, 400)
 	id := e.newDoc(doc)
 	saved := []string{}
+	var rawTotalBytes int
 	for i := 0; i < maxVersions+40; i++ {
 		doc = mutate(rng, doc) + fmt.Sprintf("v%d\n", i) // always different
 		e.saveDoc(id, doc)
 		saved = append(saved, doc)
+		if i >= 40 {
+			rawTotalBytes += len(doc)
+		}
 	}
-	// most versions are deltas, the oldest kept one is full, and the count is capped
-	var total, deltas, oldestDelta int
-	e.srv.db.QueryRow(`SELECT COUNT(*), SUM(delta) FROM doc_versions WHERE node_id = ?`, id).Scan(&total, &deltas)
-	e.srv.db.QueryRow(`SELECT delta FROM doc_versions WHERE node_id = ? ORDER BY id LIMIT 1`, id).Scan(&oldestDelta)
-	if total != maxVersions || oldestDelta != 0 || deltas < total*9/10 {
-		t.Fatalf("total=%d deltas=%d oldestDelta=%d", total, deltas, oldestDelta)
+	// Reverse binary deltas: newest kept version (HEAD) is a compressed keyframe (delta=0),
+	// >=95% of versions are reverse binary deltas (delta=1), and total count is capped at maxVersions.
+	var total, deltas, newestDelta, storedBytes int
+	e.srv.db.QueryRow(`SELECT COUNT(*), SUM(delta), SUM(LENGTH(markdown)) FROM doc_versions WHERE node_id = ?`, id).Scan(&total, &deltas, &storedBytes)
+	e.srv.db.QueryRow(`SELECT delta FROM doc_versions WHERE node_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&newestDelta)
+	if total != maxVersions || newestDelta != 0 || deltas < total*95/100 {
+		t.Fatalf("total=%d deltas=%d newestDelta=%d", total, deltas, newestDelta)
+	}
+	if storedBytes >= rawTotalBytes/10 {
+		t.Fatalf("expected >10x storage compression across 300 versions: stored=%d raw=%d", storedBytes, rawTotalBytes)
 	}
 	// every listed version rebuilds to exactly what was saved
 	var list []Version
@@ -145,7 +177,7 @@ func TestVersionsStoredAsDeltas(t *testing.T) {
 			t.Fatalf("version %d (#%d) differs: size %d", v.ID, i, v.Size)
 		}
 	}
-	// restoring an old version (a delta) works and is itself undoable
+	// restoring an old version (a reverse delta) works and is itself undoable
 	old := list[len(list)-1]
 	if code, _ := e.do(e.admin, "POST", fmt.Sprintf("/api/versions/%d/restore", old.ID), nil); code != 200 {
 		t.Fatal(code)
@@ -168,7 +200,7 @@ func TestCompactLegacyVersions(t *testing.T) {
 		want = append(want, doc)
 		e.srv.db.Exec(`INSERT INTO doc_versions(node_id, title, markdown, created_at, size) VALUES(?,?,?,?,?)`, id, "", doc, int64(i+1), len([]rune(doc)))
 	}
-	e.srv.setSetting("versions_compacted", "")
+	e.srv.setSetting("versions_compacted_v2", "")
 	e.srv.compactVersions()
 	var deltas int
 	e.srv.db.QueryRow(`SELECT SUM(delta) FROM doc_versions WHERE node_id = ?`, id).Scan(&deltas)
@@ -226,21 +258,36 @@ func TestDeferredIndexOfLongDocs(t *testing.T) {
 
 func TestAPIGzip(t *testing.T) {
 	e := newEnv(t)
-	e.newDoc(strings.Repeat("内容", 5000))
-	req, _ := http.NewRequest("GET", e.ts.URL+"/api/repos", nil)
+	docID := e.newDoc(strings.Repeat("内容", 5000))
+
+	// 1. Small responses (< 1024 B) write raw with exact Content-Length without checking out a gzip.Writer
+	smallReq, _ := http.NewRequest("GET", e.ts.URL+"/api/repos", nil)
+	smallReq.Header.Set("Accept-Encoding", "gzip")
+	smallResp, err := e.admin.Do(smallReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallBody, _ := io.ReadAll(smallResp.Body)
+	smallResp.Body.Close()
+	if smallResp.Header.Get("Content-Encoding") != "" || smallResp.ContentLength != int64(len(smallBody)) {
+		t.Fatalf("expected small response (<1KB) to bypass gzip with exact Content-Length: enc=%q cl=%d len=%d",
+			smallResp.Header.Get("Content-Encoding"), smallResp.ContentLength, len(smallBody))
+	}
+
+	// 2. Large responses (>= 1024 B) stream compressed with Content-Encoding: gzip
+	req, _ := http.NewRequest("GET", e.ts.URL+"/api/docs/"+docID, nil)
 	req.Header.Set("Accept-Encoding", "gzip")
-	// the transport only decompresses transparently when it added the header itself
 	resp, err := e.admin.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatalf("api json not compressed: %v", resp.Header)
+		t.Fatalf("large api json (>=1KB) not compressed: %v", resp.Header)
 	}
-	// the normal client path still decodes it
-	if code, list := e.raw(e.admin, "GET", "/api/repos", nil); code != 200 || !strings.HasPrefix(string(list), "[") {
-		t.Fatalf("%d %s", code, list)
+	// the normal client path still decodes it transparently
+	if code, rawDoc := e.raw(e.admin, "GET", "/api/docs/"+docID, nil); code != 200 || !strings.Contains(string(rawDoc), "内容") {
+		t.Fatalf("%d %s", code, rawDoc)
 	}
 }
 
@@ -288,5 +335,83 @@ func mustJSON(t *testing.T, raw []byte, v any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, v); err != nil {
 		t.Fatalf("decode %q: %v", raw, err)
+	}
+}
+
+func TestSingleRowShareAttachmentAuthAndMCPGzip(t *testing.T) {
+	e := newEnv(t)
+	_, tblID := e.newTable("GalleryShareTable")
+	_, tb := e.table("/api/tables/" + tblID)
+	fTitle := tb.Fields[0].ID
+
+	attVis := e.upload("vis.png", "VISIBLE-ROW-IMAGE")
+	attHidCol := e.upload("hidcol.png", "HIDDEN-COLUMN-IMAGE")
+	attFilteredOut := e.upload("draft.png", "FILTERED-OUT-ROW-IMAGE")
+
+	fPubAtt := "fldpubatt1"
+	fSecAtt := "fldsecatt1"
+	fPubChk := "fldpubchk9"
+	vLocked := "viwgal001"
+
+	e.ops(tblID,
+		map[string]any{"op": "field.create", "id": fPubAtt, "name": "公开图", "type": "attachment", "sort": 10},
+		map[string]any{"op": "field.create", "id": fSecAtt, "name": "内部图", "type": "attachment", "sort": 11},
+		map[string]any{"op": "field.create", "id": fPubChk, "name": "已发布", "type": "checkbox", "sort": 12},
+		map[string]any{"op": "view.create", "id": vLocked, "name": "公开画廊", "type": "gallery", "sort": 2, "config": map[string]any{
+			"hidden": []string{fSecAtt, fPubChk},
+			"filter": map[string]any{
+				"conj":  "and",
+				"conds": []map[string]any{{"field": fPubChk, "op": "is", "value": true}},
+			},
+		}},
+		map[string]any{"op": "record.update", "id": tb.Records[0].ID, "data": map[string]any{
+			fTitle:  "公开条目",
+			fPubChk: true,
+			fPubAtt: []map[string]any{{"id": attVis, "name": "vis.png", "url": "/files/" + attVis + "/vis.png"}},
+			fSecAtt: []map[string]any{{"id": attHidCol, "name": "hidcol.png", "url": "/files/" + attHidCol + "/hidcol.png"}},
+		}},
+		map[string]any{"op": "record.update", "id": tb.Records[1].ID, "data": map[string]any{
+			fTitle:  "草稿条目",
+			fPubChk: false,
+			fPubAtt: []map[string]any{{"id": attFilteredOut, "name": "draft.png", "url": "/files/" + attFilteredOut + "/draft.png"}},
+		}},
+	)
+
+	code, sh := e.do(e.admin, "POST", "/api/shares", map[string]any{
+		"target_type": "node", "target_id": tblID, "view_id": vLocked,
+	})
+	if code != 201 {
+		t.Fatalf("create share: %d %v", code, sh)
+	}
+	tok := sh["token"].(string)
+	visitor := newClient()
+
+	// Allowed: visible column on matching row
+	if c, body := e.raw(visitor, "GET", "/files/"+attVis+"/vis.png?share="+tok, nil); c != 200 || string(body) != "VISIBLE-ROW-IMAGE" {
+		t.Fatalf("expected 200 for visible shared record attachment, got %d %q", c, body)
+	}
+	// Denied (403): hidden attachment column on matching row
+	if c, _ := e.raw(visitor, "GET", "/files/"+attHidCol+"/hidcol.png?share="+tok, nil); c != 403 {
+		t.Fatalf("expected 403 for hidden-column attachment on restricted share, got %d", c)
+	}
+	// Denied (403): visible column on filtered-out row
+	if c, _ := e.raw(visitor, "GET", "/files/"+attFilteredOut+"/draft.png?share="+tok, nil); c != 403 {
+		t.Fatalf("expected 403 for filtered-out row attachment on restricted share, got %d", c)
+	}
+
+	// Verify /mcp >= 1024 B dynamic gzip compression
+	_, keyRes := e.do(e.admin, "POST", "/api/mcp/keys", map[string]any{"name": "gz-mcp", "scopes": []string{"mcp:read"}})
+	mcpTok := keyRes["token"].(string)
+	mcpReq, _ := http.NewRequest("POST", e.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Authorization", "Bearer "+mcpTok)
+	mcpReq.Header.Set("Accept-Encoding", "gzip")
+	mcpResp, err := http.DefaultClient.Do(mcpReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = mcpResp.Body.Close()
+	if mcpResp.StatusCode != 200 || mcpResp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected /mcp tools/list (>=1KB JSON) to compress with gzip, got %d %v", mcpResp.StatusCode, mcpResp.Header)
 	}
 }

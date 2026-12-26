@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useMatch, useNavigate } from 'react-router'
 import { api, formatTime, nodePath, type SearchHit, type TagCount } from '../api'
 import { emitAppEvent } from '../events'
-import { nodeTitle, useStore, useStoreUI } from '../store'
+import { nodeTitle, useStore, useStoreActions, useStoreUI } from '../store'
 import { getFullWidth, isDark, setThemeMode, toggleFullWidth } from '../theme'
 import {
   IconCloudUpload,
@@ -75,21 +75,60 @@ function parseSearchInput(raw: string): { query: string; inlineTag?: string } {
 }
 
 export default function SearchDialog() {
-  const { isSysAdmin, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, loadSharedNodes, tree, treeRepoId, repos, pinnedIds } = useStore()
-  const { searchOpen, sidebarCollapsed } = useStoreUI()
+  const { searchOpen } = useStoreUI()
+  const { setSearchOpen } = useStoreActions()
+  const [q, setQ] = useState('')
+  const [mode, setMode] = useState<FilterMode>('all')
+  const [selectedTag, setSelectedTag] = useState<string>('')
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setSearchOpen])
+
+  if (!searchOpen) return null
+  return (
+    <SearchDialogOpen
+      q={q}
+      setQ={setQ}
+      mode={mode}
+      setMode={setMode}
+      selectedTag={selectedTag}
+      setSelectedTag={setSelectedTag}
+    />
+  )
+}
+
+function SearchDialogOpen({
+  q,
+  setQ,
+  mode,
+  setMode,
+  selectedTag,
+  setSelectedTag,
+}: {
+  q: string
+  setQ: Dispatch<SetStateAction<string>>
+  mode: FilterMode
+  setMode: Dispatch<SetStateAction<FilterMode>>
+  selectedTag: string
+  setSelectedTag: Dispatch<SetStateAction<string>>
+}) {
+  const { isSysAdmin, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, loadSharedNodes, treeById, treeRepoId, repos, pinnedIds } = useStore()
+  const { sidebarCollapsed } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const docMatch = useMatch('/r/:repoId/d/:docId')
   const tableMatch = useMatch('/r/:repoId/t/:tableId')
   const activeRepoId = repoMatch?.params.repoId
   const activeNodeId = docMatch?.params.docId ?? tableMatch?.params.tableId
-  const activeNode = useMemo(
-    () => (activeNodeId && treeRepoId === activeRepoId ? tree.find((n) => n.id === activeNodeId) : undefined),
-    [activeNodeId, tree, treeRepoId, activeRepoId],
-  )
+  const activeNode = activeNodeId && treeRepoId === activeRepoId ? treeById.get(activeNodeId) : undefined
   const activeRepo = repos.find((r) => r.id === activeRepoId)
-  const [q, setQ] = useState('')
-  const [mode, setMode] = useState<FilterMode>('all')
-  const [selectedTag, setSelectedTag] = useState<string>('')
   const [availableTags, setAvailableTags] = useState<TagCount[]>([])
   const [hits, setHits] = useState<SearchHit[]>([])
   const [recent, setRecent] = useState<SearchHit[]>([])
@@ -108,18 +147,6 @@ export default function SearchDialog() {
   const hasSearchCriteria = Boolean(rawSearchTerm || effectiveTag)
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setSearchOpen(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [setSearchOpen])
-
-  useEffect(() => {
-    if (!searchOpen) return
     setSel(0)
     if (mode === 'repo' && !activeRepoId) setMode('all')
     setTimeout(() => {
@@ -135,7 +162,7 @@ export default function SearchDialog() {
       .then((t) => setAvailableTags(t.slice(0, 12)))
       .catch(() => setAvailableTags([]))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchOpen])
+  }, [])
 
   useEffect(() => {
     if (!hasSearchCriteria || effectiveMode === 'cmd') {
@@ -360,9 +387,8 @@ export default function SearchDialog() {
       ...repos.map((r) => ({ id: 'repo:' + r.id, label: `打开知识库：${r.name}`, icon: <IconLibrary />, keywords: 'repo 知识库 ' + r.name, run: nav(`/r/${r.id}`) })),
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repos, writableRepos, targetRepo, canWriteTarget, isSysAdmin, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, searchOpen])
+  }, [repos, writableRepos, targetRepo, canWriteTarget, isSysAdmin, sidebarCollapsed, navigate, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos])
 
-  if (!searchOpen) return null
   const queryLower = rawSearchTerm.toLowerCase()
 
   const filteredRecent = recent.filter((d) => {

@@ -12,12 +12,9 @@ import { $inputRule, $nodeSchema, $remark, $view } from '@milkdown/utils'
 import remarkMath from 'remark-math'
 import { createElement, useState } from 'react'
 import { openPopover } from '../components/dialog'
+import { getCachedKatexHtml, loadKatex, renderKatexToString } from './katexLoader'
 
-let katexPromise: Promise<typeof import('katex').default> | null = null
-export function loadKatex() {
-  katexPromise ??= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([m]) => m.default)
-  return katexPromise
-}
+export { loadKatex }
 
 interface MdNode {
   type: string
@@ -219,17 +216,20 @@ export const mathInlineView = $view(mathInlineSchema.node, () => (initialNode, v
       dom.textContent = '$…$'
       return
     }
+    const cached = getCachedKatexHtml(code, false)
+    if (cached !== null) {
+      dom.innerHTML = cached
+      return
+    }
     dom.textContent = code
-    loadKatex()
-      .then((katex) => {
+    renderKatexToString(code, false)
+      .then((html) => {
         if (String(node.attrs.value ?? '') !== code) return
-        try {
-          katex.render(code, dom, { throwOnError: false, displayMode: false, strict: 'ignore' })
-        } catch {
-          dom.textContent = code
-        }
+        dom.innerHTML = html
       })
-      .catch(() => {})
+      .catch(() => {
+        dom.textContent = code
+      })
   }
 
   render()

@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { derive } from './compute'
 import {
   choiceCollector,
+  countViewRecords,
   defaultSummaryKind,
   groupPaths,
   groupRows,
   makeMatcher,
   parseCSV,
   parseText,
+  SelectionStatsAccumulator,
   sortRecords,
   summarize,
   summarizeParts,
@@ -165,5 +167,45 @@ describe('table engine regressions', () => {
       { label: '已勾选', value: '2' },
       { label: '已勾选占比', value: '66.7%' },
     ])
+
+    // Streaming SelectionStatsAccumulator matches summarizeSelection without allocating cell pairs
+    const acc = new SelectionStatsAccumulator()
+    for (const r of derived.records.slice(0, 3)) acc.add(r, totalField)
+    expect(acc.finish()).toEqual(
+      summarizeSelection([
+        { rec: derived.records[0], field: totalField },
+        { rec: derived.records[1], field: totalField },
+        { rec: derived.records[2], field: totalField },
+      ]),
+    )
+  })
+
+  it('resolves 10,000 link titles and 5,000 dynamic select choices in O(N) and counts filtered rows without sorting', () => {
+    const titles = new Map<string, string>()
+    for (let i = 0; i < 10_000; i++) titles.set(`id_${i}`, `Target Record ${i}`)
+    const linkField: Field = { ...field('lnk', 'link'), rt: { titles } }
+    const selectField: Field = { ...field('sel', 'select'), options: { choices: [] } }
+    const col = choiceCollector([selectField])
+
+    const t0 = performance.now()
+    for (let i = 0; i < 10_000; i++) {
+      const res = parseText(linkField, `Target Record ${9999 - i}`, col.resolve)
+      if (i === 0) expect(res).toEqual(['id_9999'])
+    }
+    for (let i = 0; i < 5_000; i++) {
+      parseText(selectField, `Option ${i % 2500}`, col.resolve)
+    }
+    expect(performance.now() - t0).toBeLessThan(300)
+    expect(col.added.get('sel')).toHaveLength(2500)
+
+    const sample = table(
+      [field('name'), field('score', 'number')],
+      Array.from({ length: 200 }, (_, i) => rec(`r${i}`, { name: `Row ${i}`, score: i })),
+    )
+    const filteredView = view({
+      filter: { conj: 'and', conds: [{ id: 'c1', field: 'score', op: 'gte', value: 150 }] },
+      sorts: [{ field: 'name', desc: true }],
+    })
+    expect(countViewRecords(sample, filteredView, new Set(['r0']))).toBe(51)
   })
 })

@@ -1,27 +1,125 @@
+// Externalized on-demand Excalidraw Whiteboard Modal (0 bytes embedded in Go binary!).
+// Loads Excalidraw + stylesheet dynamically at runtime from configurable `cfg.excalidraw_url`
+// or default CDN (`esm.sh` + `cdn.jsdelivr.net`, whitelisted in `pageCSP()`), mounting via a
+// pinned React runtime from the same ESM origin so hooks never collide with Cairn's React 19
+// instance, while preserving 100% lossless `.excalidraw` scene + `.svg` preview round-trip.
+
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getConfig, uploadFile } from '../api'
 import { confirmDialog, toast } from '../components/dialog'
 import { parseDrawing, prefersDark } from './previews'
 
-type ExcalidrawModule = typeof import('@excalidraw/excalidraw')
+interface RemoteExcalidrawBundle {
+  Excalidraw: any
+  exportToSvg: (opts: any) => Promise<SVGSVGElement>
+  serializeAsJSON: (elements: readonly any[], appState: any, files: any, type: 'local' | 'database') => string
+  createElement: (type: any, props: any, ...children: any[]) => any
+  createRoot: (container: Element) => { render: (node: any) => void; unmount: () => void }
+}
 
-const DEFAULT_EXCALIDRAW_CDN = 'https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.18.1/dist/prod/'
+const DEFAULT_EXCALIDRAW_ASSET_CDN = 'https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.18.1/dist/prod/'
+const DEFAULT_EXCALIDRAW_CSS_URL = 'https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.18.1/dist/prod/index.css'
+const DEFAULT_EXCALIDRAW_ESM_URL =
+  'https://esm.sh/@excalidraw/excalidraw@0.18.1?deps=react@18.3.1,react-dom@18.3.1'
+const DEFAULT_REACT_ESM_URL = 'https://esm.sh/react@18.3.1'
+const DEFAULT_REACT_DOM_ESM_URL = 'https://esm.sh/react-dom@18.3.1/client'
 
-let modP: Promise<ExcalidrawModule> | null = null
-async function loadExcalidraw() {
-  if (!modP) {
-    let assetUrl = DEFAULT_EXCALIDRAW_CDN
-    try {
-      const cfg = await getConfig()
-      if (cfg.excalidraw_url) assetUrl = cfg.excalidraw_url
-    } catch {
-      /* use default CDN (Excalidraw also includes built-in esm.sh fallback per font face) */
+// Bypass Vite static import analysis so `@excalidraw/excalidraw` is never bundled.
+const importRemoteEsm = new Function('u', 'return import(u)') as (url: string) => Promise<any>
+
+function ensureStylesheet(href: string): Promise<void> {
+  if (typeof document === 'undefined') return Promise.resolve()
+  const existing = document.querySelector<HTMLLinkElement>(`link[data-qj-excalidraw-css="${href}"]`)
+  if (existing) return Promise.resolve()
+  return new Promise((resolve) => {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = href
+    link.crossOrigin = 'anonymous'
+    link.setAttribute('data-qj-excalidraw-css', href)
+    link.onload = () => resolve()
+    link.onerror = () => resolve() // allow Excalidraw to proceed even if custom base has inline styles
+    document.head.appendChild(link)
+  })
+}
+
+function resolveExcalidrawUrls(configuredUrl?: string): {
+  assetPath: string
+  cssUrl: string
+  esmUrl: string
+  customModule: boolean
+} {
+  const raw = configuredUrl?.trim()
+  if (!raw) {
+    return {
+      assetPath: DEFAULT_EXCALIDRAW_ASSET_CDN,
+      cssUrl: DEFAULT_EXCALIDRAW_CSS_URL,
+      esmUrl: DEFAULT_EXCALIDRAW_ESM_URL,
+      customModule: false,
     }
-    ;(window as any).EXCALIDRAW_ASSET_PATH = assetUrl
-    modP = Promise.all([import('@excalidraw/excalidraw'), import('@excalidraw/excalidraw/index.css')]).then(([m]) => m)
   }
-  return modP
+  // Support either a direct ESM entry URL (`.../excalidraw.esm.js` or `https://esm.sh/...`)
+  // or a base asset directory (`https://my-cdn/excalidraw/dist/prod/`).
+  if (/\.(?:m?js)(?:[?#]|$)/i.test(raw) || raw.includes('esm.sh/')) {
+    const slash = raw.lastIndexOf('/')
+    const baseDir = slash > 8 ? raw.slice(0, slash + 1) : DEFAULT_EXCALIDRAW_ASSET_CDN
+    const isEsmSh = raw.includes('esm.sh/')
+    return {
+      assetPath: isEsmSh ? DEFAULT_EXCALIDRAW_ASSET_CDN : baseDir,
+      cssUrl: isEsmSh ? DEFAULT_EXCALIDRAW_CSS_URL : `${baseDir}index.css`,
+      esmUrl: raw,
+      customModule: !isEsmSh,
+    }
+  }
+  const base = raw.endsWith('/') ? raw : `${raw}/`
+  return {
+    assetPath: base,
+    cssUrl: `${base}index.css`,
+    esmUrl: DEFAULT_EXCALIDRAW_ESM_URL,
+    customModule: false,
+  }
+}
+
+let bundlePromise: Promise<RemoteExcalidrawBundle> | null = null
+
+async function loadExcalidraw(): Promise<RemoteExcalidrawBundle> {
+  if (!bundlePromise) {
+    bundlePromise = (async () => {
+      let configuredUrl: string | undefined
+      try {
+        const cfg = await getConfig()
+        configuredUrl = cfg.excalidraw_url
+      } catch {
+        /* use default CDN */
+      }
+      const { assetPath, cssUrl, esmUrl, customModule } = resolveExcalidrawUrls(configuredUrl)
+      ;(window as any).EXCALIDRAW_ASSET_PATH = assetPath
+
+      const [mod, reactMod, reactDomMod] = await Promise.all([
+        importRemoteEsm(esmUrl),
+        customModule ? Promise.resolve(null) : importRemoteEsm(DEFAULT_REACT_ESM_URL),
+        customModule ? Promise.resolve(null) : importRemoteEsm(DEFAULT_REACT_DOM_ESM_URL),
+        ensureStylesheet(cssUrl),
+      ])
+
+      const createElement = mod.createElement ?? reactMod?.createElement ?? (await import('react')).createElement
+      const createRoot =
+        mod.createRoot ?? reactDomMod?.createRoot ?? (await import('react-dom/client')).createRoot
+
+      return {
+        Excalidraw: mod.Excalidraw ?? mod.default?.Excalidraw,
+        exportToSvg: mod.exportToSvg ?? mod.default?.exportToSvg,
+        serializeAsJSON: mod.serializeAsJSON ?? mod.default?.serializeAsJSON,
+        createElement,
+        createRoot,
+      }
+    })().catch((err) => {
+      bundlePromise = null
+      throw err
+    })
+  }
+  return bundlePromise
 }
 
 const sceneSignature = (elements: readonly any[]) =>
@@ -37,12 +135,11 @@ interface Props {
 }
 
 export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
-  const [mod, setMod] = useState<ExcalidrawModule | null>(null)
+  const [bundle, setBundle] = useState<RemoteExcalidrawBundle | null>(null)
   const [initial, setInitial] = useState<any>(undefined)
   const [saving, setSaving] = useState(false)
+  const canvasHostRef = useRef<HTMLDivElement>(null)
   const apiRef = useRef<any>(null)
-  // signature of the scene when it was loaded; compared on close to detect real edits
-  // (Excalidraw fires onChange several times while mounting, so counting calls is unreliable)
   const baseline = useRef<string | null>(null)
   const dirty = useRef(false)
   const onCloseRef = useRef(onClose)
@@ -57,24 +154,54 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
         ? fetch(`/files/${ref.scene}/scene.excalidraw`).then((r) => (r.ok ? r.json() : null))
         : Promise.resolve(null),
     ])
-      .then(([m, scene]) => {
+      .then(([b, scene]) => {
         if (!alive) return
         setInitial(
           scene
-            ? { elements: scene.elements ?? [], appState: { ...(scene.appState ?? {}), collaborators: new Map() }, files: scene.files ?? {} }
+            ? {
+                elements: scene.elements ?? [],
+                appState: { ...(scene.appState ?? {}), collaborators: new Map() },
+                files: scene.files ?? {},
+              }
             : { elements: [], appState: {} },
         )
-        setMod(m)
+        setBundle(b)
       })
       .catch((e) => {
         if (!alive) return
-        toast('画板加载失败：' + e.message)
+        toast('画板加载失败：' + (e?.message || e))
         onCloseRef.current()
       })
     return () => {
       alive = false
     }
   }, [content])
+
+  useEffect(() => {
+    const host = canvasHostRef.current
+    if (!bundle || !bundle.Excalidraw || !initial || !host) return
+    const root = bundle.createRoot(host)
+    root.render(
+      bundle.createElement(bundle.Excalidraw, {
+        initialData: initial,
+        excalidrawAPI: (api: any) => {
+          apiRef.current = api
+        },
+        onChange: (elements: readonly any[]) => {
+          const sig = sceneSignature(elements)
+          if (baseline.current === null) baseline.current = sig
+          else if (sig !== baseline.current) dirty.current = true
+        },
+        langCode: 'zh-CN',
+        theme: prefersDark() ? 'dark' : 'light',
+        UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false } },
+      }),
+    )
+    return () => {
+      apiRef.current = null
+      queueMicrotask(() => root.unmount())
+    }
+  }, [bundle, initial])
 
   useEffect(() => {
     const prev = document.body.style.overflow
@@ -85,26 +212,27 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
   }, [])
 
   const close = async () => {
-    if (dirty.current && !(await confirmDialog('画板有未保存的修改，确定放弃吗？', { danger: true, okText: '放弃' }))) return
+    if (dirty.current && !(await confirmDialog('画板有未保存的修改，确定放弃吗？', { danger: true, okText: '放弃' })))
+      return
     onClose()
   }
 
   const save = async () => {
     const api = apiRef.current
-    if (!api || !mod) return
+    if (!api || !bundle) return
     setSaving(true)
     try {
       const elements = api.getSceneElements()
       const appState = api.getAppState()
       const files = api.getFiles()
-      const svg = await mod.exportToSvg({
+      const svg = await bundle.exportToSvg({
         elements,
         appState: { ...appState, exportBackground: true, exportWithDarkMode: false },
         files,
         exportPadding: 16,
       })
       const svgText = new XMLSerializer().serializeToString(svg)
-      const json = mod.serializeAsJSON(elements, appState, files, 'local')
+      const json = bundle.serializeAsJSON(elements, appState, files, 'local')
       const [scene, image] = await Promise.all([
         uploadFile(new Blob([json], { type: 'application/json' }), 'scene.excalidraw'),
         uploadFile(new Blob([svgText], { type: 'image/svg+xml' }), 'drawing.svg'),
@@ -118,7 +246,7 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
     }
   }
 
-  const Excalidraw = mod?.Excalidraw
+  const ready = Boolean(bundle?.Excalidraw && initial)
   return createPortal(
     <div className="ink-board-modal">
       <div className="ink-board-bar">
@@ -127,27 +255,13 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
         <button className="btn" onClick={close} disabled={saving}>
           取消
         </button>
-        <button className="btn primary" onClick={save} disabled={saving || !mod}>
+        <button className="btn primary" onClick={save} disabled={saving || !ready}>
           {saving ? '保存中…' : '保存'}
         </button>
       </div>
       <div className="ink-board-canvas">
-        {Excalidraw && initial ? (
-          <Excalidraw
-            initialData={initial}
-            excalidrawAPI={(api: any) => (apiRef.current = api)}
-            onChange={(elements: readonly any[]) => {
-              const sig = sceneSignature(elements)
-              if (baseline.current === null) baseline.current = sig
-              else if (sig !== baseline.current) dirty.current = true
-            }}
-            langCode="zh-CN"
-            theme={prefersDark() ? 'dark' : 'light'}
-            UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }}
-          />
-        ) : (
-          <div className="ink-loading">正在加载画板…</div>
-        )}
+        {!ready && <div className="ink-loading">正在加载画板…</div>}
+        <div ref={canvasHostRef} style={{ width: '100%', height: '100%', display: ready ? 'block' : 'none' }} />
       </div>
     </div>,
     document.body,

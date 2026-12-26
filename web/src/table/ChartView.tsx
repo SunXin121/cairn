@@ -35,7 +35,8 @@ import {
 } from './charts/chartEngine'
 import { cellMatches, cellValue, displayText, primaryField, searchNeedle, viewRecords, visibleFields } from './engine'
 import { IconChart } from './icons'
-import type { TableModel } from './model'
+import { tableLookup, type TableModel } from './model'
+import { useVirtualList } from './virtual'
 import {
   newId,
   type ChartDateBucket,
@@ -883,16 +884,24 @@ function DrillDownDrawer({
   onClose: () => void
   onOpenRecord: (id: string) => void
 }) {
-  const recMap = useMemo(() => new Map(records.map((r) => [r.id, r])), [records])
+  const lk = useMemo(() => tableLookup(table), [table])
+  const fallbackMap = useMemo(
+    () => (records.length && !lk.recById.has(records[0].id) ? new Map(records.map((r) => [r.id, r])) : null),
+    [records, lk],
+  )
   const matched = useMemo(
-    () => drill.recordIds.map((id) => recMap.get(id)).filter((r): r is Rec => Boolean(r)),
-    [drill.recordIds, recMap],
+    () =>
+      drill.recordIds
+        .map((id) => lk.recById.get(id) ?? fallbackMap?.get(id))
+        .filter((r): r is Rec => Boolean(r)),
+    [drill.recordIds, lk, fallbackMap],
   )
   const primary = primaryField(table)
   const previewFields = useMemo(
     () => table.fields.filter((f) => f.id !== primary?.id).slice(0, 4),
     [table.fields, primary],
   )
+  const vList = useVirtualList<HTMLDivElement>(matched.length, 84, 8)
 
   return (
     <div
@@ -925,12 +934,18 @@ function DrillDownDrawer({
           {matched.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-ink-3">没有对应的明细记录</div>
           ) : (
-            <div className="flex flex-col gap-2">
-              {matched.map((r, idx) => {
+            <div
+              ref={vList.containerRef}
+              className="flex flex-col gap-2"
+              style={{ paddingTop: vList.before, paddingBottom: vList.after }}
+            >
+              {matched.slice(vList.start, vList.end).map((r, k) => {
+                const idx = vList.start + k
                 const title = primary ? displayText(primary, cellValue(r, primary)) : ''
                 return (
                   <button
                     key={r.id}
+                    data-vrow
                     type="button"
                     onClick={() => onOpenRecord(r.id)}
                     className="group flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border border-line-subtle bg-surface p-3.5 text-left transition-colors hover:border-accent hover:bg-hover"
@@ -1005,7 +1020,35 @@ function ChartConfigModal({
 
   const patch = (p: Partial<ChartWidget>) => setDraft((prev) => ({ ...prev, ...p }))
 
-  const previewRes = useMemo(() => computeChartData(table, draft, records), [table, draft, records])
+  const previewWidget = useMemo<ChartWidget>(
+    () => ({
+      id: draft.id,
+      title: '',
+      kind: draft.kind,
+      span: 6,
+      group_field: draft.group_field,
+      date_bucket: draft.date_bucket,
+      series_field: draft.series_field,
+      metric: draft.metric,
+      value_field: draft.value_field,
+      sort_by: draft.sort_by,
+      limit: draft.limit,
+      color: draft.color,
+    }),
+    [
+      draft.id,
+      draft.kind,
+      draft.group_field,
+      draft.date_bucket,
+      draft.series_field,
+      draft.metric,
+      draft.value_field,
+      draft.sort_by,
+      draft.limit,
+      draft.color,
+    ],
+  )
+  const previewRes = useMemo(() => computeChartData(table, previewWidget, records), [table, previewWidget, records])
 
   const handleMetricChange = (metric: ChartMetric) => {
     const meta = CHART_METRICS.find((m) => m.metric === metric)!

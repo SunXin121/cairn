@@ -1,4 +1,4 @@
-import { createDocument } from "@mixmark-io/domino";
+import { parseInertBody } from "./inert-dom";
 import { markdownText, markdownUrl, platformElementHidden, platformHtmlMarkdown, platformReadableCopy, platformTarget, platformText, publishedTime, safePlatformUrl, type PlatformLabels, type PlatformRead } from "./platform-clip";
 
 /** Runs in MAIN because Next's current route props are not in the isolated DOM. */
@@ -56,9 +56,9 @@ export const readXiaoyuzhou = (doc: Document, pageUrl: string, labels: PlatformL
     expectedHtml = episode.shownotes;
   } catch { return { ok: false, reason: "unreadable" }; }
 
-  // Parse only in Domino's in-memory DOM: validation must not give untrusted
-  // markup to a browser HTML sink that could activate scripts or resource loads.
-  const expected = createDocument(expectedHtml).body;
+  // Parse only in an inert in-memory DOM: validation must not give untrusted
+  // markup to a live browser HTML sink that could activate scripts or resource loads.
+  const expected = parseInertBody(expectedHtml, doc);
   const cleanNotes = platformReadableCopy(notes);
   if (platformElementHidden(notes) && !cleanNotes.hasChildNodes()) return { ok: false, reason: "unreadable" };
   const markdown = platformHtmlMarkdown(cleanNotes, target.url);

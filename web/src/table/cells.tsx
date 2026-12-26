@@ -6,7 +6,7 @@ import { useRef, useState } from 'react'
 import { drawTextCell, GridCellKind, roundedRect, type CustomCell, type CustomRenderer, type ProvideEditorCallbackResult } from '@glideapps/glide-data-grid'
 import { DatePicker } from './DatePicker'
 import { AttachmentList, LiveLinkPicker, LivePicker } from './editors'
-import { displayText, parseText } from './engine'
+import { choiceOf, displayText, parseText } from './engine'
 import type { TableModel } from './model'
 import { palette } from './theme'
 import type { AttachmentValue, Field } from './types'
@@ -210,7 +210,7 @@ export const valueRenderer: CustomRenderer<ValueCell> = {
         const ids: string[] = field.type === 'select' ? (value ? [value] : []) : Array.isArray(value) ? value : []
         const pills: { text: string; bg: string; fg: string }[] = []
         for (const id of ids) {
-          const c = field.options.choices?.find((ch) => ch.id === id)
+          const c = choiceOf(field, id)
           if (c) pills.push({ text: c.name, bg: palette.tagBg[c.color % 10], fg: palette.tagFg[c.color % 10] })
         }
         ctx.font = `500 ${font(theme)}`

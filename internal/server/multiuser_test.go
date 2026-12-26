@@ -1022,11 +1022,15 @@ func TestAdminUserManagementOpsGuardsDisableAndDeleteCascade(t *testing.T) {
 	}
 
 	// Delete Dave via DELETE /api/admin/users/{id} -> cleans up FTS, shares, and cascades all data
+	var daveDocRowID int64
+	if err := e.srv.roDB().QueryRow(`SELECT rowid FROM nodes WHERE id = ?`, daveDocID).Scan(&daveDocRowID); err != nil || daveDocRowID == 0 {
+		t.Fatalf("daveDocRowID lookup failed: %d %v", daveDocRowID, err)
+	}
 	if c, _ := e.do(e.admin, "DELETE", "/api/admin/users/"+daveID, nil); c != 200 {
 		t.Fatalf("DELETE /api/admin/users/%s: %d", daveID, c)
 	}
 	var ftsCnt, shareCnt, repoCnt int
-	_ = e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE node_id = ?`, daveDocID).Scan(&ftsCnt)
+	_ = e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM docs_fts WHERE rowid = ?`, daveDocRowID).Scan(&ftsCnt)
 	_ = e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM shares WHERE token = ?`, daveShareTok).Scan(&shareCnt)
 	_ = e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM repos WHERE id = ?`, daveRepoID).Scan(&repoCnt)
 	if ftsCnt != 0 || shareCnt != 0 || repoCnt != 0 {

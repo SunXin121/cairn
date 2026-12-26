@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,9 @@ const (
 	oauthCodeTTL    = 5 * time.Minute
 	oauthAccessTTL  = 30 * 24 * time.Hour
 	oauthRefreshTTL = 180 * 24 * time.Hour
+
+	mcpCacheShards   = 16
+	mcpCachePerShard = 512
 )
 
 var (
@@ -49,6 +53,233 @@ func (g *MCPGrant) hasScope(sc string) bool {
 	return slices.Contains(g.Scopes, sc)
 }
 
+// ---------- Sharded In-Memory MCP / Clipper Token LRU + Async Touch Buffer ----------
+
+type mcpGrantCacheNode struct {
+	tokenHash string
+	grant     MCPGrant
+	lastTouch int64
+	prev      *mcpGrantCacheNode
+	next      *mcpGrantCacheNode
+}
+
+type mcpGrantCacheShard struct {
+	mu    sync.Mutex
+	dbPtr *sql.DB
+	items map[string]*mcpGrantCacheNode
+	head  *mcpGrantCacheNode
+	tail  *mcpGrantCacheNode
+}
+
+type shardedMCPGrantCache struct {
+	shards  [mcpCacheShards]mcpGrantCacheShard
+	touchMu sync.Mutex
+	touches map[string]int64
+}
+
+func (sh *mcpGrantCacheShard) removeNodeLocked(n *mcpGrantCacheNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		sh.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		sh.tail = n.prev
+	}
+	n.prev, n.next = nil, nil
+}
+
+func (sh *mcpGrantCacheShard) pushFrontLocked(n *mcpGrantCacheNode) {
+	n.prev = nil
+	n.next = sh.head
+	if sh.head != nil {
+		sh.head.prev = n
+	} else {
+		sh.tail = n
+	}
+	sh.head = n
+}
+
+func cloneMCPGrant(g MCPGrant) MCPGrant {
+	cp := g
+	if g.Scopes != nil {
+		cp.Scopes = slices.Clone(g.Scopes)
+	}
+	if g.LastUsedAt != nil {
+		v := *g.LastUsedAt
+		cp.LastUsedAt = &v
+	}
+	if g.ExpiresAt != nil {
+		v := *g.ExpiresAt
+		cp.ExpiresAt = &v
+	}
+	return cp
+}
+
+func (c *shardedMCPGrantCache) get(db *sql.DB, tokenHash string, nowMs int64) (*MCPGrant, int64, bool) {
+	sh := &c.shards[fnvShard(tokenHash, mcpCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.dbPtr != db || sh.items == nil {
+		return nil, 0, false
+	}
+	n, ok := sh.items[tokenHash]
+	if !ok {
+		return nil, 0, false
+	}
+	if n.grant.ExpiresAt != nil && *n.grant.ExpiresAt <= nowMs {
+		sh.removeNodeLocked(n)
+		delete(sh.items, tokenHash)
+		return nil, 0, false
+	}
+	if subtle.ConstantTimeCompare([]byte(n.tokenHash), []byte(tokenHash)) != 1 {
+		return nil, 0, false
+	}
+	if sh.head != n {
+		sh.removeNodeLocked(n)
+		sh.pushFrontLocked(n)
+	}
+	cp := cloneMCPGrant(n.grant)
+	return &cp, n.lastTouch, true
+}
+
+func (c *shardedMCPGrantCache) put(db *sql.DB, tokenHash string, g MCPGrant, lastTouch int64) {
+	sh := &c.shards[fnvShard(tokenHash, mcpCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.dbPtr != db || sh.items == nil {
+		sh.dbPtr = db
+		sh.items = make(map[string]*mcpGrantCacheNode, 16)
+		sh.head, sh.tail = nil, nil
+	}
+	if existing, ok := sh.items[tokenHash]; ok {
+		existing.grant = cloneMCPGrant(g)
+		existing.lastTouch = lastTouch
+		if sh.head != existing {
+			sh.removeNodeLocked(existing)
+			sh.pushFrontLocked(existing)
+		}
+		return
+	}
+	for len(sh.items) >= mcpCachePerShard && sh.tail != nil {
+		victim := sh.tail
+		sh.removeNodeLocked(victim)
+		delete(sh.items, victim.tokenHash)
+	}
+	n := &mcpGrantCacheNode{
+		tokenHash: tokenHash,
+		grant:     cloneMCPGrant(g),
+		lastTouch: lastTouch,
+	}
+	sh.items[tokenHash] = n
+	sh.pushFrontLocked(n)
+}
+
+func (c *shardedMCPGrantCache) markTouched(tokenHash, grantID string, nowMs int64) {
+	sh := &c.shards[fnvShard(tokenHash, mcpCacheShards-1)]
+	sh.mu.Lock()
+	if sh.items != nil {
+		if n, ok := sh.items[tokenHash]; ok {
+			n.lastTouch = nowMs
+			ts := nowMs
+			n.grant.LastUsedAt = &ts
+		}
+	}
+	sh.mu.Unlock()
+
+	c.touchMu.Lock()
+	if c.touches == nil {
+		c.touches = map[string]int64{}
+	}
+	c.touches[grantID] = nowMs
+	c.touchMu.Unlock()
+}
+
+func (c *shardedMCPGrantCache) deleteByTokenHash(tokenHash string) {
+	sh := &c.shards[fnvShard(tokenHash, mcpCacheShards-1)]
+	sh.mu.Lock()
+	if sh.items != nil {
+		if n, ok := sh.items[tokenHash]; ok {
+			sh.removeNodeLocked(n)
+			delete(sh.items, tokenHash)
+		}
+	}
+	sh.mu.Unlock()
+}
+
+func (c *shardedMCPGrantCache) deleteGrantID(grantID string) {
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		for th, n := range sh.items {
+			if n.grant.ID == grantID {
+				sh.removeNodeLocked(n)
+				delete(sh.items, th)
+			}
+		}
+		sh.mu.Unlock()
+	}
+	c.touchMu.Lock()
+	delete(c.touches, grantID)
+	c.touchMu.Unlock()
+}
+
+func (c *shardedMCPGrantCache) deleteUserGrants(userID string) {
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		for th, n := range sh.items {
+			if n.grant.UserID == userID {
+				sh.removeNodeLocked(n)
+				delete(sh.items, th)
+			}
+		}
+		sh.mu.Unlock()
+	}
+}
+
+func (c *shardedMCPGrantCache) clear() {
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		sh.dbPtr = nil
+		clear(sh.items)
+		sh.head, sh.tail = nil, nil
+		sh.mu.Unlock()
+	}
+	c.touchMu.Lock()
+	clear(c.touches)
+	c.touchMu.Unlock()
+}
+
+func (s *Server) flushMCPTouches() {
+	if s == nil || s.db == nil {
+		return
+	}
+	s.mcpGrantCache.touchMu.Lock()
+	if len(s.mcpGrantCache.touches) == 0 {
+		s.mcpGrantCache.touchMu.Unlock()
+		return
+	}
+	pending := s.mcpGrantCache.touches
+	s.mcpGrantCache.touches = map[string]int64{}
+	s.mcpGrantCache.touchMu.Unlock()
+
+	_ = s.withTx(func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for gid, ts := range pending {
+			_, _ = stmt.Exec(ts, gid, ts)
+		}
+		return nil
+	})
+}
+
 func normalizeScopes(in []string) []string {
 	var out []string
 	for _, raw := range in {
@@ -71,28 +302,45 @@ func (s *Server) checkClipperTokenUser(tok string) (string, bool) {
 		return "", false
 	}
 	hash := sha256Hex(tok)
-	var id, userID, storedHash, rawScopes string
-	var lastUsed, expiresAt *int64
-	err := s.db.QueryRow(`SELECT g.id, g.user_id, g.token_hash, g.scopes, g.last_used_at, g.expires_at
+	t := now()
+	ro := s.roDB()
+
+	if cached, lastTouch, hit := s.mcpGrantCache.get(ro, hash, t); hit {
+		if cached.Kind != "api_key" || (!cached.hasScope(ScopeClipper) && !cached.hasScope(ScopeMCPWrite)) {
+			return "", false
+		}
+		if lastTouch == 0 || t-lastTouch > 30_000 {
+			s.mcpGrantCache.markTouched(hash, cached.ID, t)
+		}
+		return cached.UserID, true
+	}
+
+	var g MCPGrant
+	var storedHash, rawScopes string
+	err := ro.QueryRow(`SELECT g.id, g.user_id, g.kind, g.name, g.client_id, g.token_hash, g.prefix, g.scopes, g.created_at, g.last_used_at, g.expires_at
 FROM mcp_grants g
 JOIN users u ON u.id = g.user_id
 WHERE g.kind = 'api_key' AND g.token_hash = ? AND u.disabled = 0`, hash).
-		Scan(&id, &userID, &storedHash, &rawScopes, &lastUsed, &expiresAt)
+		Scan(&g.ID, &g.UserID, &g.Kind, &g.Name, &g.ClientID, &storedHash, &g.Prefix, &rawScopes, &g.CreatedAt, &g.LastUsedAt, &g.ExpiresAt)
 	if err != nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hash)) != 1 {
 		return "", false
 	}
-	t := now()
-	if expiresAt != nil && *expiresAt <= t {
+	if g.ExpiresAt != nil && *g.ExpiresAt <= t {
 		return "", false
 	}
-	scopes := normalizeScopes([]string{rawScopes})
-	if !slices.Contains(scopes, ScopeClipper) && !slices.Contains(scopes, ScopeMCPWrite) {
+	g.Scopes = normalizeScopes([]string{rawScopes})
+	lastTouch := int64(0)
+	if g.LastUsedAt != nil {
+		lastTouch = *g.LastUsedAt
+	}
+	s.mcpGrantCache.put(ro, hash, g, lastTouch)
+	if !g.hasScope(ScopeClipper) && !g.hasScope(ScopeMCPWrite) {
 		return "", false
 	}
-	if lastUsed == nil || t-*lastUsed > 30_000 {
-		_, _ = s.db.Exec(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ?`, t, id)
+	if lastTouch == 0 || t-lastTouch > 30_000 {
+		s.mcpGrantCache.markTouched(hash, g.ID, t)
 	}
-	return userID, true
+	return g.UserID, true
 }
 
 func sha256Hex(s string) string {
@@ -119,10 +367,9 @@ func setMCPDiscoveryCORS(w http.ResponseWriter) {
 
 func (s *Server) listMCPGrants(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
-	// Opportunistically prune expired OAuth codes
-	_, _ = s.db.Exec(`DELETE FROM mcp_oauth_codes WHERE expires_at <= ?`, now())
+	s.flushMCPTouches()
 
-	rows, err := s.db.Query(`SELECT id, user_id, kind, name, client_id, prefix, scopes, created_at, last_used_at, expires_at
+	rows, err := s.roDB().Query(`SELECT id, user_id, kind, name, client_id, prefix, scopes, created_at, last_used_at, expires_at
 FROM mcp_grants WHERE user_id = ? ORDER BY created_at DESC`, cur.ID)
 	if err != nil {
 		serverError(w, r, err)
@@ -182,11 +429,13 @@ func (s *Server) createMCPKey(w http.ResponseWriter, r *http.Request) {
 		Scopes:    scopes,
 		CreatedAt: now(),
 	}
+	tokenHash := sha256Hex(plain)
 	if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, user_id, kind, name, token_hash, prefix, scopes, created_at) VALUES(?,?,?,?,?,?,?,?)`,
-		g.ID, cur.ID, g.Kind, g.Name, sha256Hex(plain), g.Prefix, strings.Join(g.Scopes, " "), g.CreatedAt); err != nil {
+		g.ID, cur.ID, g.Kind, g.Name, tokenHash, g.Prefix, strings.Join(g.Scopes, " "), g.CreatedAt); err != nil {
 		serverError(w, r, err)
 		return
 	}
+	s.mcpGrantCache.put(s.roDB(), tokenHash, g, 0)
 	s.audit(cur.Username, "mcp.key.create", g.ID, s.clientIP(r), map[string]any{"name": g.Name, "scopes": g.Scopes})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"grant": g,
@@ -206,6 +455,7 @@ func (s *Server) revokeMCPGrant(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "授权不存在")
 		return
 	}
+	s.mcpGrantCache.deleteGrantID(id)
 	s.audit(cur.Username, "mcp.grant.revoke", id, s.clientIP(r), nil)
 	ok(w)
 }
@@ -223,9 +473,20 @@ func (s *Server) authenticateMCP(r *http.Request) (*MCPGrant, int, string) {
 		return nil, http.StatusTooManyRequests, "too many failed authentication attempts"
 	}
 	hash := sha256Hex(tok)
+	t := now()
+	ro := s.roDB()
+
+	if cached, lastTouch, hit := s.mcpGrantCache.get(ro, hash, t); hit {
+		s.limiter.reset(ip)
+		if lastTouch == 0 || t-lastTouch > 30_000 {
+			s.mcpGrantCache.markTouched(hash, cached.ID, t)
+		}
+		return cached, http.StatusOK, ""
+	}
+
 	var g MCPGrant
 	var rawScopes, storedHash string
-	err := s.db.QueryRow(`SELECT g.id, g.user_id, g.kind, g.name, g.client_id, g.token_hash, g.prefix, g.scopes, g.created_at, g.last_used_at, g.expires_at
+	err := ro.QueryRow(`SELECT g.id, g.user_id, g.kind, g.name, g.client_id, g.token_hash, g.prefix, g.scopes, g.created_at, g.last_used_at, g.expires_at
 FROM mcp_grants g
 JOIN users u ON u.id = g.user_id
 WHERE g.token_hash = ? AND u.disabled = 0`, hash).
@@ -236,14 +497,18 @@ WHERE g.token_hash = ? AND u.disabled = 0`, hash).
 	} else if err != nil {
 		return nil, http.StatusInternalServerError, "internal error"
 	}
-	if g.ExpiresAt != nil && *g.ExpiresAt <= now() {
+	if g.ExpiresAt != nil && *g.ExpiresAt <= t {
 		return nil, http.StatusUnauthorized, "access token expired"
 	}
 	s.limiter.reset(ip)
 	g.Scopes = normalizeScopes([]string{rawScopes})
-	t := now()
-	if g.LastUsedAt == nil || t-*g.LastUsedAt > 30_000 {
-		_, _ = s.db.Exec(`UPDATE mcp_grants SET last_used_at = ? WHERE id = ?`, t, g.ID)
+	lastTouch := int64(0)
+	if g.LastUsedAt != nil {
+		lastTouch = *g.LastUsedAt
+	}
+	s.mcpGrantCache.put(ro, hash, g, lastTouch)
+	if lastTouch == 0 || t-lastTouch > 30_000 {
+		s.mcpGrantCache.markTouched(hash, g.ID, t)
 	}
 	return &g, http.StatusOK, ""
 }
@@ -366,7 +631,7 @@ func (s *Server) resolveOAuthClient(clientID, redirectURI string) (clientName st
 		return "", errors.New("invalid client or redirect_uri")
 	}
 	var rawURIs string
-	err = s.db.QueryRow(`SELECT client_name, redirect_uris FROM mcp_oauth_clients WHERE client_id = ?`, clientID).
+	err = s.roDB().QueryRow(`SELECT client_name, redirect_uris FROM mcp_oauth_clients WHERE client_id = ?`, clientID).
 		Scan(&clientName, &rawURIs)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Allow URL-based client_id metadata (MCP 2025-06-18 client ID metadata convention) if redirect_uri is loopback or matches origin
@@ -551,9 +816,10 @@ WHERE c.code_hash = ?`, codeHash).
 		refresh := "qjr_" + randString(38)
 		t := now()
 		exp := time.Now().Add(oauthAccessTTL).UnixMilli()
+		gid := newID()
 		if _, err := s.db.Exec(`INSERT INTO mcp_grants(id, user_id, kind, name, client_id, token_hash, refresh_hash, prefix, scopes, created_at, expires_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			newID(), storedUserID, "oauth", clientName, storedClient, sha256Hex(access), sha256Hex(refresh), maskTokenPrefix(access), rawScopes, t, exp); err != nil {
+			gid, storedUserID, "oauth", clientName, storedClient, sha256Hex(access), sha256Hex(refresh), maskTokenPrefix(access), rawScopes, t, exp); err != nil {
 			serverError(w, r, err)
 			return
 		}
@@ -574,7 +840,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		rtHash := sha256Hex(rt)
 		var id, rawScopes string
 		var createdAt int64
-		err := s.db.QueryRow(`SELECT g.id, g.scopes, g.created_at
+		err := s.roDB().QueryRow(`SELECT g.id, g.scopes, g.created_at
 FROM mcp_grants g
 JOIN users u ON u.id = g.user_id
 WHERE g.kind = 'oauth' AND g.refresh_hash = ? AND u.disabled = 0`, rtHash).
@@ -591,6 +857,7 @@ WHERE g.kind = 'oauth' AND g.refresh_hash = ? AND u.disabled = 0`, rtHash).
 			serverError(w, r, err)
 			return
 		}
+		s.mcpGrantCache.deleteGrantID(id)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"access_token":  access,
 			"token_type":    "Bearer",
@@ -614,7 +881,13 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(params["token"])
 	if tok != "" {
 		h := sha256Hex(tok)
+		var id string
+		_ = s.roDB().QueryRow(`SELECT id FROM mcp_grants WHERE token_hash = ? OR refresh_hash = ?`, h, h).Scan(&id)
 		_, _ = s.db.Exec(`DELETE FROM mcp_grants WHERE token_hash = ? OR refresh_hash = ?`, h, h)
+		s.mcpGrantCache.deleteByTokenHash(h)
+		if id != "" {
+			s.mcpGrantCache.deleteGrantID(id)
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 }

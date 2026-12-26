@@ -5,7 +5,7 @@ import { platformTarget, platformHtmlMarkdown, publishedTimeText, clipDateTimeTe
 import { readHackerNews } from "./src/hacker-news-clip.ts";
 import { readV2ex } from "./src/v2ex-clip.ts";
 import { readXiaoyuzhou } from "./src/xiaoyuzhou-clip.ts";
-import { markdownToDoc } from "../../packages/shared/src/content.ts";
+import { markdownToDoc } from "../../../../tests/markdown-to-doc.mjs";
 import { pageImageRefs, replacePageImageUrls } from "./src/page-images.ts";
 
 test("clipped literal alphabetic list prefixes survive the stored document without losing words",()=>{

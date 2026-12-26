@@ -63,6 +63,36 @@ func (s *Server) linkedTables(q querier, t *TableData) map[string]*TableData {
 	return s.linkedTablesForUser(q, t, "")
 }
 
+// linkedTableSchemasForUser loads only schema (no records) of tables reachable from t through link fields.
+func (s *Server) linkedTableSchemasForUser(q querier, t *TableData, userID string) map[string]*TableData {
+	out := map[string]*TableData{}
+	queue := []*TableData{t}
+	for len(queue) > 0 && len(out) < maxLinkedTables {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, f := range cur.Fields {
+			if f.Type != "link" {
+				continue
+			}
+			id := parseOpts(f.Options).Table
+			if id == "" || id == t.ID || out[id] != nil {
+				continue
+			}
+			lt, err := s.loadTableSchema(q, id)
+			if err != nil {
+				continue
+			}
+			if userID != "" && !s.nodeRoleAlive(q, lt.ID, userID).CanRead() {
+				continue
+			}
+			lt.Views = []View{}
+			out[id] = lt
+			queue = append(queue, lt)
+		}
+	}
+	return out
+}
+
 // linkedTablesForUser loads tables reachable from t through link fields, filtering to repos readable by userID when userID != "".
 func (s *Server) linkedTablesForUser(q querier, t *TableData, userID string) map[string]*TableData {
 	out := map[string]*TableData{}
@@ -206,6 +236,7 @@ type linkSync struct {
 	s       *Server
 	userID  string
 	tx      *sql.Tx
+	batch   *opBatchState
 	tableID string
 	t       int64
 	pairs   map[string]pairInfo // field id -> pair; nil: reload
@@ -286,6 +317,68 @@ func recordValues(q querier, tableID, id string) (map[string]json.RawMessage, er
 	return m, nil
 }
 
+// touchesPairs reports whether patch contains any two-way link field on this table.
+func (l *linkSync) touchesPairs(patch map[string]json.RawMessage) (bool, error) {
+	if err := l.load(); err != nil || len(l.pairs) == 0 {
+		return false, err
+	}
+	for fid := range l.pairs {
+		if _, ok := patch[fid]; ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// touchesPairsData checks whether raw JSON data mentions any two-way link field ID before unmarshaling if not already parsed.
+func (l *linkSync) touchesPairsData(data string, parsed *map[string]json.RawMessage) (bool, error) {
+	if err := l.load(); err != nil || len(l.pairs) == 0 {
+		return false, err
+	}
+	if parsed != nil && *parsed != nil {
+		for fid := range l.pairs {
+			if _, ok := (*parsed)[fid]; ok {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	hit := false
+	for fid := range l.pairs {
+		if strings.Contains(data, fid) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return false, nil
+	}
+	m := map[string]json.RawMessage{}
+	_ = json.Unmarshal([]byte(data), &m)
+	if parsed != nil {
+		*parsed = m
+	}
+	for fid := range l.pairs {
+		if _, ok := m[fid]; ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// extractBefore extracts the previous link ID lists for all paired fields from an already-loaded record map.
+func (l *linkSync) extractBefore(oldData map[string]json.RawMessage) map[string][]string {
+	out := make(map[string][]string, len(l.pairs))
+	for fid := range l.pairs {
+		if oldData != nil {
+			out[fid] = idList(oldData[fid])
+		} else {
+			out[fid] = nil
+		}
+	}
+	return out
+}
+
 // before returns the current values of the record's two-way link fields.
 func (l *linkSync) before(recID string) (map[string][]string, error) {
 	if err := l.load(); err != nil || len(l.pairs) == 0 {
@@ -336,8 +429,26 @@ func (l *linkSync) apply(recID string, old map[string][]string, next map[string]
 
 // mirror adds / removes src in the pair field of record target of the other table.
 func (l *linkSync) mirror(p pairInfo, target, src string, add bool) error {
-	data, err := recordValues(l.tx, p.table, target)
-	if err != nil || data == nil {
+	var raw string
+	qSel := `SELECT data FROM bt_records WHERE id = ? AND table_node_id = ?`
+	var err error
+	if l.batch != nil {
+		if st, serr := l.batch.stmt(qSel); serr == nil {
+			err = st.QueryRow(target, p.table).Scan(&raw)
+		} else {
+			err = serr
+		}
+	} else {
+		err = l.tx.QueryRow(qSel, target, p.table).Scan(&raw)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return err
 	}
 	ids := idList(data[p.pair])
@@ -359,10 +470,20 @@ func (l *linkSync) mirror(p pairInfo, target, src string, add bool) error {
 		out = append(out, src)
 	}
 	if len(out) == 0 {
-		_, err = l.tx.Exec(`UPDATE bt_records SET data = json_remove(data, ?), updated_at = ? WHERE id = ? AND table_node_id = ?`, `$."`+p.pair+`"`, l.t, target, p.table)
+		qRem := `UPDATE bt_records SET data = json_remove(data, ?), updated_at = ? WHERE id = ? AND table_node_id = ?`
+		if l.batch != nil {
+			_, err = l.batch.exec(qRem, `$."`+p.pair+`"`, l.t, target, p.table)
+		} else {
+			_, err = l.tx.Exec(qRem, `$."`+p.pair+`"`, l.t, target, p.table)
+		}
 	} else {
 		b, _ := json.Marshal(out)
-		_, err = l.tx.Exec(`UPDATE bt_records SET data = json_set(data, ?, json(?)), updated_at = ? WHERE id = ? AND table_node_id = ?`, `$."`+p.pair+`"`, string(b), l.t, target, p.table)
+		qSet := `UPDATE bt_records SET data = json_set(data, ?, json(?)), updated_at = ? WHERE id = ? AND table_node_id = ?`
+		if l.batch != nil {
+			_, err = l.batch.exec(qSet, `$."`+p.pair+`"`, string(b), l.t, target, p.table)
+		} else {
+			_, err = l.tx.Exec(qSet, `$."`+p.pair+`"`, string(b), l.t, target, p.table)
+		}
 	}
 	if l.touched == nil {
 		l.touched = map[string]bool{}
@@ -514,6 +635,12 @@ func (l *linkSync) unpair(id string, options string) error {
 		return nil
 	}
 	_, err = l.tx.Exec(`UPDATE bt_fields SET options = ? WHERE id = ?`, setOptKeys(json.RawMessage(popts), map[string]any{"pair": nil}), o.Pair)
+	if err == nil {
+		if l.touched == nil {
+			l.touched = map[string]bool{}
+		}
+		l.touched[o.Table] = true
+	}
 	l.invalidate()
 	return err
 }

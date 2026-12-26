@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -42,10 +43,11 @@ type Record struct {
 
 type TableData struct {
 	Node
-	Rev     int64    `json:"rev"`
-	Fields  []Field  `json:"fields"`
-	Views   []View   `json:"views"`
-	Records []Record `json:"records"`
+	Rev          int64    `json:"rev"`
+	TotalRecords *int     `json:"total_records,omitempty"`
+	Fields       []Field  `json:"fields"`
+	Views        []View   `json:"views"`
+	Records      []Record `json:"records"`
 	// tables referenced by link fields (only on the table requested)
 	Linked map[string]*TableData `json:"linked,omitempty"`
 
@@ -148,27 +150,13 @@ func (s *Server) loadTableDataPage(q querier, id string, offset, limit int) (*Ta
 	return t, total, rows.Err()
 }
 
-// loadTableData returns the table node with everything in it.
+// loadTableData returns the table node with everything in it (served from rev-keyed snapshot cache when clean).
 func (s *Server) loadTableData(q querier, id string) (*TableData, error) {
-	t, err := s.loadTableSchema(q, id)
+	base, freshNode, err := s.loadColumnarBaseTable(q, id)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY sort, seq`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var r Record
-		var data string
-		if err := rows.Scan(&r.ID, &r.DocID, &r.Seq, &data, &r.Sort, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		r.Data = json.RawMessage(data)
-		t.Records = append(t.Records, r)
-	}
-	return t, rows.Err()
+	return cloneCachedTableData(base, freshNode), nil
 }
 
 // initTable fills a freshly created table with a starter layout.
@@ -204,7 +192,70 @@ func initTable(tx *sql.Tx, tableID string, t int64) error {
 
 func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
-	t, err := s.loadTableData(s.roDB(), r.PathValue("id"))
+	id := r.PathValue("id")
+	q := r.URL.Query()
+
+	if fmtParam := strings.ToLower(strings.TrimSpace(q.Get("format"))); fmtParam == "csv" || fmtParam == "xlsx" {
+		s.exportTable(w, r)
+		return
+	}
+
+	acc := s.nodeAccessAlive(s.roDB(), id, cur.ID)
+	if !acc.EffectiveRole.CanRead() {
+		httpError(w, http.StatusNotFound, "表格不存在")
+		return
+	}
+
+	schemaOnly := false
+	hasLimit := false
+	limit := 0
+	offset := 0
+	if recParam := strings.TrimSpace(q.Get("records")); recParam != "" {
+		if n, err := strconv.Atoi(recParam); err == nil && n <= 0 {
+			schemaOnly = true
+		} else if err == nil && n > 0 {
+			hasLimit = true
+			limit = n
+		}
+	}
+	if limParam := strings.TrimSpace(q.Get("limit")); limParam != "" {
+		if n, err := strconv.Atoi(limParam); err == nil {
+			if n <= 0 {
+				schemaOnly = true
+			} else {
+				hasLimit = true
+				limit = n
+			}
+		}
+	}
+	if offParam := strings.TrimSpace(q.Get("offset")); offParam != "" {
+		if n, err := strconv.Atoi(offParam); err == nil && n > 0 {
+			offset = n
+		}
+	}
+
+	var (
+		t   *TableData
+		err error
+	)
+	switch {
+	case schemaOnly:
+		t, err = s.loadTableSchema(s.roDB(), id)
+		if err == nil {
+			var total int
+			if qerr := s.roDB().QueryRow(`SELECT COUNT(*) FROM bt_records WHERE table_node_id = ?`, id).Scan(&total); qerr == nil {
+				t.TotalRecords = &total
+			}
+		}
+	case hasLimit:
+		var total int
+		t, total, err = s.loadTableDataPage(s.roDB(), id, offset, limit)
+		if err == nil {
+			t.TotalRecords = &total
+		}
+	default:
+		t, err = s.loadTableData(s.roDB(), id)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
@@ -212,11 +263,7 @@ func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	acc := s.nodeAccessAlive(s.roDB(), t.ID, cur.ID)
-	if !acc.EffectiveRole.CanRead() {
-		httpError(w, http.StatusNotFound, "表格不存在")
-		return
-	}
+
 	t.Role = string(acc.EffectiveRole)
 	t.CanManageMembers = acc.CanManageMembers
 	t.CanEditSubtree = acc.CanEditSubtree
@@ -231,7 +278,14 @@ func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
 	} else {
 		t.DirectCollab = t.MemberCount > 0
 	}
-	if linked := s.linkedTablesForUser(s.roDB(), t, cur.ID); len(linked) > 0 {
+	if schemaOnly {
+		if linked := s.linkedTableSchemasForUser(s.roDB(), t, cur.ID); len(linked) > 0 {
+			t.Linked = linked
+		}
+	} else if linked := s.linkedTablesForUser(s.roDB(), t, cur.ID); len(linked) > 0 {
+		if hasLimit {
+			trimLinked(t, linked)
+		}
 		t.Linked = linked
 	}
 	writeJSON(w, http.StatusOK, t)
@@ -336,6 +390,76 @@ func jsonOr(raw json.RawMessage, def string) string {
 type opError struct{ msg string }
 
 func (e opError) Error() string { return e.msg }
+
+// opBatchState caches prepared SQLite statements and monotonic seq allocation across a batch of tableOps.
+type opBatchState struct {
+	tx        *sql.Tx
+	tableID   string
+	stmts     map[string]*sql.Stmt
+	nextSeq   int64
+	seqLoaded bool
+}
+
+func newOpBatchState(tx *sql.Tx, tableID string) *opBatchState {
+	return &opBatchState{
+		tx:      tx,
+		tableID: tableID,
+		stmts:   make(map[string]*sql.Stmt, 8),
+	}
+}
+
+func (b *opBatchState) stmt(query string) (*sql.Stmt, error) {
+	if st, ok := b.stmts[query]; ok {
+		return st, nil
+	}
+	st, err := b.tx.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	b.stmts[query] = st
+	return st, nil
+}
+
+func (b *opBatchState) exec(query string, args ...any) (sql.Result, error) {
+	if b == nil {
+		panic("nil opBatchState")
+	}
+	st, err := b.stmt(query)
+	if err != nil {
+		return nil, err
+	}
+	return st.Exec(args...)
+}
+
+func (b *opBatchState) allocSeq(explicit *int64) (int64, error) {
+	if explicit != nil && *explicit > 0 {
+		if b != nil && b.seqLoaded && *explicit > b.nextSeq {
+			b.nextSeq = *explicit
+		}
+		return *explicit, nil
+	}
+	if b == nil {
+		return 0, errors.New("missing batch state")
+	}
+	if !b.seqLoaded {
+		if err := b.tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM bt_records WHERE table_node_id = ?`, b.tableID).Scan(&b.nextSeq); err != nil {
+			return 0, err
+		}
+		b.seqLoaded = true
+	}
+	b.nextSeq++
+	return b.nextSeq, nil
+}
+
+func (b *opBatchState) close() {
+	if b == nil {
+		return
+	}
+	for k, st := range b.stmts {
+		_ = st.Close()
+		delete(b.stmts, k)
+	}
+}
 
 func applyTableOp(tx *sql.Tx, tableID string, op tableOp, t int64, h *historyWriter, l *linkSync) error {
 	if !reBTID.MatchString(op.ID) {
@@ -506,7 +630,15 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		}
 		var seq int64
 		if op.Seq != nil && *op.Seq > 0 {
-			seq = *op.Seq
+			if h.batch != nil {
+				seq, _ = h.batch.allocSeq(op.Seq)
+			} else {
+				seq = *op.Seq
+			}
+		} else if h.batch != nil {
+			if seq, err = h.batch.allocSeq(nil); err != nil {
+				return err
+			}
 		} else {
 			if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM bt_records WHERE table_node_id = ?`, tableID).Scan(&seq); err != nil {
 				return err
@@ -516,51 +648,84 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		if op.CreatedAt != nil && *op.CreatedAt > 0 && *op.CreatedAt <= t {
 			created = *op.CreatedAt
 		}
-		_, err = tx.Exec(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
-			op.ID, tableID, seq, data, sort(), created, t)
+		insSQL := `INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`
+		if h.batch != nil {
+			_, err = h.batch.exec(insSQL, op.ID, tableID, seq, data, sort(), created, t)
+		} else {
+			_, err = tx.Exec(insSQL, op.ID, tableID, seq, data, sort(), created, t)
+		}
+		var parsedNext map[string]json.RawMessage
 		if err == nil {
-			err = h.logCreate(op.ID, data)
+			err = h.logCreateParsed(op.ID, data, &parsedNext)
 		}
 		if err == nil {
-			if err = l.load(); err == nil && len(l.pairs) > 0 {
-				next := map[string]json.RawMessage{}
-				json.Unmarshal([]byte(data), &next)
-				err = l.apply(op.ID, nil, next)
+			if touches, lerr := l.touchesPairsData(data, &parsedNext); lerr != nil {
+				err = lerr
+			} else if touches {
+				err = l.apply(op.ID, nil, parsedNext)
 			}
 		}
 	case "record.update":
 		// a patch that changes nothing, or a move (sort only), is not a modification
-		sets, args := []string{}, []any{}
 		var changes []historyChange
 		var linksBefore map[string][]string
+		var nextPatch map[string]json.RawMessage
+		hasDataChange := false
 		if len(op.Data) > 0 {
 			if !isJSONObject(op.Data) {
 				return opError{"记录格式错误"}
 			}
-			if linksBefore, err = l.before(op.ID); err != nil {
-				return err
+			nextPatch = map[string]json.RawMessage{}
+			if json.Unmarshal(op.Data, &nextPatch) != nil {
+				return opError{"记录格式错误"}
 			}
-			if changes, _, err = h.updateChanges(op.ID, op.Data); err != nil {
-				return err
+			touchesLink, lerr := l.touchesPairs(nextPatch)
+			if lerr != nil {
+				return lerr
 			}
-			if len(changes) > 0 {
-				// RFC 7396 merge patch; values are scalars or arrays, so it is a per-field set/unset
-				sets, args = append(sets, "data = json_patch(data, ?)", "updated_at = ?"), append(args, string(op.Data), t)
+			oldData, exists, rerr := h.recordData(op.ID)
+			if rerr != nil {
+				return rerr
+			}
+			if touchesLink {
+				linksBefore = l.extractBefore(oldData)
+			}
+			if exists {
+				if changes, err = h.diff(oldData, nextPatch); err != nil {
+					return err
+				}
+				hasDataChange = len(changes) > 0
 			}
 		}
-		if op.Sort != nil {
-			sets, args = append(sets, "sort = ?"), append(args, *op.Sort)
-		}
-		if len(sets) > 0 {
-			_, err = tx.Exec(`UPDATE bt_records SET `+strings.Join(sets, ", ")+` WHERE id = ? AND table_node_id = ?`, append(args, op.ID, tableID)...)
+		switch {
+		case hasDataChange && op.Sort == nil:
+			// Hot path: single prepared statement for merge-patch cell edit
+			updSQL := `UPDATE bt_records SET data = json_patch(data, ?), updated_at = ? WHERE id = ? AND table_node_id = ?`
+			if h.batch != nil {
+				_, err = h.batch.exec(updSQL, string(op.Data), t, op.ID, tableID)
+			} else {
+				_, err = tx.Exec(updSQL, string(op.Data), t, op.ID, tableID)
+			}
+		case !hasDataChange && op.Sort != nil:
+			updSQL := `UPDATE bt_records SET sort = ? WHERE id = ? AND table_node_id = ?`
+			if h.batch != nil {
+				_, err = h.batch.exec(updSQL, *op.Sort, op.ID, tableID)
+			} else {
+				_, err = tx.Exec(updSQL, *op.Sort, op.ID, tableID)
+			}
+		case hasDataChange && op.Sort != nil:
+			updSQL := `UPDATE bt_records SET data = json_patch(data, ?), updated_at = ?, sort = ? WHERE id = ? AND table_node_id = ?`
+			if h.batch != nil {
+				_, err = h.batch.exec(updSQL, string(op.Data), t, *op.Sort, op.ID, tableID)
+			} else {
+				_, err = tx.Exec(updSQL, string(op.Data), t, *op.Sort, op.ID, tableID)
+			}
 		}
 		if err == nil {
 			err = h.logUpdate(op.ID, changes)
 		}
 		if err == nil && linksBefore != nil {
-			next := map[string]json.RawMessage{}
-			json.Unmarshal(op.Data, &next)
-			err = l.apply(op.ID, linksBefore, next)
+			err = l.apply(op.ID, linksBefore, nextPatch)
 		}
 	case "record.delete":
 		var res sql.Result
@@ -572,10 +737,9 @@ FROM bt_fields WHERE table_node_id = ?1`, tableID).Scan(&n, &primary); err != ni
 		}
 		if res, err = tx.Exec(`DELETE FROM bt_records WHERE id = ? AND table_node_id = ?`, op.ID, tableID); err == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
-				_, _ = tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id = ?`, tableID, op.ID)
+				// trg_bt_rec_dirty_del and trg_nodes_fts_softdel clean records_fts & docs_fts by rowid.
 				if oldDocID != "" {
 					_, _ = tx.Exec(`UPDATE nodes SET deleted_at = ?, trash_root = 0 WHERE id = ? AND type = 'record_doc'`, t, oldDocID)
-					_, _ = tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, oldDocID)
 					_, _ = tx.Exec(`DELETE FROM fts_pending WHERE node_id = ?`, oldDocID)
 				}
 				err = h.logDelete(op.ID)
@@ -636,9 +800,10 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 	}
 	t := now()
 	var (
-		repoID  string
-		newRev  int64
-		deduped bool
+		repoID      string
+		newRev      int64
+		deduped     bool
+		invalidated = []string{id}
 	)
 	err := s.withTx(func(tx *sql.Tx) error {
 		n, err := s.loadNode(tx, id)
@@ -665,8 +830,10 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		h := &historyWriter{tx: tx, tableID: id, t: t, actor: cur.Username}
-		l := &linkSync{s: s, userID: cur.ID, tx: tx, tableID: id, t: t}
+		batch := newOpBatchState(tx, id)
+		defer batch.close()
+		h := &historyWriter{tx: tx, batch: batch, tableID: id, t: t, actor: cur.Username}
+		l := &linkSync{s: s, userID: cur.ID, tx: tx, batch: batch, tableID: id, t: t}
 		for i, op := range ops {
 			if err := applyTableOp(tx, id, op, t, h, l); err != nil {
 				var oe opError
@@ -680,10 +847,14 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("table %s op %d (%s): %w", id, i, op.Op, err)
 			}
 		}
+		if err := h.capTouchedHistory(); err != nil {
+			return err
+		}
 		if err := queueTableIndex(tx, id, t); err != nil {
 			return err
 		}
 		for other := range l.touched {
+			invalidated = append(invalidated, other)
 			if _, err := tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, t, other); err != nil {
 				return err
 			}
@@ -707,6 +878,8 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": newRev, "dedup": true, "updated_at": t})
 		return
 	}
+	invalidateTableCache(s.roDB(), invalidated...)
+	s.maybePruneOrphanRecordHistory(t)
 	s.emitTableOps(id, repoID, newRev, batchID, s.clientID(r, ""), ops, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": newRev, "updated_at": t})
 }
@@ -880,6 +1053,7 @@ func (s *Server) initRecordDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
+		invalidateTableCache(s.roDB(), tableID)
 		s.emitTableOps(tableID, repoID, tableRev, "", s.clientID(r, ""), []tableOp{}, &recordDocEvent{
 			RecordID: recordID,
 			DocID:    docID,

@@ -1,4 +1,4 @@
-import { createDocument } from "@mixmark-io/domino";
+import { parseInertBody } from "./inert-dom";
 import { platformElementHidden, platformHtmlMarkdown, platformReadableCopy } from "./platform-clip";
 
 // Wrapper normalization and parent/child history adapted from MaoXian Web
@@ -6,10 +6,29 @@ import { platformElementHidden, platformHtmlMarkdown, platformReadableCopy } fro
 // See ../THIRD_PARTY_NOTICES.md. No source-page elements are modified.
 const excluded = "html,head,script,style,template,iframe,object,embed,canvas,svg,video,audio,form,input,textarea,select,button,#edgeever-region-picker,#edgeever-clipper-toast";
 
+const hasRegionContent = (root: Element): boolean => {
+  if (root.tagName === "IMG") return true;
+  const stack: Node[] = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur.nodeType === 3) {
+      if (/\S/.test(cur.nodeValue || "")) return true;
+      continue;
+    }
+    if (cur.nodeType === 1) {
+      if ((cur as Element).tagName === "IMG") return true;
+      for (let child = cur.lastChild; child; child = child.previousSibling) {
+        stack.push(child);
+      }
+    }
+  }
+  return false;
+};
+
 export const selectableRegion = (element: Element | null): element is HTMLElement => {
   if (!element || element.matches(excluded) || element.closest("#edgeever-region-picker,#edgeever-clipper-toast") || platformElementHidden(element)) return false;
   const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0 && !!(element.textContent?.trim() || element.matches("img") || element.querySelector("img"));
+  return box.width > 0 && box.height > 0 && hasRegionContent(element);
 };
 
 const sameBox = (a: Element, b: Element) => {
@@ -63,5 +82,5 @@ export const regionMarkdown = (element: Element, pageUrl: string): string => {
   const copy = platformReadableCopy(element);
   copy.querySelectorAll("#edgeever-region-picker,#edgeever-clipper-toast").forEach(node => node.remove());
   // Inert parsing keeps conversion from activating copied scripts or images.
-  return platformHtmlMarkdown(createDocument(copy.outerHTML).body, pageUrl);
+  return platformHtmlMarkdown(parseInertBody(copy.outerHTML, element.ownerDocument), pageUrl);
 };

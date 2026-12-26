@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { emitAppEvent } from '../events'
 import { IconClose, IconPin, IconSidebarClose } from './icons'
 import { cn, IconButton } from './ui'
+import { useWindowed } from './useWindowed'
 
 export interface Heading {
   level: number
@@ -77,6 +78,85 @@ function scrollToHeading(el: HTMLElement) {
  * - Any pane via header `IconList` button (`open`): full-viewport slide-over drawer via portal.
  * - Supports both ProseMirror WYSIWYG/Readonly scroll-spy and CodeMirror 6 Source Mode line jump (`onJumpToLine`).
  */
+function OutlineList({
+  headings,
+  minLevel,
+  activeIdx,
+  inDrawer,
+  onJump,
+}: {
+  headings: Heading[]
+  minLevel: number
+  activeIdx: number
+  inDrawer: boolean
+  onJump: (h: Heading, closeDrawer: boolean) => void
+}) {
+  const virtualize = headings.length > 80
+  const win = useWindowed<HTMLDivElement>(virtualize ? headings.length : 0, inDrawer ? 33 : 29, 10)
+
+  const renderRow = (h: Heading) => {
+    const active = h.index === activeIdx
+    const depth = Math.min(4, Math.max(0, h.level - minLevel))
+    return (
+      <button
+        key={h.index}
+        type="button"
+        data-row={virtualize ? '' : undefined}
+        title={h.text}
+        aria-current={active ? 'location' : undefined}
+        className={cn(
+          'relative block w-full truncate pr-3 text-left text-[12.5px] leading-relaxed transition-colors duration-(--dur-fast)',
+          inDrawer
+            ? cn('rounded-md py-1.5', active ? 'bg-active font-medium text-ink' : 'text-ink-3 hover:bg-hover hover:text-ink')
+            : cn(
+                'py-1 before:absolute before:inset-y-1 before:-left-px before:w-[2px] before:rounded-full before:transition-colors',
+                active
+                  ? 'font-medium text-ink before:bg-ink'
+                  : cn(
+                      'text-ink-3 before:bg-transparent hover:text-ink hover:before:bg-line-strong',
+                      h.level === minLevel && 'font-medium text-ink-2',
+                    ),
+              ),
+        )}
+        style={{ paddingLeft: 12 + depth * 11 }}
+        onClick={() => onJump(h, inDrawer)}
+      >
+        {h.text}
+      </button>
+    )
+  }
+
+  if (!virtualize) {
+    return <div className={cn(!inDrawer && 'border-l border-line-subtle')}>{headings.map(renderRow)}</div>
+  }
+
+  return (
+    <div ref={win.listRef} className={cn(!inDrawer && 'border-l border-line-subtle')}>
+      <div style={{ height: win.before }} />
+      {headings.slice(win.start, win.end).map(renderRow)}
+      <div style={{ height: win.after }} />
+    </div>
+  )
+}
+
+function findActiveHeadingIndex(offsets: ArrayLike<number>, scrollYPlusThreshold: number): number {
+  const n = offsets.length
+  if (n <= 1) return 0
+  let lo = 0
+  let hi = n - 1
+  let best = 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    if (offsets[mid] <= scrollYPlusThreshold) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best
+}
+
 export default function Outline({
   headings,
   open,
@@ -92,10 +172,18 @@ export default function Outline({
   scrollRef?: RefObject<HTMLElement | null>
   onJumpToLine?: (line: number) => void
 }) {
-  const minLevel = useMemo(() => Math.min(6, ...headings.map((h) => h.level)), [headings])
+  const minLevel = useMemo(() => {
+    let m = 6
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].level < m) m = headings[i].level
+    }
+    return m
+  }, [headings])
   const [activeIdx, setActiveIdx] = useState(0)
   const [collapsed, setCollapsed] = useState(loadOutlineCollapsed)
   const [railHover, setRailHover] = useState(false)
+  const offsetsRef = useRef<number[]>([])
+  const headingElsRef = useRef<HTMLElement[]>([])
 
   const toggleCollapsed = (next?: boolean) => {
     setCollapsed((prev) => {
@@ -111,38 +199,89 @@ export default function Outline({
   }
 
   useEffect(() => {
-    if (headings.length === 0) return
+    if (headings.length === 0) {
+      offsetsRef.current = []
+      headingElsRef.current = []
+      return
+    }
     let raf = 0
-    const queryHeadings = () => {
+    let measureRaf = 0
+
+    const getScrollTop = () => {
+      const scroller = scrollRef?.current
+      return scroller ? scroller.scrollTop : window.scrollY
+    }
+
+    const updateActiveFromOffsets = () => {
+      raf = 0
+      const offsets = offsetsRef.current
+      if (!offsets.length) return
+      const idx = findActiveHeadingIndex(offsets, getScrollTop() + 96)
+      setActiveIdx((prev) => (prev === idx ? prev : idx))
+    }
+
+    const recomputeOffsets = () => {
+      measureRaf = 0
       const scope = containerRef?.current
-      return scope
+      const nodeList = scope
         ? scope.querySelectorAll<HTMLElement>('.ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
         : document.querySelectorAll<HTMLElement>('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
-    }
-    const updateActive = () => {
-      raf = 0
-      const els = queryHeadings()
-      if (!els.length) return
-      const scrollerTop = scrollRef?.current ? scrollRef.current.getBoundingClientRect().top : 0
-      const threshold = scrollerTop + 96
-      let current = 0
-      for (let i = 0; i < els.length; i++) {
-        if (els[i].getBoundingClientRect().top <= threshold) current = i
-        else break
+      const len = nodeList.length
+      if (!len) {
+        offsetsRef.current = []
+        headingElsRef.current = []
+        return
       }
-      setActiveIdx(current)
+      const scroller = scrollRef?.current
+      const scrollerTop = scroller ? scroller.getBoundingClientRect().top : 0
+      const baseScroll = getScrollTop()
+      const els = new Array<HTMLElement>(len)
+      const offsets = new Array<number>(len)
+      for (let i = 0; i < len; i++) {
+        const el = nodeList[i]
+        els[i] = el
+        offsets[i] = el.getBoundingClientRect().top - scrollerTop + baseScroll
+      }
+      headingElsRef.current = els
+      offsetsRef.current = offsets
+      updateActiveFromOffsets()
     }
+
+    const scheduleRecompute = () => {
+      if (!measureRaf) measureRaf = requestAnimationFrame(recomputeOffsets)
+    }
+
     const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(updateActive)
+      if (!offsetsRef.current.length) {
+        scheduleRecompute()
+        return
+      }
+      if (!raf) raf = requestAnimationFrame(updateActiveFromOffsets)
     }
-    updateActive()
+
+    recomputeOffsets()
+    // Second pass after progressive chunks / async diagrams settle
+    const settleTimer = window.setTimeout(scheduleRecompute, 180)
+
+    const scope = containerRef?.current
+    const prose = scope
+      ? scope.querySelector<HTMLElement>('.ink-editor .ProseMirror')
+      : document.querySelector<HTMLElement>('.doc-main .ink-editor .ProseMirror')
+    const ro = typeof ResizeObserver !== 'undefined' && prose ? new ResizeObserver(scheduleRecompute) : null
+    if (ro && prose) ro.observe(prose)
+
     const scrollTarget: EventTarget = scrollRef?.current ?? window
     scrollTarget.addEventListener('scroll', onScroll, { passive: true })
     if (scrollTarget !== window) window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', scheduleRecompute)
     return () => {
+      clearTimeout(settleTimer)
+      ro?.disconnect()
       scrollTarget.removeEventListener('scroll', onScroll)
       if (scrollTarget !== window) window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', scheduleRecompute)
       if (raf) cancelAnimationFrame(raf)
+      if (measureRaf) cancelAnimationFrame(measureRaf)
     }
   }, [headings, containerRef, scrollRef])
 
@@ -150,11 +289,14 @@ export default function Outline({
 
   const jumpTo = (h: Heading, closeDrawer = false) => {
     emitAppEvent('qj-editor-flush')
-    const scope = containerRef?.current
-    const els = scope
-      ? scope.querySelectorAll('.ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
-      : document.querySelectorAll('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
-    const el = els[h.index] as HTMLElement | undefined
+    let el: HTMLElement | undefined = headingElsRef.current[h.index]
+    if (!el || !el.isConnected) {
+      const scope = containerRef?.current
+      const els = scope
+        ? scope.querySelectorAll('.ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+        : document.querySelectorAll('.doc-main .ink-editor .ProseMirror > :is(h1,h2,h3,h4,h5,h6)')
+      el = els[h.index] as HTMLElement | undefined
+    }
     setActiveIdx(h.index)
     if (el) {
       scrollToHeading(el)
@@ -166,38 +308,7 @@ export default function Outline({
   }
 
   const renderList = (inDrawer: boolean) => (
-    <div className={cn(!inDrawer && 'border-l border-line-subtle')}>
-      {headings.map((h) => {
-        const active = h.index === activeIdx
-        const depth = Math.min(4, Math.max(0, h.level - minLevel))
-        return (
-          <button
-            key={h.index}
-            type="button"
-            title={h.text}
-            aria-current={active ? 'location' : undefined}
-            className={cn(
-              'relative block w-full truncate pr-3 text-left text-[12.5px] leading-relaxed transition-colors duration-(--dur-fast)',
-              inDrawer
-                ? cn('rounded-md py-1.5', active ? 'bg-active font-medium text-ink' : 'text-ink-3 hover:bg-hover hover:text-ink')
-                : cn(
-                    'py-1 before:absolute before:inset-y-1 before:-left-px before:w-[2px] before:rounded-full before:transition-colors',
-                    active
-                      ? 'font-medium text-ink before:bg-ink'
-                      : cn(
-                          'text-ink-3 before:bg-transparent hover:text-ink hover:before:bg-line-strong',
-                          h.level === minLevel && 'font-medium text-ink-2',
-                        ),
-                  ),
-            )}
-            style={{ paddingLeft: 12 + depth * 11 }}
-            onClick={() => jumpTo(h, inDrawer)}
-          >
-            {h.text}
-          </button>
-        )
-      })}
-    </div>
+    <OutlineList headings={headings} minLevel={minLevel} activeIdx={activeIdx} inDrawer={inDrawer} onJump={jumpTo} />
   )
 
   return (

@@ -24,10 +24,11 @@ export function useWindowed<T extends HTMLElement>(count: number, estimate: numb
   rowHRef.current = rowH
   const countRef = useRef(count)
   countRef.current = count
+  const scrollerRef = useRef<HTMLElement | null>(null)
 
   const update = useCallback(() => {
     if (!list) return
-    const scroller = scrollParent(list)
+    const scroller = scrollerRef.current
     const top = list.getBoundingClientRect().top - (scroller ? scroller.getBoundingClientRect().top : 0)
     const viewH = scroller ? scroller.clientHeight : window.innerHeight
     const h = rowHRef.current
@@ -38,8 +39,12 @@ export function useWindowed<T extends HTMLElement>(count: number, estimate: numb
   }, [list, overscan])
 
   useEffect(() => {
-    if (!list) return
+    if (!list) {
+      scrollerRef.current = null
+      return
+    }
     const scroller = scrollParent(list)
+    scrollerRef.current = scroller
     const target: HTMLElement | Window = scroller ?? window
     let raf = 0
     const onScroll = () => {
@@ -55,12 +60,23 @@ export function useWindowed<T extends HTMLElement>(count: number, estimate: numb
     }
   }, [list, update])
 
-  useLayoutEffect(update, [update, count, rowH])
-
-  // measure the real row pitch (height + vertical margins) from the first rendered row
   useLayoutEffect(() => {
+    if (list && scrollerRef.current === null) {
+      scrollerRef.current = scrollParent(list)
+    }
+    update()
+  }, [list, update, count, rowH])
+
+  const start = Math.min(range[0], count)
+  const end = Math.min(range[1], count)
+  const hasRows = end > start
+
+  // Measure the real row pitch (height + vertical margins) once when rows mount and on container resize,
+  // NOT on every scroll range update (avoiding per-scroll ResizeObserver teardown + getComputedStyle reflow).
+  useLayoutEffect(() => {
+    if (!list || !hasRows) return
     const measure = () => {
-      const row = list?.querySelector<HTMLElement>('[data-row]')
+      const row = list.querySelector<HTMLElement>('[data-row]')
       if (!row) return
       const cs = getComputedStyle(row)
       const h = row.getBoundingClientRect().height + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom)
@@ -68,11 +84,10 @@ export function useWindowed<T extends HTMLElement>(count: number, estimate: numb
     }
     measure()
     const observer = new ResizeObserver(measure)
-    if (list) observer.observe(list)
+    observer.observe(list)
     return () => observer.disconnect()
-  }, [list, count, range])
+  }, [list, hasRows])
 
-  const [start, end] = [Math.min(range[0], count), Math.min(range[1], count)]
   return {
     listRef,
     start,

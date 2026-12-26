@@ -21,6 +21,42 @@ const (
 	tableIndexDelay = 3 * time.Second
 )
 
+type execQuerier interface {
+	querier
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func upsertDocFTS(q execQuerier, nodeID, titleSeg, bodySeg string) error {
+	var rowID int64
+	if err := q.QueryRow(`SELECT rowid FROM nodes WHERE id = ? AND deleted_at IS NULL`, nodeID).Scan(&rowID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if _, err := q.Exec(`DELETE FROM docs_fts WHERE rowid = ?`, rowID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`INSERT INTO docs_fts(rowid, title_seg, body_seg) VALUES(?,?,?)`, rowID, titleSeg, bodySeg)
+	return err
+}
+
+func reindexNodeTitleTx(tx *sql.Tx, nodeID, nodeType, title string) error {
+	if nodeType == "table" {
+		return upsertDocFTS(tx, nodeID, tokenizeForFTS(title), "")
+	}
+	var md string
+	if err := tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, nodeID).Scan(&md); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if len(md) <= ftsInlineBytes {
+		return reindexDoc(tx, nodeID, title, md)
+	}
+	_, err := tx.Exec(`INSERT INTO fts_pending(node_id, due_at) VALUES(?, ?) ON CONFLICT(node_id) DO UPDATE SET due_at = excluded.due_at`,
+		nodeID, now()+ftsQuietPeriod.Milliseconds())
+	return err
+}
+
 // indexDoc records the links of a saved document and updates its search index, now or
 // later depending on size.
 func indexDoc(tx *sql.Tx, id, title, md string, t int64) error {
@@ -39,17 +75,8 @@ func indexDoc(tx *sql.Tx, id, title, md string, t int64) error {
 }
 
 func reindexDoc(tx *sql.Tx, id, title, md string) error {
-	var repoID string
-	if err := tx.QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, id).Scan(&repoID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id); err != nil {
-		return err
-	}
 	bodyRaw := searchableText(md)
-	_, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,?,?)`,
-		id, repoID, tokenizeForFTS(title), tokenizeForFTS(bodyRaw), bodyRaw)
-	return err
+	return upsertDocFTS(tx, id, tokenizeForFTS(title), tokenizeForFTS(bodyRaw))
 }
 
 func (s *Server) indexLoop() {
@@ -111,22 +138,26 @@ func (s *Server) indexOne(id string, at int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
-	var typ, title, repoID string
+	var rowID int64
+	var typ, title string
 	var deletedAt sql.NullInt64
-	err = tx.QueryRow(`SELECT type, title, repo_id, deleted_at FROM nodes WHERE id = ?`, id).Scan(&typ, &title, &repoID, &deletedAt)
+	err = tx.QueryRow(`SELECT rowid, type, title, deleted_at FROM nodes WHERE id = ?`, id).Scan(&rowID, &typ, &title, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid {
-		_, _ = tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id)
-		_, _ = tx.Exec(`DELETE FROM records_fts WHERE table_id = ?`, id)
+		if rowID > 0 {
+			_, _ = tx.Exec(`DELETE FROM docs_fts WHERE rowid = ?`, rowID)
+		}
+		_, _ = tx.Exec(`DELETE FROM records_fts WHERE rowid IN (SELECT rowid FROM bt_records WHERE table_node_id = ?)`, id)
+		_, _ = tx.Exec(`DELETE FROM bt_record_dirty WHERE table_node_id = ?`, id)
 		return tx.Commit()
 	} else if err != nil {
 		return err
 	}
 	if typ == "table" {
-		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE rowid = ?`, rowID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-			id, repoID, tokenizeForFTS(title)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO docs_fts(rowid, title_seg, body_seg) VALUES(?,?,'')`,
+			rowID, tokenizeForFTS(title)); err != nil {
 			return err
 		}
 		if err := indexTableRecords(tx, id); err != nil {
@@ -266,68 +297,80 @@ func formatRecordSearchValues(fields []indexableField, seq int64, raw string) (t
 	return titleRaw, line.String()
 }
 
-// indexTableRecords incrementally updates records_fts only for rows marked dirty in bt_record_search.
+// indexTableRecords incrementally updates records_fts only for rows marked in bt_record_dirty,
+// then clears bt_record_dirty for tableID so steady-state dirty table size is zero.
 func indexTableRecords(tx *sql.Tx, tableID string) error {
-	var repoID string
-	if err := tx.QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, tableID).Scan(&repoID); err != nil {
+	var deletedAt sql.NullInt64
+	if err := tx.QueryRow(`SELECT deleted_at FROM nodes WHERE id = ?`, tableID).Scan(&deletedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			_, _ = tx.Exec(`DELETE FROM bt_record_dirty WHERE table_node_id = ?`, tableID)
 			return nil
 		}
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id NOT IN (SELECT id FROM bt_records WHERE table_node_id = ?)`, tableID, tableID); err != nil {
-		return err
+	if deletedAt.Valid {
+		_, _ = tx.Exec(`DELETE FROM bt_record_dirty WHERE table_node_id = ?`, tableID)
+		return nil
 	}
 	fields, err := loadIndexableFields(tx, tableID)
 	if err != nil {
 		return err
 	}
 
-	dirtyRows, err := tx.Query(`SELECT s.record_id, s.seq, r.data
-FROM bt_record_search s
-JOIN bt_records r ON r.table_node_id = s.table_node_id AND r.id = s.record_id
-WHERE s.table_node_id = ? AND s.dirty = 1`, tableID)
+	dirtyRows, err := tx.Query(`SELECT r.rowid, r.seq, r.data
+FROM bt_record_dirty d
+JOIN bt_records r ON r.table_node_id = d.table_node_id AND r.id = d.record_id
+WHERE d.table_node_id = ?`, tableID)
 	if err != nil {
 		return err
 	}
 	type dirtyUpdate struct {
-		recID    string
+		rowID    int64
 		titleRaw string
 		lineRaw  string
 	}
 	var updates []dirtyUpdate
 	for dirtyRows.Next() {
-		var recID, raw string
-		var seq int64
-		if err := dirtyRows.Scan(&recID, &seq, &raw); err != nil {
+		var rowID, seq int64
+		var raw string
+		if err := dirtyRows.Scan(&rowID, &seq, &raw); err != nil {
 			dirtyRows.Close()
 			return err
 		}
 		titleRaw, lineRaw := formatRecordSearchValues(fields, seq, raw)
-		updates = append(updates, dirtyUpdate{recID: recID, titleRaw: titleRaw, lineRaw: lineRaw})
+		updates = append(updates, dirtyUpdate{rowID: rowID, titleRaw: titleRaw, lineRaw: lineRaw})
 	}
 	dirtyRows.Close()
 	if err := dirtyRows.Err(); err != nil {
 		return err
 	}
 
-	for _, u := range updates {
-		if _, err := tx.Exec(`UPDATE bt_record_search SET line = ?, dirty = 0 WHERE table_node_id = ? AND record_id = ?`,
-			u.lineRaw, tableID, u.recID); err != nil {
+	if len(updates) > 0 {
+		delStmt, err := tx.Prepare(`DELETE FROM records_fts WHERE rowid = ?`)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM records_fts WHERE table_id = ? AND record_id = ?`, tableID, u.recID); err != nil {
+		defer delStmt.Close()
+		insStmt, err := tx.Prepare(`INSERT INTO records_fts(rowid, title_seg, body_seg) VALUES(?,?,?)`)
+		if err != nil {
 			return err
 		}
-		if u.lineRaw != "" {
-			if _, err := tx.Exec(`INSERT INTO records_fts(record_id, table_id, repo_id, title_seg, body_seg, title_raw, line_raw)
-VALUES(?,?,?,?,?,?,?)`,
-				u.recID, tableID, repoID, tokenizeForFTS(u.titleRaw), tokenizeForFTS(u.lineRaw), u.titleRaw, u.lineRaw); err != nil {
+		defer insStmt.Close()
+
+		for _, u := range updates {
+			if _, err := delStmt.Exec(u.rowID); err != nil {
 				return err
+			}
+			if u.lineRaw != "" {
+				if _, err := insStmt.Exec(u.rowID, tokenizeForFTS(u.titleRaw), tokenizeForFTS(u.lineRaw)); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return nil
+
+	_, err = tx.Exec(`DELETE FROM bt_record_dirty WHERE table_node_id = ?`, tableID)
+	return err
 }
 
 // backfillTableIndex queues every existing table once on startup if not yet indexed.
@@ -335,7 +378,11 @@ func (s *Server) backfillTableIndex() error {
 	if _, done := s.getSetting("tables_indexed"); done {
 		return nil
 	}
-	if _, err := s.db.Exec(`INSERT INTO fts_pending(node_id, due_at) SELECT id, 0 FROM nodes WHERE type = 'table' ON CONFLICT(node_id) DO NOTHING`); err != nil {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+SELECT br.table_node_id, br.id FROM bt_records br JOIN nodes n ON n.id = br.table_node_id WHERE n.type = 'table' AND n.deleted_at IS NULL`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`INSERT INTO fts_pending(node_id, due_at) SELECT id, 0 FROM nodes WHERE type = 'table' AND deleted_at IS NULL ON CONFLICT(node_id) DO NOTHING`); err != nil {
 		return err
 	}
 	return s.setSetting("tables_indexed", "1")

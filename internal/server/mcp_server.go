@@ -911,8 +911,7 @@ VALUES(?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos WHERE owner_
 				if err := initTable(tx, n.ID, n.CreatedAt); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-					n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
+				if err := upsertDocFTS(tx, n.ID, tokenizeForFTS(n.Title), ""); err != nil {
 					return err
 				}
 			}
@@ -1044,7 +1043,7 @@ VALUES(?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM repos WHERE owner_
 				if _, err := tx.Exec(`UPDATE nodes SET title = ?, updated_at = ? WHERE id = ?`, n.Title, n.UpdatedAt, n.ID); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`UPDATE docs_fts SET title_seg = ? WHERE node_id = ?`, tokenizeForFTS(n.Title), n.ID); err != nil {
+				if err := reindexNodeTitleTx(tx, n.ID, n.Type, n.Title); err != nil {
 					return err
 				}
 			}

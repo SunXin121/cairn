@@ -138,6 +138,63 @@ export function serializeFormFields(items: ResolvedFormField[]): FormFieldConfig
   })
 }
 
+/**
+ * Pre-compiles `show_if` visibility matchers once per schema change (`O(F)`) so typing in
+ * public forms evaluates each field in `O(1)` without rebuilding `TableData` on every keystroke.
+ */
+export function compileFormShowIfMap(
+  fields: (Pick<Field, 'id' | 'name' | 'type' | 'options'> & { show_if?: FormShowIf | FilterCond | null })[],
+): Map<string, (answers: Record<string, any>) => boolean> {
+  const out = new Map<string, (answers: Record<string, any>) => boolean>()
+  const hasAny = fields.some((f) => {
+    const norm = normalizeShowIf(f.show_if)
+    return Boolean(norm && norm.conds.length > 0)
+  })
+  if (!hasAny) return out
+
+  const fullFields: Field[] = fields.map((f, idx) => ({
+    id: f.id,
+    name: f.name,
+    type: f.type,
+    options: f.options ?? {},
+    sort: idx,
+  }))
+  const tempRec: Rec = {
+    id: 'form_draft',
+    seq: 1,
+    data: {},
+    sort: 1,
+    created_at: 0,
+    updated_at: 0,
+  }
+  const baseTable: TableData = {
+    id: 'tbl_form_eval',
+    title: 'form',
+    updated_at: 0,
+    fields: fullFields,
+    views: [],
+    records: [tempRec],
+  }
+
+  for (const f of fields) {
+    const norm = normalizeShowIf(f.show_if)
+    if (!norm || norm.conds.length === 0) continue
+    const tempView: View = {
+      id: `v_form_${f.id}`,
+      name: 'form',
+      type: 'form',
+      config: { filter: norm },
+      sort: 0,
+    }
+    const match = makeMatcher(baseTable, tempView)
+    out.set(f.id, (answers: Record<string, any>) => {
+      tempRec.data = answers
+      return match(tempRec)
+    })
+  }
+  return out
+}
+
 /** Evaluates a field's `show_if` rule live against the respondent's current form answers. */
 export function evalFormShowIf(
   showIf: FormShowIf | FilterCond | null | undefined,
@@ -223,9 +280,10 @@ export function validateFormSubmission(
 ): { ok: true; data: Record<string, any> } | { ok: false; errors: Record<string, string>; firstError: string } {
   const data: Record<string, any> = {}
   const errors: Record<string, string> = {}
+  const matchers = compileFormShowIfMap(fields)
 
   for (const f of fields) {
-    const shown = evalFormShowIf(f.show_if, fields, answers)
+    const shown = matchers.get(f.id)?.(answers) ?? true
     if (!shown) continue
 
     const displayLabel = f.label?.trim() || f.name

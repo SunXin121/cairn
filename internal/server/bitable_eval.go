@@ -53,13 +53,52 @@ var (
 	reNumStrip    = strings.NewReplacer(",", "", "，", "", " ", "", "\t", "", "\n", "", "\r", "")
 )
 
-func parseBitableDate(text string, withTime bool) (string, bool) {
+func parseTwoDigits(s string, off int) (int, bool) {
+	a, b := s[off], s[off+1]
+	if a < '0' || a > '9' || b < '0' || b > '9' {
+		return 0, false
+	}
+	return int(a-'0')*10 + int(b-'0'), true
+}
+
+func parseFourDigits(s string, off int) (int, bool) {
+	a, b, c, d := s[off], s[off+1], s[off+2], s[off+3]
+	if a < '0' || a > '9' || b < '0' || b > '9' || c < '0' || c > '9' || d < '0' || d > '9' {
+		return 0, false
+	}
+	return int(a-'0')*1000 + int(b-'0')*100 + int(c-'0')*10 + int(d-'0'), true
+}
+
+func parseBitableDateRaw(text string) (tm time.Time, hasTime bool, ok bool) {
 	s := strings.TrimSpace(text)
 	if s == "" {
-		return "", false
+		return time.Time{}, false, false
 	}
-	var tm time.Time
-	var ok bool
+	// Fast zero-regex ASCII path for standard YYYY-MM-DD and YYYY-MM-DD[T ]HH:MM[:SS]
+	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+		if y, yok := parseFourDigits(s, 0); yok {
+			mo, mook := parseTwoDigits(s, 5)
+			d, dok := parseTwoDigits(s, 8)
+			if mook && dok && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 {
+				if len(s) == 10 {
+					return time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local), false, true
+				}
+				if (len(s) == 16 || len(s) == 19) && (s[10] == ' ' || s[10] == 'T') && s[13] == ':' {
+					hh, hok := parseTwoDigits(s, 11)
+					mm, minok := parseTwoDigits(s, 14)
+					ssOK := true
+					if len(s) == 19 {
+						_, ssOK = parseTwoDigits(s, 17)
+						ssOK = ssOK && s[16] == ':'
+					}
+					if hok && minok && ssOK {
+						return time.Date(y, time.Month(mo), d, hh, mm, 0, 0, time.Local), true, true
+					}
+				}
+			}
+		}
+	}
+
 	if m := reBitableDate.FindStringSubmatch(s); m != nil {
 		y, _ := strconv.Atoi(m[1])
 		mo, _ := strconv.Atoi(m[2])
@@ -84,11 +123,21 @@ func parseBitableDate(text string, withTime bool) (string, bool) {
 		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02T15:04", time.RFC1123} {
 			if parsed, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 				tm = parsed.In(time.Local)
+				// Truncate seconds to minute granularity matching fmtBitableDateTime("2006-01-02 15:04")
+				tm = time.Date(tm.Year(), tm.Month(), tm.Day(), tm.Hour(), tm.Minute(), 0, 0, time.Local)
 				ok = true
 				break
 			}
 		}
 	}
+	if !ok {
+		return time.Time{}, false, false
+	}
+	return tm, reHasTimePart.MatchString(s), true
+}
+
+func parseBitableDate(text string, withTime bool) (string, bool) {
+	tm, _, ok := parseBitableDateRaw(text)
 	if !ok {
 		return "", false
 	}
@@ -96,24 +145,12 @@ func parseBitableDate(text string, withTime bool) (string, bool) {
 }
 
 func dateFromString(s string) (evalDate, bool) {
-	p, ok := parseBitableDate(s, true)
+	tm, hasTime, ok := parseBitableDateRaw(s)
 	if !ok {
 		return evalDate{}, false
 	}
-	parts := strings.Split(p, " ")
-	ymd := strings.Split(parts[0], "-")
-	hm := []string{"00", "00"}
-	if len(parts) > 1 {
-		hm = strings.Split(parts[1], ":")
-	}
-	y, _ := strconv.Atoi(ymd[0])
-	mo, _ := strconv.Atoi(ymd[1])
-	dd, _ := strconv.Atoi(ymd[2])
-	hh, _ := strconv.Atoi(hm[0])
-	mm, _ := strconv.Atoi(hm[1])
-	hasTime := reHasTimePart.MatchString(s)
 	return evalDate{
-		t:   time.Date(y, time.Month(mo), dd, hh, mm, 0, 0, time.Local).UnixMilli(),
+		t:   tm.UnixMilli(),
 		day: !hasTime,
 	}, true
 }
@@ -546,35 +583,122 @@ func tokenizeFormula(src string) ([]formulaTok, error) {
 			continue
 		}
 		switch ch {
-		case '（':
+		case '（', '(':
 			out = append(out, formulaTok{k: tokOp, strVal: "(", pos: pos})
 			i++
 			continue
-		case '）':
+		case '）', ')':
 			out = append(out, formulaTok{k: tokOp, strVal: ")", pos: pos})
 			i++
 			continue
-		case '，':
+		case '，', ',':
 			out = append(out, formulaTok{k: tokOp, strVal: ",", pos: pos})
 			i++
 			continue
-		}
-		matchedOp := ""
-		for _, op := range formulaOps {
-			opRunes := []rune(op)
-			if i+len(opRunes) <= n && string(runes[i:i+len(opRunes)]) == op {
-				matchedOp = op
-				i += len(opRunes)
-				break
+		case '+':
+			out = append(out, formulaTok{k: tokOp, strVal: "+", pos: pos})
+			i++
+			continue
+		case '-':
+			out = append(out, formulaTok{k: tokOp, strVal: "-", pos: pos})
+			i++
+			continue
+		case '*':
+			out = append(out, formulaTok{k: tokOp, strVal: "*", pos: pos})
+			i++
+			continue
+		case '/':
+			out = append(out, formulaTok{k: tokOp, strVal: "/", pos: pos})
+			i++
+			continue
+		case '%':
+			out = append(out, formulaTok{k: tokOp, strVal: "%", pos: pos})
+			i++
+			continue
+		case '&':
+			if i+1 < n && runes[i+1] == '&' {
+				out = append(out, formulaTok{k: tokOp, strVal: "&&", pos: pos})
+				i += 2
+			} else {
+				out = append(out, formulaTok{k: tokOp, strVal: "&", pos: pos})
+				i++
 			}
+			continue
+		case '|':
+			if i+1 < n && runes[i+1] == '|' {
+				out = append(out, formulaTok{k: tokOp, strVal: "||", pos: pos})
+				i += 2
+				continue
+			}
+		case '=':
+			if i+1 < n && runes[i+1] == '=' {
+				out = append(out, formulaTok{k: tokOp, strVal: "==", pos: pos})
+				i += 2
+			} else {
+				out = append(out, formulaTok{k: tokOp, strVal: "=", pos: pos})
+				i++
+			}
+			continue
+		case '!':
+			if i+1 < n && runes[i+1] == '=' {
+				out = append(out, formulaTok{k: tokOp, strVal: "!=", pos: pos})
+				i += 2
+			} else {
+				out = append(out, formulaTok{k: tokOp, strVal: "!", pos: pos})
+				i++
+			}
+			continue
+		case '<':
+			if i+1 < n && runes[i+1] == '>' {
+				out = append(out, formulaTok{k: tokOp, strVal: "<>", pos: pos})
+				i += 2
+			} else if i+1 < n && runes[i+1] == '=' {
+				out = append(out, formulaTok{k: tokOp, strVal: "<=", pos: pos})
+				i += 2
+			} else {
+				out = append(out, formulaTok{k: tokOp, strVal: "<", pos: pos})
+				i++
+			}
+			continue
+		case '>':
+			if i+1 < n && runes[i+1] == '=' {
+				out = append(out, formulaTok{k: tokOp, strVal: ">=", pos: pos})
+				i += 2
+			} else {
+				out = append(out, formulaTok{k: tokOp, strVal: ">", pos: pos})
+				i++
+			}
+			continue
 		}
-		if matchedOp == "" {
-			return nil, &FormulaError{Message: fmt.Sprintf("无法识别的字符「%c」", ch), Pos: pos}
-		}
-		out = append(out, formulaTok{k: tokOp, strVal: matchedOp, pos: pos})
+		return nil, &FormulaError{Message: fmt.Sprintf("无法识别的字符「%c」", ch), Pos: pos}
 	}
 	out = append(out, formulaTok{k: tokEOF, pos: n})
 	return out, nil
+}
+
+var (
+	formulaTokCacheMu sync.RWMutex
+	formulaTokCache   = map[string][]formulaTok{}
+)
+
+func cachedTokenizeFormula(src string) ([]formulaTok, error) {
+	formulaTokCacheMu.RLock()
+	toks, ok := formulaTokCache[src]
+	formulaTokCacheMu.RUnlock()
+	if ok {
+		return toks, nil
+	}
+	toks, err := tokenizeFormula(src)
+	if err != nil {
+		return nil, err
+	}
+	formulaTokCacheMu.Lock()
+	if len(formulaTokCache) >= maxParsedFormulaCacheCap {
+		formulaTokCache = make(map[string][]formulaTok, 128)
+	}
+	formulaTokCache[src] = toks
+	formulaTokCacheMu.Unlock()
+	return toks, nil
 }
 
 // ---------- 48 built-in functions ----------
@@ -992,18 +1116,20 @@ type evalFieldOpts struct {
 
 type evalField struct {
 	Field
-	opts     evalFieldOpts
-	choiceID map[string]int // choice.ID -> index in opts.Choices
-	rtKind   string         // number | text | date | datetime | checkbox | list
-	rtError  string
-	rtTitles map[string]string
-	rtTarget *evalField
-	rtBase   *evalField
-	rtValues map[string]any // expression pseudo-fields
+	colIdx     int // index in evalTableCtx.store.cols (-1 if synthetic/expr)
+	opts       evalFieldOpts
+	choiceID   map[string]int // choice.ID -> index in opts.Choices
+	rtKind     string         // number | text | date | datetime | checkbox | list
+	rtError    string
+	rtTitles   map[string]string
+	rtTarget   *evalField
+	rtBase     *evalField
+	rtValues   map[string]any // fallback expression pseudo-fields
+	derivedCol *derivedColBuf // row-indexed derived values (zero string map hashing)
 }
 
 func parseEvalField(f Field) *evalField {
-	ef := &evalField{Field: f, choiceID: map[string]int{}}
+	ef := &evalField{Field: f, colIdx: -1, choiceID: map[string]int{}}
 	_ = json.Unmarshal(f.Options, &ef.opts)
 	for idx, c := range ef.opts.Choices {
 		ef.choiceID[c.ID] = idx
@@ -1035,7 +1161,9 @@ func isComputedFieldType(typ string) bool {
 
 type evalRecord struct {
 	rec  Record
-	data map[string]any
+	row  int
+	ctx  *evalTableCtx
+	data map[string]any // nil in columnar mode; used only for ad-hoc probe/test records
 }
 
 func parseEvalRecord(r Record) *evalRecord {
@@ -1046,10 +1174,16 @@ func parseEvalRecord(r Record) *evalRecord {
 	if m == nil {
 		m = map[string]any{}
 	}
-	return &evalRecord{rec: r, data: m}
+	return &evalRecord{rec: r, row: -1, data: m}
 }
 
 func rawEvalCellValue(er *evalRecord, ef *evalField) any {
+	if ef.derivedCol != nil && er.ctx != nil && er.row >= 0 {
+		if v, ok := ef.derivedCol.get(er.row); ok {
+			return v
+		}
+		return nil
+	}
 	if ef.rtValues != nil {
 		return ef.rtValues[er.rec.ID]
 	}
@@ -1061,7 +1195,77 @@ func rawEvalCellValue(er *evalRecord, ef *evalField) any {
 	case "modified_time":
 		return float64(er.rec.UpdatedAt)
 	}
-	return er.data[ef.ID]
+	if er.data != nil {
+		return er.data[ef.ID]
+	}
+	if er.ctx != nil && er.ctx.store != nil && ef.colIdx >= 0 && ef.colIdx < len(er.ctx.store.cols) && er.row >= 0 {
+		return er.ctx.store.cols[ef.colIdx].getValue(er.row)
+	}
+	return nil
+}
+
+// fastFormulaCellValue reads a cell for formula evaluation directly from columnar storage
+// without intermediate string-date re-parsing or temporary []string allocations.
+func fastFormulaCellValue(ef *evalField, er *evalRecord, read cellReaderFn) any {
+	if read == nil && er.data == nil && er.ctx != nil && er.ctx.store != nil && ef.colIdx >= 0 && ef.colIdx < len(er.ctx.store.cols) && er.row >= 0 && !isDerivedFieldType(ef.Type) {
+		col := &er.ctx.store.cols[ef.colIdx]
+		if col.sparse == nil {
+			switch ef.Type {
+			case "date":
+				if d, ok := col.getEvalDate(er.row); ok {
+					return d
+				}
+				return nil
+			case "number", "rating", "progress":
+				if hasBit(col.validBits, er.row) {
+					return col.floats[er.row]
+				}
+				return nil
+			case "checkbox":
+				return hasBit(col.validBits, er.row) && hasBit(col.flagBits, er.row)
+			case "select":
+				if er.row < len(col.strIdx) {
+					if idx := col.strIdx[er.row]; idx > 0 {
+						if name, found := ef.choiceName(col.dict[idx-1]); found {
+							return name
+						}
+					}
+				}
+				return nil
+			case "multiselect":
+				n := col.listLen(er.row)
+				if n == 0 {
+					return []any{}
+				}
+				out := make([]any, 0, n)
+				col.forEachListStr(er.row, func(id string) {
+					if name, found := ef.choiceName(id); found && name != "" {
+						out = append(out, name)
+					}
+				})
+				return out
+			case "link":
+				n := col.listLen(er.row)
+				if n == 0 || ef.rtTitles == nil {
+					return []any{}
+				}
+				out := make([]any, 0, n)
+				col.forEachListStr(er.row, func(id string) {
+					if title, ok := ef.rtTitles[id]; ok {
+						out = append(out, title)
+					}
+				})
+				return out
+			}
+		}
+	}
+	var raw any
+	if read != nil {
+		raw = read(ef, er)
+	} else {
+		raw = rawEvalCellValue(er, ef)
+	}
+	return toFormulaValue(ef, raw)
 }
 
 func toFormulaValue(ef *evalField, v any) any {
@@ -1244,6 +1448,28 @@ func toCellValue(v any) (val any, kind string, hasValue bool) {
 type cellReaderFn func(f *evalField, r *evalRecord) any
 type evalNodeFn func(r *evalRecord) any
 
+// evalScratch provides a reusable argument evaluation stack and batch-hoisted TODAY/NOW timestamps
+// so evaluating 100k rows does zero per-row make([]any, len(args)) allocations.
+type evalScratch struct {
+	buf     [64]any
+	sp      int
+	extra   []any
+	hasTime bool
+	today   evalDate
+	nowVal  evalDate
+}
+
+func newBatchEvalScratch() evalScratch {
+	ms := now()
+	return evalScratch{
+		hasTime: true,
+		today:   evalDate{t: evalDayStart(ms), day: true},
+		nowVal:  evalDate{t: ms, day: false},
+	}
+}
+
+type fastNodeFn func(r *evalRecord, sc *evalScratch) any
+
 func makeFieldResolver(fields []*evalField) func(ref string) *evalField {
 	byID := make(map[string]*evalField, len(fields))
 	byName := make(map[string]*evalField, len(fields))
@@ -1269,17 +1495,25 @@ func defaultEvalReader(f *evalField, r *evalRecord) any {
 }
 
 func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNodeFn, error) {
-	toks, err := tokenizeFormula(src)
+	fn, _, _, err := compileFastEvalExpr(fields, src, read)
 	if err != nil {
 		return nil, err
 	}
-	resolveField := makeFieldResolver(fields)
-	if read == nil {
-		read = defaultEvalReader
+	return func(r *evalRecord) any {
+		var sc evalScratch
+		return fn(r, &sc)
+	}, nil
+}
+
+func compileFastEvalExpr(fields []*evalField, src string, read cellReaderFn) (root fastNodeFn, hasToday bool, hasNow bool, err error) {
+	toks, err := cachedTokenizeFormula(src)
+	if err != nil {
+		return nil, false, false, err
 	}
-	valueOf := func(f *evalField) evalNodeFn {
-		return func(r *evalRecord) any {
-			return toFormulaValue(f, read(f, r))
+	resolveField := makeFieldResolver(fields)
+	valueOf := func(f *evalField) fastNodeFn {
+		return func(r *evalRecord, _ *evalScratch) any {
+			return fastFormulaCellValue(f, r, read)
 		}
 	}
 
@@ -1304,17 +1538,17 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 		return nil
 	}
 
-	var parseOr func() (evalNodeFn, error)
-	var parseAnd func() (evalNodeFn, error)
-	var parseNot func() (evalNodeFn, error)
-	var parseCmp func() (evalNodeFn, error)
-	var parseConcat func() (evalNodeFn, error)
-	var parseAdditive func() (evalNodeFn, error)
-	var parseMul func() (evalNodeFn, error)
-	var parseUnary func() (evalNodeFn, error)
-	var parsePrimary func() (evalNodeFn, error)
+	var parseOr func() (fastNodeFn, error)
+	var parseAnd func() (fastNodeFn, error)
+	var parseNot func() (fastNodeFn, error)
+	var parseCmp func() (fastNodeFn, error)
+	var parseConcat func() (fastNodeFn, error)
+	var parseAdditive func() (fastNodeFn, error)
+	var parseMul func() (fastNodeFn, error)
+	var parseUnary func() (fastNodeFn, error)
+	var parsePrimary func() (fastNodeFn, error)
 
-	parseOr = func() (evalNodeFn, error) {
+	parseOr = func() (fastNodeFn, error) {
 		l, err := parseAnd()
 		if err != nil {
 			return nil, err
@@ -1326,12 +1560,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			if err != nil {
 				return nil, err
 			}
-			l = func(r *evalRecord) any { return evalTruthy(a(r)) || evalTruthy(b(r)) }
+			l = func(r *evalRecord, sc *evalScratch) any { return evalTruthy(a(r, sc)) || evalTruthy(b(r, sc)) }
 		}
 		return l, nil
 	}
 
-	parseAnd = func() (evalNodeFn, error) {
+	parseAnd = func() (fastNodeFn, error) {
 		l, err := parseNot()
 		if err != nil {
 			return nil, err
@@ -1343,12 +1577,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			if err != nil {
 				return nil, err
 			}
-			l = func(r *evalRecord) any { return evalTruthy(a(r)) && evalTruthy(b(r)) }
+			l = func(r *evalRecord, sc *evalScratch) any { return evalTruthy(a(r, sc)) && evalTruthy(b(r, sc)) }
 		}
 		return l, nil
 	}
 
-	parseNot = func() (evalNodeFn, error) {
+	parseNot = func() (fastNodeFn, error) {
 		nextIsLParen := i+1 < len(toks) && toks[i+1].k == tokOp && toks[i+1].strVal == "("
 		if isOp("!") || (isWord("NOT") && !nextIsLParen) {
 			i++
@@ -1356,12 +1590,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			if err != nil {
 				return nil, err
 			}
-			return func(r *evalRecord) any { return !evalTruthy(a(r)) }, nil
+			return func(r *evalRecord, sc *evalScratch) any { return !evalTruthy(a(r, sc)) }, nil
 		}
 		return parseCmp()
 	}
 
-	parseCmp = func() (evalNodeFn, error) {
+	parseCmp = func() (fastNodeFn, error) {
 		l, err := parseConcat()
 		if err != nil {
 			return nil, err
@@ -1376,13 +1610,13 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			}
 			switch op {
 			case "=", "==":
-				l = func(r *evalRecord) any { return evalEquals(a(r), b(r)) }
+				l = func(r *evalRecord, sc *evalScratch) any { return evalEquals(a(r, sc), b(r, sc)) }
 			case "!=", "<>":
-				l = func(r *evalRecord) any { return !evalEquals(a(r), b(r)) }
+				l = func(r *evalRecord, sc *evalScratch) any { return !evalEquals(a(r, sc), b(r, sc)) }
 			default:
 				opCopy := op
-				l = func(r *evalRecord) any {
-					x, y := a(r), b(r)
+				l = func(r *evalRecord, sc *evalScratch) any {
+					x, y := a(r, sc), b(r, sc)
 					if isEvalEmpty(x) || isEvalEmpty(y) {
 						return false
 					}
@@ -1406,7 +1640,7 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 		return l, nil
 	}
 
-	parseConcat = func() (evalNodeFn, error) {
+	parseConcat = func() (fastNodeFn, error) {
 		l, err := parseAdditive()
 		if err != nil {
 			return nil, err
@@ -1418,12 +1652,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			if err != nil {
 				return nil, err
 			}
-			l = func(r *evalRecord) any { return evalToStr(a(r)) + evalToStr(b(r)) }
+			l = func(r *evalRecord, sc *evalScratch) any { return evalToStr(a(r, sc)) + evalToStr(b(r, sc)) }
 		}
 		return l, nil
 	}
 
-	parseAdditive = func() (evalNodeFn, error) {
+	parseAdditive = func() (fastNodeFn, error) {
 		l, err := parseMul()
 		if err != nil {
 			return nil, err
@@ -1439,12 +1673,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			if err != nil {
 				return nil, err
 			}
-			l = func(r *evalRecord) any { return evalAdd(a(r), b(r), sign) }
+			l = func(r *evalRecord, sc *evalScratch) any { return evalAdd(a(r, sc), b(r, sc), sign) }
 		}
 		return l, nil
 	}
 
-	parseMul = func() (evalNodeFn, error) {
+	parseMul = func() (fastNodeFn, error) {
 		l, err := parseUnary()
 		if err != nil {
 			return nil, err
@@ -1459,24 +1693,30 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 			}
 			switch op {
 			case "*":
-				l = func(r *evalRecord) any { return evalFiniteNum(evalToNum(a(r)) * evalToNum(b(r))) }
+				l = func(r *evalRecord, sc *evalScratch) any {
+					return evalFiniteNum(evalToNum(a(r, sc)) * evalToNum(b(r, sc)))
+				}
 			case "/":
-				l = func(r *evalRecord) any { return evalFiniteNum(evalToNum(a(r)) / evalToNum(b(r))) }
+				l = func(r *evalRecord, sc *evalScratch) any {
+					return evalFiniteNum(evalToNum(a(r, sc)) / evalToNum(b(r, sc)))
+				}
 			default:
-				l = func(r *evalRecord) any { return evalFiniteNum(math.Mod(evalToNum(a(r)), evalToNum(b(r)))) }
+				l = func(r *evalRecord, sc *evalScratch) any {
+					return evalFiniteNum(math.Mod(evalToNum(a(r, sc)), evalToNum(b(r, sc))))
+				}
 			}
 		}
 		return l, nil
 	}
 
-	parseUnary = func() (evalNodeFn, error) {
+	parseUnary = func() (fastNodeFn, error) {
 		if isOp("-") {
 			i++
 			a, err := parseUnary()
 			if err != nil {
 				return nil, err
 			}
-			return func(r *evalRecord) any { return evalFiniteNum(-evalToNum(a(r))) }, nil
+			return func(r *evalRecord, sc *evalScratch) any { return evalFiniteNum(-evalToNum(a(r, sc))) }, nil
 		}
 		if isOp("+") {
 			i++
@@ -1485,17 +1725,17 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 		return parsePrimary()
 	}
 
-	parsePrimary = func() (evalNodeFn, error) {
+	parsePrimary = func() (fastNodeFn, error) {
 		tk := peek()
 		switch tk.k {
 		case tokNum:
 			i++
 			v := tk.numVal
-			return func(_ *evalRecord) any { return v }, nil
+			return func(_ *evalRecord, _ *evalScratch) any { return v }, nil
 		case tokStr:
 			i++
 			v := tk.strVal
-			return func(_ *evalRecord) any { return v }, nil
+			return func(_ *evalRecord, _ *evalScratch) any { return v }, nil
 		case tokField:
 			i++
 			f := resolveField(tk.strVal)
@@ -1516,7 +1756,7 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 					return nil, &FormulaError{Message: fmt.Sprintf("未知函数 %s", tk.strVal), Pos: tk.pos}
 				}
 				i++
-				var args []evalNodeFn
+				var args []fastNodeFn
 				if !isOp(")") {
 					arg, err := parseOr()
 					if err != nil {
@@ -1546,34 +1786,99 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 					}
 					return nil, &FormulaError{Message: fmt.Sprintf("%s 需要 %s参数", def.name, desc), Pos: tk.pos}
 				}
-				if def.name == "IF" {
+				switch def.name {
+				case "TODAY":
+					hasToday = true
+					return func(_ *evalRecord, sc *evalScratch) any {
+						if sc != nil && sc.hasTime {
+							return sc.today
+						}
+						return evalDate{t: evalDayStart(now()), day: true}
+					}, nil
+				case "NOW":
+					hasNow = true
+					return func(_ *evalRecord, sc *evalScratch) any {
+						if sc != nil && sc.hasTime {
+							return sc.nowVal
+						}
+						return evalDate{t: now(), day: false}
+					}, nil
+				case "IF":
 					condFn, trueFn := args[0], args[1]
-					var falseFn evalNodeFn
+					var falseFn fastNodeFn
 					if len(args) >= 3 {
 						falseFn = args[2]
 					}
-					return func(r *evalRecord) any {
-						if evalTruthy(condFn(r)) {
-							return trueFn(r)
+					return func(r *evalRecord, sc *evalScratch) any {
+						if evalTruthy(condFn(r, sc)) {
+							return trueFn(r, sc)
 						}
 						if falseFn != nil {
-							return falseFn(r)
+							return falseFn(r, sc)
+						}
+						return nil
+					}, nil
+				case "AND":
+					return func(r *evalRecord, sc *evalScratch) any {
+						for _, af := range args {
+							if !evalTruthy(af(r, sc)) {
+								return false
+							}
+						}
+						return true
+					}, nil
+				case "OR":
+					return func(r *evalRecord, sc *evalScratch) any {
+						for _, af := range args {
+							if evalTruthy(af(r, sc)) {
+								return true
+							}
+						}
+						return false
+					}, nil
+				case "SWITCH":
+					return func(r *evalRecord, sc *evalScratch) any {
+						v := args[0](r, sc)
+						rest := args[1:]
+						for k := 0; k+1 < len(rest); k += 2 {
+							if evalEquals(v, rest[k](r, sc)) {
+								return rest[k+1](r, sc)
+							}
+						}
+						if len(rest)%2 == 1 {
+							return rest[len(rest)-1](r, sc)
 						}
 						return nil
 					}, nil
 				}
 				fn := def.fn
-				return func(r *evalRecord) any {
-					vals := make([]any, len(args))
+				nArgs := len(args)
+				if nArgs == 0 {
+					return func(_ *evalRecord, _ *evalScratch) any { return fn(nil) }, nil
+				}
+				return func(r *evalRecord, sc *evalScratch) any {
+					if sc != nil && sc.sp+nArgs <= len(sc.buf) {
+						base := sc.sp
+						sc.sp += nArgs
+						vals := sc.buf[base:sc.sp]
+						for idx, af := range args {
+							vals[idx] = af(r, sc)
+						}
+						res := fn(vals)
+						clear(vals)
+						sc.sp = base
+						return res
+					}
+					vals := make([]any, nArgs)
 					for idx, af := range args {
-						vals[idx] = af(r)
+						vals[idx] = af(r, sc)
 					}
 					return fn(vals)
 				}, nil
 			}
 			upper := strings.ToUpper(tk.strVal)
 			if kwVal, isKW := formulaKeywords[upper]; isKW {
-				return func(_ *evalRecord) any { return kwVal }, nil
+				return func(_ *evalRecord, _ *evalScratch) any { return kwVal }, nil
 			}
 			f := resolveField(tk.strVal)
 			if f == nil {
@@ -1603,12 +1908,12 @@ func compileEvalExpr(fields []*evalField, src string, read cellReaderFn) (evalNo
 
 	e, err := parseOr()
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if rest := peek(); rest.k != tokEOF {
-		return nil, &FormulaError{Message: "表达式在这里多出了内容，是否缺少 AND / OR？", Pos: rest.pos}
+		return nil, false, false, &FormulaError{Message: "表达式在这里多出了内容，是否缺少 AND / OR？", Pos: rest.pos}
 	}
-	return e, nil
+	return e, hasToday, hasNow, nil
 }
 
 // ---------- stored <-> display expression rewriting ----------
@@ -1736,6 +2041,7 @@ var rollupDefaultKinds = map[string]string{
 type evalTableCtx struct {
 	id         string
 	raw        *TableData
+	store      *tableColumnStore
 	fields     []*evalField
 	byID       map[string]*evalField
 	records    []*evalRecord
@@ -1745,60 +2051,86 @@ type evalTableCtx struct {
 }
 
 type derivedTable struct {
-	raw      *TableData
-	ctx      *evalTableCtx
-	computed map[string]map[string]any // recordID -> fieldID -> computed value
+	raw            *TableData
+	ctx            *evalTableCtx
+	derivedFields  []*evalField
+	hasVolatileNow bool
+}
+
+func (dt *derivedTable) computedForRecord(er *evalRecord) map[string]any {
+	if dt == nil || er == nil || len(dt.derivedFields) == 0 {
+		return map[string]any{}
+	}
+	var out map[string]any
+	for _, f := range dt.derivedFields {
+		if f.derivedCol != nil && er.row >= 0 {
+			if v, ok := f.derivedCol.get(er.row); ok {
+				if out == nil {
+					out = make(map[string]any, len(dt.derivedFields))
+				}
+				out[f.ID] = v
+			}
+		}
+	}
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
 }
 
 type bitableEvaluator struct {
-	tables map[string]*evalTableCtx
-	cols   map[string]map[string]any // tableID+":"+fieldID -> recordID -> value
-	busy   []*evalField
-	busyID map[string]bool
+	tables         map[string]*evalTableCtx
+	cols           map[string]*derivedColBuf // tableID+":"+fieldID -> row-indexed derived values
+	busy           []*evalField
+	busyID         map[string]bool
+	hasVolatileNow bool
 }
 
-func newBitableEvaluator(root *TableData) *bitableEvaluator {
-	ev := &bitableEvaluator{
-		tables: map[string]*evalTableCtx{},
-		cols:   map[string]map[string]any{},
-		busyID: map[string]bool{},
-	}
-	addTable := func(t *TableData) {
-		if t == nil || ev.tables[t.ID] != nil {
-			return
-		}
-		fields := make([]*evalField, len(t.Fields))
-		byID := make(map[string]*evalField, len(t.Fields))
-		for i := range t.Fields {
-			ef := parseEvalField(t.Fields[i])
-			fields[i] = ef
-			byID[ef.ID] = ef
-		}
-		recs := make([]*evalRecord, len(t.Records))
-		recByID := make(map[string]*evalRecord, len(t.Records))
+func buildEvalTableCtx(t *TableData, prebuiltStore *tableColumnStore) *evalTableCtx {
+	store := prebuiltStore
+	if store == nil {
+		store = newTableColumnStore(t.Fields, len(t.Records))
 		for i := range t.Records {
-			er := parseEvalRecord(t.Records[i])
-			recs[i] = er
-			recByID[er.rec.ID] = er
+			store.ingestRow(i, t.Records[i].Data)
 		}
-		ev.tables[t.ID] = &evalTableCtx{
-			id:         t.ID,
-			raw:        t,
-			fields:     fields,
-			byID:       byID,
-			records:    recs,
-			recByID:    recByID,
-			linkTarget: map[string]*evalTableCtx{},
+		store.seal()
+	}
+	fields := make([]*evalField, len(t.Fields))
+	byID := make(map[string]*evalField, len(t.Fields))
+	for i := range t.Fields {
+		ef := parseEvalField(t.Fields[i])
+		ef.colIdx = i
+		fields[i] = ef
+		byID[ef.ID] = ef
+	}
+	ctx := &evalTableCtx{
+		id:         t.ID,
+		raw:        t,
+		store:      store,
+		fields:     fields,
+		byID:       byID,
+		linkTarget: map[string]*evalTableCtx{},
+	}
+	// Single contiguous arena allocation for all evalRecord structs (1 alloc instead of N!)
+	recArena := make([]evalRecord, len(t.Records))
+	recs := make([]*evalRecord, len(t.Records))
+	recByID := make(map[string]*evalRecord, len(t.Records))
+	for i := range t.Records {
+		recArena[i] = evalRecord{
+			rec: t.Records[i],
+			row: i,
+			ctx: ctx,
 		}
+		er := &recArena[i]
+		recs[i] = er
+		recByID[er.rec.ID] = er
 	}
-	addTable(root)
-	for _, lt := range root.Linked {
-		addTable(lt)
-	}
-	for _, lt := range root.ctx {
-		addTable(lt)
-	}
+	ctx.records = recs
+	ctx.recByID = recByID
+	return ctx
+}
 
+func (ev *bitableEvaluator) wireLinksAndTargets() {
 	// Setup link fields first
 	for _, ctx := range ev.tables {
 		for _, f := range ctx.fields {
@@ -1846,6 +2178,28 @@ func newBitableEvaluator(root *TableData) *bitableEvaluator {
 			f.rtTarget = targetFld
 		}
 	}
+}
+
+func newBitableEvaluator(root *TableData) *bitableEvaluator {
+	ev := &bitableEvaluator{
+		tables: map[string]*evalTableCtx{},
+		cols:   map[string]*derivedColBuf{},
+		busyID: map[string]bool{},
+	}
+	addTable := func(t *TableData) {
+		if t == nil || ev.tables[t.ID] != nil {
+			return
+		}
+		ev.tables[t.ID] = buildEvalTableCtx(t, nil)
+	}
+	addTable(root)
+	for _, lt := range root.Linked {
+		addTable(lt)
+	}
+	for _, lt := range root.ctx {
+		addTable(lt)
+	}
+	ev.wireLinksAndTargets()
 	return ev
 }
 
@@ -1876,10 +2230,22 @@ func (ev *bitableEvaluator) value(tableID string, f *evalField, r *evalRecord) a
 	if !isDerivedFieldType(f.Type) {
 		return rawEvalCellValue(r, f)
 	}
-	return ev.column(tableID, f)[r.rec.ID]
+	if f.derivedCol != nil && r.row >= 0 {
+		v, _ := f.derivedCol.get(r.row)
+		return v
+	}
+	col := ev.column(tableID, f)
+	if r.row >= 0 {
+		v, _ := col.get(r.row)
+		return v
+	}
+	return nil
 }
 
-func (ev *bitableEvaluator) column(tableID string, f *evalField) map[string]any {
+func (ev *bitableEvaluator) column(tableID string, f *evalField) *derivedColBuf {
+	if f.derivedCol != nil {
+		return f.derivedCol
+	}
 	key := tableID + ":" + f.ID
 	if col, ok := ev.cols[key]; ok {
 		return col
@@ -1889,12 +2255,12 @@ func (ev *bitableEvaluator) column(tableID string, f *evalField) map[string]any 
 			g.rtError = "字段之间存在循环引用"
 		}
 		f.rtError = "字段之间存在循环引用"
-		return map[string]any{}
+		return &derivedColBuf{}
 	}
 	ev.busyID[key] = true
 	ev.busy = append(ev.busy, f)
 	ctx := ev.tables[tableID]
-	var col map[string]any
+	var col *derivedColBuf
 	if f.Type == "formula" {
 		col = ev.evalFormulaCol(ctx, f)
 	} else {
@@ -1903,6 +2269,7 @@ func (ev *bitableEvaluator) column(tableID string, f *evalField) map[string]any 
 	ev.busy = ev.busy[:len(ev.busy)-1]
 	delete(ev.busyID, key)
 	ev.cols[key] = col
+	f.derivedCol = col
 	return col
 }
 
@@ -1916,27 +2283,31 @@ func evalPlainCoerce(v any) string {
 	return evalToStr(v)
 }
 
-func (ev *bitableEvaluator) evalFormulaCol(ctx *evalTableCtx, f *evalField) map[string]any {
-	col := map[string]any{}
+func (ev *bitableEvaluator) evalFormulaCol(ctx *evalTableCtx, f *evalField) *derivedColBuf {
+	col := newDerivedColBuf(len(ctx.records))
 	src := strings.TrimSpace(f.opts.Expr)
 	if src == "" {
 		f.rtError = "未填写公式"
 		return col
 	}
-	compiled, err := compileEvalExpr(ctx.fields, src, func(g *evalField, r *evalRecord) any {
+	compiled, _, hasNow, err := compileFastEvalExpr(ctx.fields, src, func(g *evalField, r *evalRecord) any {
 		return ev.value(ctx.id, g, r)
 	})
 	if err != nil {
 		f.rtError = err.Error()
 		return col
 	}
+	if hasNow {
+		ev.hasVolatileNow = true
+	}
+	sc := newBatchEvalScratch()
 	kinds := map[string]bool{}
 	for _, r := range ctx.records {
-		val, kind, ok := toCellValue(compiled(r))
+		val, kind, ok := toCellValue(compiled(r, &sc))
 		if !ok {
 			continue
 		}
-		col[r.rec.ID] = val
+		col.set(r.row, val)
 		if kind != "" {
 			kinds[kind] = true
 		}
@@ -1972,8 +2343,8 @@ func (ev *bitableEvaluator) evalFormulaCol(ctx *evalTableCtx, f *evalField) map[
 				probeData[gf.ID] = "x"
 			}
 		}
-		probeRec := &evalRecord{rec: Record{ID: "__probe__", Seq: 1, CreatedAt: now(), UpdatedAt: now()}, data: probeData}
-		if _, kind, ok := toCellValue(compiled(probeRec)); ok && kind != "" {
+		probeRec := &evalRecord{rec: Record{ID: "__probe__", Seq: 1, CreatedAt: now(), UpdatedAt: now()}, row: -1, data: probeData}
+		if _, kind, ok := toCellValue(compiled(probeRec, &sc)); ok && kind != "" {
 			kinds[kind] = true
 		}
 	}
@@ -1990,10 +2361,14 @@ func (ev *bitableEvaluator) evalFormulaCol(ctx *evalTableCtx, f *evalField) map[
 		f.rtKind = "text"
 	}
 	if f.rtKind == "text" && len(kinds) > 1 {
-		for id, v := range col {
+		for row := range col.vals {
+			if !hasBit(col.bits, row) {
+				continue
+			}
+			v := col.vals[row]
 			if _, isStr := v.(string); !isStr {
 				if _, isArr := v.([]any); !isArr {
-					col[id] = evalPlainCoerce(v)
+					col.vals[row] = evalPlainCoerce(v)
 				}
 			}
 		}
@@ -2173,7 +2548,15 @@ func (ev *bitableEvaluator) linkedItems(ctx *evalTableCtx, f *evalField, r *eval
 		return nil
 	}
 	var out []any
-	for _, id := range toStringListAny(r.data[link.ID]) {
+	if r.data == nil && ctx.store != nil && link.colIdx >= 0 && link.colIdx < len(ctx.store.cols) && r.row >= 0 {
+		ctx.store.cols[link.colIdx].forEachListStr(r.row, func(id string) {
+			if rec := tctx.recByID[id]; rec != nil {
+				pushLookupItems(&out, target, ev.value(tctx.id, target, rec))
+			}
+		})
+		return out
+	}
+	for _, id := range toStringListAny(rawEvalCellValue(r, link)) {
 		rec := tctx.recByID[id]
 		if rec == nil {
 			continue
@@ -2183,8 +2566,8 @@ func (ev *bitableEvaluator) linkedItems(ctx *evalTableCtx, f *evalField, r *eval
 	return out
 }
 
-func (ev *bitableEvaluator) evalLookupOrRollupCol(ctx *evalTableCtx, f *evalField) map[string]any {
-	col := map[string]any{}
+func (ev *bitableEvaluator) evalLookupOrRollupCol(ctx *evalTableCtx, f *evalField) *derivedColBuf {
+	col := newDerivedColBuf(len(ctx.records))
 	if f.rtTarget == nil {
 		return col
 	}
@@ -2197,7 +2580,7 @@ func (ev *bitableEvaluator) evalLookupOrRollupCol(ctx *evalTableCtx, f *evalFiel
 		f.rtKind = "list"
 		for _, r := range ctx.records {
 			if items := ev.linkedItems(ctx, f, r); len(items) > 0 {
-				col[r.rec.ID] = items
+				col.set(r.row, items)
 			}
 		}
 		return col
@@ -2219,7 +2602,7 @@ func (ev *bitableEvaluator) evalLookupOrRollupCol(ctx *evalTableCtx, f *evalFiel
 		if s, isS := v.(string); isS && kind == "date" && len(s) > 10 {
 			kind = "datetime"
 		}
-		col[r.rec.ID] = v
+		col.set(r.row, v)
 	}
 	f.rtKind = kind
 	return col
@@ -2286,29 +2669,50 @@ func buildBaseEvalField(f *evalField) *evalField {
 	return &cp
 }
 
-func deriveTable(t *TableData) *derivedTable {
-	ev := newBitableEvaluator(t)
-	ctx := ev.tables[t.ID]
-	computed := make(map[string]map[string]any, len(ctx.records))
-	for _, r := range ctx.records {
-		computed[r.rec.ID] = map[string]any{}
-	}
+func finalizeEvaluatorRoot(ev *bitableEvaluator, rootTable *TableData) *derivedTable {
+	ctx := ev.tables[rootTable.ID]
+	var derivedFields []*evalField
 	for _, f := range ctx.fields {
 		if !isDerivedFieldType(f.Type) {
 			continue
 		}
-		col := ev.column(t.ID, f)
+		f.derivedCol = ev.column(rootTable.ID, f)
 		f.rtBase = buildBaseEvalField(f)
-		for _, r := range ctx.records {
-			if v, ok := col[r.rec.ID]; ok {
-				r.data[f.ID] = v
-				computed[r.rec.ID][f.ID] = v
-			} else {
-				delete(r.data, f.ID)
-			}
+		derivedFields = append(derivedFields, f)
+	}
+	return &derivedTable{
+		raw:            rootTable,
+		ctx:            ctx,
+		derivedFields:  derivedFields,
+		hasVolatileNow: ev.hasVolatileNow,
+	}
+}
+
+func deriveColumnarTables(rootBase *cachedBaseTable, freshNode *Node, linkedBases map[string]*cachedBaseTable) *derivedTable {
+	ev := &bitableEvaluator{
+		tables: map[string]*evalTableCtx{},
+		cols:   map[string]*derivedColBuf{},
+		busyID: map[string]bool{},
+	}
+	rootTbl := rootBase.table
+	if freshNode != nil {
+		cp := *rootTbl
+		cp.Node = *freshNode
+		rootTbl = &cp
+	}
+	ev.tables[rootTbl.ID] = buildEvalTableCtx(rootTbl, rootBase.store)
+	for id, lb := range linkedBases {
+		if ev.tables[id] == nil {
+			ev.tables[id] = buildEvalTableCtx(lb.table, lb.store)
 		}
 	}
-	return &derivedTable{raw: t, ctx: ctx, computed: computed}
+	ev.wireLinksAndTargets()
+	return finalizeEvaluatorRoot(ev, rootTbl)
+}
+
+func deriveTable(t *TableData) *derivedTable {
+	ev := newBitableEvaluator(t)
+	return finalizeEvaluatorRoot(ev, t)
 }
 
 // ---------- formatting, filtering, and sorting on derivedTable ----------
@@ -2825,18 +3229,19 @@ func (dt *derivedTable) exprPseudoField(src string) *evalField {
 	if src == "" {
 		return nil
 	}
-	compiled, err := compileEvalExpr(dt.ctx.fields, src, nil)
+	compiled, _, _, err := compileFastEvalExpr(dt.ctx.fields, src, nil)
 	if err != nil {
 		return nil
 	}
-	values := make(map[string]any, len(dt.ctx.records))
+	sc := newBatchEvalScratch()
+	col := newDerivedColBuf(len(dt.ctx.records))
 	kinds := map[string]bool{}
 	for _, r := range dt.ctx.records {
-		val, kind, ok := toCellValue(compiled(r))
+		val, kind, ok := toCellValue(compiled(r, &sc))
 		if !ok {
 			continue
 		}
-		values[r.rec.ID] = val
+		col.set(r.row, val)
 		if kind != "" {
 			kinds[kind] = true
 		}
@@ -2850,16 +3255,19 @@ func (dt *derivedTable) exprPseudoField(src string) *evalField {
 		kind = "datetime"
 	}
 	if kind == "text" {
-		for id, v := range values {
-			if _, isS := v.(string); !isS {
-				values[id] = evalToStr(v)
+		for row := range col.vals {
+			if hasBit(col.bits, row) {
+				if _, isS := col.vals[row].(string); !isS {
+					col.vals[row] = evalToStr(col.vals[row])
+				}
 			}
 		}
 	}
 	ef := &evalField{
-		Field:    Field{ID: "expr:" + src, Name: src, Type: "formula"},
-		rtKind:   kind,
-		rtValues: values,
+		Field:      Field{ID: "expr:" + src, Name: src, Type: "formula"},
+		colIdx:     -1,
+		rtKind:     kind,
+		derivedCol: col,
 	}
 	ef.rtBase = buildBaseEvalField(ef)
 	return ef
@@ -2965,13 +3373,123 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, err := s.loadTableData(s.roDB(), id)
-	if err != nil || !s.nodeRoleAlive(s.roDB(), t.ID, cur.ID).CanRead() {
+
+	if !s.nodeRoleAlive(s.roDB(), id, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
 	}
-	s.withLinkedForUser(t, cur.ID)
-	dt := deriveTable(t)
+
+	offset := max(0, in.Offset)
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 200
+	} else if limit > 5000 {
+		limit = 5000
+	}
+
+	// Fast-Path 1 (SQLite Query Pushdown): when table snapshot is cold and query has no where_expr
+	// and no derived columns, push filter + sort + LIMIT/OFFSET directly to SQLite without hydrating 100k rows.
+	if strings.TrimSpace(in.WhereExpr) == "" && !s.isTableSnapshotWarm(s.roDB(), id) {
+		schema, serr := s.loadTableSchema(s.roDB(), id)
+		if serr != nil || !s.nodeRoleAlive(s.roDB(), schema.ID, cur.ID).CanRead() {
+			httpError(w, http.StatusNotFound, "表格不存在")
+			return
+		}
+		_, hasDerived := extractDistinctLinkTargets(schema.Fields, id)
+		if !hasDerived {
+			var viewFilter *viewFilterSpec
+			var viewSorts []sortRuleSpec
+			viewValid := true
+			if in.ViewID != "" {
+				var foundView *View
+				for i := range schema.Views {
+					if schema.Views[i].ID == in.ViewID {
+						foundView = &schema.Views[i]
+						break
+					}
+				}
+				if foundView == nil {
+					httpError(w, http.StatusBadRequest, "视图不存在")
+					return
+				}
+				var vcfg fullViewConfig
+				_ = json.Unmarshal(foundView.Config, &vcfg)
+				viewFilter = vcfg.Filter
+				if foundView.Type == "grid" || foundView.Type == "gantt" {
+					viewSorts = append(viewSorts, vcfg.Groups...)
+				}
+				viewSorts = append(viewSorts, vcfg.Sorts...)
+			}
+			_ = viewValid
+			fieldsByID := make(map[string]Field, len(schema.Fields))
+			for _, f := range schema.Fields {
+				fieldsByID[f.ID] = f
+			}
+			vc, vArgs, vOK := buildSQLiteFilterPushdown(fieldsByID, viewFilter)
+			cc, cArgs, cOK := buildSQLiteFilterPushdown(fieldsByID, in.Filter)
+			sorts := viewSorts
+			if len(in.Sorts) > 0 {
+				sorts = in.Sorts
+			}
+			orderBy, sOK := buildSQLiteSortPushdown(schema.Fields, sorts)
+			if vOK && cOK && sOK {
+				whereSQL := `WHERE table_node_id = ?`
+				qArgs := make([]any, 0, 1+len(vArgs)+len(cArgs)+2)
+				qArgs = append(qArgs, id)
+				if vc != "" {
+					whereSQL += ` AND ` + vc
+					qArgs = append(qArgs, vArgs...)
+				}
+				if cc != "" {
+					whereSQL += ` AND ` + cc
+					qArgs = append(qArgs, cArgs...)
+				}
+				var total int
+				if err := s.roDB().QueryRow(`SELECT COUNT(*) FROM bt_records `+whereSQL, qArgs...).Scan(&total); err == nil {
+					pageRecs := []Record{}
+					pageComputed := map[string]map[string]any{}
+					if offset < total {
+						pArgs := append(slices.Clone(qArgs), limit, offset)
+						rows, qerr := s.roDB().Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records `+whereSQL+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, pArgs...)
+						if qerr == nil {
+							pageRecs = make([]Record, 0, min(limit, total-offset))
+							for rows.Next() {
+								var rec Record
+								var data string
+								if rows.Scan(&rec.ID, &rec.DocID, &rec.Seq, &data, &rec.Sort, &rec.CreatedAt, &rec.UpdatedAt) == nil {
+									rec.Data = json.RawMessage(data)
+									pageRecs = append(pageRecs, rec)
+									pageComputed[rec.ID] = map[string]any{}
+								}
+							}
+							rows.Close()
+							writeJSON(w, http.StatusOK, map[string]any{
+								"total":    total,
+								"records":  pageRecs,
+								"computed": pageComputed,
+							})
+							return
+						}
+					} else {
+						writeJSON(w, http.StatusOK, map[string]any{
+							"total":    total,
+							"records":  pageRecs,
+							"computed": pageComputed,
+						})
+						return
+					}
+				}
+			}
+		}
+	}
+
+	// Fast-Path 2 (rev-keyed in-memory Columnar & Derived Table Snapshot)
+	dt, err := s.loadDerivedTableCached(s.roDB(), id, cur.ID)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "表格不存在")
+		return
+	}
+	t := dt.raw
 
 	var viewMatcher func(*evalRecord) bool
 	var viewSortRules []sortRuleSpec
@@ -3009,9 +3527,9 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		customMatcher = cm
 	}
 
-	var whereFn evalNodeFn
+	var whereFn fastNodeFn
 	if strings.TrimSpace(in.WhereExpr) != "" {
-		fn, werr := compileEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
+		fn, _, _, werr := compileFastEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
 		if werr != nil {
 			httpError(w, http.StatusBadRequest, "过滤公式错误："+werr.Error())
 			return
@@ -3019,6 +3537,7 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		whereFn = fn
 	}
 
+	sc := newBatchEvalScratch()
 	var matched []*evalRecord
 	for _, er := range dt.ctx.records {
 		if viewMatcher != nil && !viewMatcher(er) {
@@ -3027,7 +3546,7 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		if customMatcher != nil && !customMatcher(er) {
 			continue
 		}
-		if whereFn != nil && !evalTruthy(whereFn(er)) {
+		if whereFn != nil && !evalTruthy(whereFn(er, &sc)) {
 			continue
 		}
 		matched = append(matched, er)
@@ -3040,14 +3559,6 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 	matched = dt.sortRecords(matched, sorts)
 
 	total := len(matched)
-	offset := max(0, in.Offset)
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 200
-	} else if limit > 5000 {
-		limit = 5000
-	}
-
 	pageRecs := []Record{}
 	pageComputed := map[string]map[string]any{}
 	if offset < total {
@@ -3055,11 +3566,7 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		pageRecs = make([]Record, 0, end-offset)
 		for _, er := range matched[offset:end] {
 			pageRecs = append(pageRecs, er.rec)
-			if cm := dt.computed[er.rec.ID]; len(cm) > 0 {
-				pageComputed[er.rec.ID] = cm
-			} else {
-				pageComputed[er.rec.ID] = map[string]any{}
-			}
+			pageComputed[er.rec.ID] = dt.computedForRecord(er)
 		}
 	}
 

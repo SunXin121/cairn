@@ -28,4 +28,18 @@ describe('line delta autosave codec', () => {
     expect(utf8ByteLength(base)).toBeGreaterThan(500_000)
     expect(utf8ByteLength(delta)).toBeLessThan(200)
   })
+
+  it('computes exact UTF-8 byte lengths for emoji surrogate pairs and pure insertion/deletion middles', () => {
+    const sample = 'Hello 青简 🚀👨‍👩‍👧‍👦 café\n'
+    expect(utf8ByteLength(sample)).toBe(new TextEncoder().encode(sample).length)
+
+    const prefix = Array.from({ length: 500 }, (_, i) => `prefix-${i}-line-content\n`).join('')
+    const suffix = Array.from({ length: 500 }, (_, i) => `suffix-${i}-line-content\n`).join('')
+    const inserted = `${prefix}brand-new-middle-line\n${suffix}`
+    const insDelta = makeLineDelta(prefix + suffix, inserted)
+    expect(applyLineDelta(prefix + suffix, insDelta)).toBe(inserted)
+
+    const delDelta = makeLineDelta(inserted, prefix + suffix)
+    expect(applyLineDelta(inserted, delDelta)).toBe(prefix + suffix)
+  })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "../../../../tests/harness.mjs";
-import { markdownToDoc } from "../../packages/shared/src/content.ts";
+import { markdownToDoc } from "../../../../tests/markdown-to-doc.mjs";
 import { selectionNoteMarkdown, selectionNoteTitle, selectionTextMarkdown } from "./src/selection-clip.ts";
 
 describe("selection note", () => {

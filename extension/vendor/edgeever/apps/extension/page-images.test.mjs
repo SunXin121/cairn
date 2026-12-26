@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "../../../../tests/harness.mjs";
-import { markdownToDoc } from "../../packages/shared/src/content.ts";
+import { markdownToDoc } from "../../../../tests/markdown-to-doc.mjs";
 import {
   embedPageImages,
   MAX_PAGE_IMAGE_TOTAL_BYTES,

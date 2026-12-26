@@ -25,6 +25,7 @@ export interface SourceEditorHandle {
   getActiveLine: () => number
   scrollToLine: (lineNumber: number) => void
   focus: () => void
+  isEmpty?: () => boolean
 }
 
 function SourceDocLinkPicker({ onPick }: { onPick: (n: NodeRef) => void }) {
@@ -252,6 +253,12 @@ export default function SourceEditor({
       },
       scrollToLine,
       focus: () => cm.focus(),
+      isEmpty: () => {
+        const len = cm.state.doc.length
+        if (len === 0) return true
+        if (len > 128) return false
+        return cm.state.doc.sliceString(0, len).trim().length === 0
+      },
     })
 
     return () => {

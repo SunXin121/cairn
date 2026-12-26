@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -132,6 +133,7 @@ func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.invalidateRepoCaches(repoID)
 	s.emitTreeChanged(repoID, s.clientID(r, ""))
 	ok(w)
 }
@@ -149,42 +151,57 @@ func restoreNode(tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	var revived []string
-	for _, x := range ids {
-		// only revive descendants deleted together with the root
-		res, err := tx.Exec(`UPDATE nodes SET deleted_at = NULL, trash_root = 0 WHERE id = ? AND deleted_at = ?`, x, deletedAt)
-		if err != nil {
-			return err
+	type revivedNode struct {
+		id    string
+		typ   string
+		title string
+	}
+	var revived []revivedNode
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(len(ids), start+500)]
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, deletedAt)
+		for _, cid := range chunk {
+			args = append(args, cid)
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			revived = append(revived, x)
+		rows, qerr := tx.Query(`UPDATE nodes SET deleted_at = NULL, trash_root = 0
+WHERE deleted_at = ? AND id IN (`+ph+`) RETURNING id, type, title`, args...)
+		if qerr != nil {
+			return qerr
+		}
+		for rows.Next() {
+			var rn revivedNode
+			if serr := rows.Scan(&rn.id, &rn.typ, &rn.title); serr != nil {
+				rows.Close()
+				return serr
+			}
+			revived = append(revived, rn)
+		}
+		rows.Close()
+		if rerr := rows.Err(); rerr != nil {
+			return rerr
 		}
 	}
+
 	t := now()
-	for _, x := range revived {
-		var typ, title, repoID string
-		if err := tx.QueryRow(`SELECT type, title, repo_id FROM nodes WHERE id = ?`, x).Scan(&typ, &title, &repoID); err != nil {
-			return err
-		}
-		switch typ {
+	for _, rn := range revived {
+		switch rn.typ {
 		case "doc", "record_doc":
 			var md string
-			_ = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, x).Scan(&md)
-			if err := indexDoc(tx, x, title, md, t); err != nil {
+			_ = tx.QueryRow(`SELECT markdown FROM doc_contents WHERE node_id = ?`, rn.id).Scan(&md)
+			if err := indexDoc(tx, rn.id, rn.title, md, t); err != nil {
 				return err
 			}
 		case "table":
-			if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id = ?`, x); err != nil {
+			if err := upsertDocFTS(tx, rn.id, tokenizeForFTS(rn.title), ""); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-				x, repoID, tokenizeForFTS(title)); err != nil {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+SELECT table_node_id, id FROM bt_records WHERE table_node_id = ?`, rn.id); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = ?`, x); err != nil {
-				return err
-			}
-			if err := indexTableRecords(tx, x); err != nil {
+			if err := indexTableRecords(tx, rn.id); err != nil {
 				return err
 			}
 		}
@@ -206,8 +223,10 @@ func restoreNode(tx *sql.Tx, id string) error {
 func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	kind, id := r.PathValue("kind"), r.PathValue("id")
+	var repoID string
 	err := s.withTx(func(tx *sql.Tx) error {
-		if _, authErr := s.requireTrashAction(tx, kind, id, cur.ID); authErr != nil {
+		var authErr error
+		if repoID, authErr = s.requireTrashAction(tx, kind, id, cur.ID); authErr != nil {
 			return authErr
 		}
 		return purgeItem(tx, kind, id)
@@ -216,22 +235,21 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.invalidateRepoCaches(repoID)
 	ok(w)
 }
 
 func purgeItem(tx *sql.Tx, kind, id string) error {
 	switch kind {
 	case "repo":
-		if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id IN (SELECT id FROM nodes WHERE repo_id = ?)`, id); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM records_fts WHERE repo_id = ?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id IN (SELECT id FROM nodes WHERE repo_id = ?)`, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM shares WHERE (target_type = 'repo' AND target_id = ?)
   OR (target_type = 'node' AND target_id IN (SELECT id FROM nodes WHERE repo_id = ?))`, id, id); err != nil {
 			return err
 		}
+		// Cascading delete on repos -> nodes -> bt_records fires trg_nodes_fts_del & trg_bt_rec_dirty_del automatically.
 		_, err := tx.Exec(`DELETE FROM repos WHERE id = ? AND deleted_at IS NOT NULL`, id)
 		return err
 	case "node":
@@ -239,19 +257,23 @@ func purgeItem(tx *sql.Tx, kind, id string) error {
 		if err != nil {
 			return err
 		}
-		for _, x := range ids {
-			for _, q := range []string{
-				`DELETE FROM docs_fts WHERE node_id = ?`,
-				`DELETE FROM records_fts WHERE table_id = ?`,
-				`DELETE FROM fts_pending WHERE node_id = ?`,
-				`DELETE FROM shares WHERE target_type = 'node' AND target_id = ?`,
-				`DELETE FROM nodes WHERE id = ?`,
-			} {
-				if _, err := tx.Exec(q, x); err != nil {
-					return err
-				}
+		for start := 0; start < len(ids); start += 500 {
+			chunk := ids[start:min(len(ids), start+500)]
+			ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, len(chunk))
+			for i, x := range chunk {
+				args[i] = x
+			}
+			if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id IN (`+ph+`)`, args...); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM shares WHERE target_type = 'node' AND target_id IN (`+ph+`)`, args...); err != nil {
+				return err
 			}
 		}
+		// Deleting root node cascades to descendants & bt_records, firing FTS delete triggers automatically.
+		_, err = tx.Exec(`DELETE FROM nodes WHERE id = ?`, id)
+		return err
 	}
 	return nil
 }
@@ -290,6 +312,7 @@ WHERE n.trash_root = 1 AND n.deleted_at IS NOT NULL AND r.deleted_at IS NULL
 		writeError(w, err, r)
 		return
 	}
+	s.invalidateRepoCaches("")
 	writeJSON(w, http.StatusOK, map[string]int{"purged": n})
 }
 
@@ -303,6 +326,9 @@ func (s *Server) purgeExpiredTrash(age time.Duration) (int, error) {
 		// deleted records stay restorable through undo only briefly; their log goes with the trash
 		return purgeDeletedRecordHistory(tx, cutoff)
 	})
+	if err == nil && n > 0 {
+		s.invalidateRepoCaches("")
+	}
 	return n, err
 }
 

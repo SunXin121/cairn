@@ -2,7 +2,7 @@ import { selectionTextMarkdown } from "./selection-clip";
 import { articlePlatform, substackPaywall } from "./article-platform";
 import { platformHtmlMarkdown, type PublishedTime } from "./platform-clip";
 import { Readability } from "@mozilla/readability";
-import { createDocument } from "@mixmark-io/domino";
+import { parseInertBody } from "./inert-dom";
 import { mediumContent } from "./medium-content";
 import { substackContent } from "./substack-content";
 
@@ -47,9 +47,9 @@ const getSelectionHtml = () => {
 
 const markdownFromHtml = (html: string) => {
   if (!html) return "";
-  // Parse in Domino's inert document, sharing article/table conversion without
-  // activating page scripts or media through a browser HTML assignment.
-  return platformHtmlMarkdown(createDocument(html).body, location.href);
+  // Parse in an inert document, sharing article/table conversion without
+  // activating page scripts or media through a live DOM assignment.
+  return platformHtmlMarkdown(parseInertBody(html, document), location.href);
 };
 
 const captureSelection = (): CapturedPage => {
@@ -64,20 +64,43 @@ const captureSelection = (): CapturedPage => {
   };
 };
 
+const NON_ARTICLE_TAGS = new Set([
+  "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "IFRAME", "OBJECT",
+  "EMBED", "CANVAS", "SVG", "VIDEO", "AUDIO", "SOURCE", "LINK", "META",
+]);
+
+const cloneWithoutNonArticleNodes = (source: Node, targetDoc: Document): Node | null => {
+  if (source.nodeType === 3) return targetDoc.createTextNode(source.nodeValue || "");
+  if (source.nodeType !== 1) return null;
+  const el = source as Element;
+  if (NON_ARTICLE_TAGS.has(el.tagName.toUpperCase())) return null;
+  const copy = targetDoc.createElement(el.tagName);
+  for (const attr of Array.from(el.attributes)) {
+    try { copy.setAttribute(attr.name, attr.value); } catch { /* ignore invalid attribute names */ }
+  }
+  for (let child = el.firstChild; child; child = child.nextSibling) {
+    const clonedChild = cloneWithoutNonArticleNodes(child, targetDoc);
+    if (clonedChild) copy.appendChild(clonedChild);
+  }
+  return copy;
+};
+
 // Dynamic sites can contain very large inline SVGs, scripts, and embedded
-// documents. They are not article content, but cloning and parsing them makes
-// Readability disproportionately expensive (知乎 pages are a common example).
+// documents. Filtering them out before cloning avoids duplicating multi-MB
+// script/SVG subtrees just to immediately discard them.
 const prepareDocumentForExtraction = () => {
   const candidate = document.querySelector("article, main, [role='main']");
-  const clone = candidate
-    ? document.implementation.createHTMLDocument(document.title)
-    : (document.cloneNode(true) as Document);
   if (candidate) {
-    clone.body.appendChild(candidate.cloneNode(true));
+    const clone = document.implementation.createHTMLDocument(document.title);
+    const filtered = cloneWithoutNonArticleNodes(candidate, clone);
+    if (filtered) clone.body.appendChild(filtered);
+    return clone;
   }
-  clone
-    .querySelectorAll("script, style, noscript, template, iframe, object, embed, canvas, svg, video, audio, source, link, meta")
-    .forEach((element) => element.remove());
+  const clone = document.cloneNode(false) as Document;
+  if (document.documentElement) {
+    const filteredRoot = cloneWithoutNonArticleNodes(document.documentElement, document);
+    if (filteredRoot) clone.appendChild(filteredRoot);
+  }
   return clone;
 };
 

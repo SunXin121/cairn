@@ -1105,6 +1105,11 @@ VALUES(?,?,?,?,?,?,?,?,?)`,
 					return err
 				}
 			} else {
+				stmtField, err := tx.Prepare(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES(?,?,?,?,?,?)`)
+				if err != nil {
+					return err
+				}
+				defer stmtField.Close()
 				for idx, f := range payload.Fields {
 					var optVal any
 					optJSON := `{}`
@@ -1118,14 +1123,17 @@ VALUES(?,?,?,?,?,?,?,?,?)`,
 					if fSort == 0 {
 						fSort = float64(idx + 1)
 					}
-					if _, err := tx.Exec(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES(?,?,?,?,?,?)`,
-						fieldIDMap[f.ID], n.ID, f.Name, f.Type, optJSON, fSort); err != nil {
+					if _, err := stmtField.Exec(fieldIDMap[f.ID], n.ID, f.Name, f.Type, optJSON, fSort); err != nil {
 						return err
 					}
 				}
+				stmtView, err := tx.Prepare(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES(?,?,?,?,?,?)`)
+				if err != nil {
+					return err
+				}
+				defer stmtView.Close()
 				if len(payload.Views) == 0 {
-					if _, err := tx.Exec(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES(?,?,?,?,?,?)`,
-						newID(), n.ID, "表格视图", "grid", `{}`, 1); err != nil {
+					if _, err := stmtView.Exec(newID(), n.ID, "表格视图", "grid", `{}`, 1); err != nil {
 						return err
 					}
 				} else {
@@ -1146,40 +1154,44 @@ VALUES(?,?,?,?,?,?,?,?,?)`,
 						if vSort == 0 {
 							vSort = float64(idx + 1)
 						}
-						if _, err := tx.Exec(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES(?,?,?,?,?,?)`,
-							allIDMap[v.ID], n.ID, v.Name, vType, cfgJSON, vSort); err != nil {
+						if _, err := stmtView.Exec(allIDMap[v.ID], n.ID, v.Name, vType, cfgJSON, vSort); err != nil {
 							return err
 						}
 					}
 				}
-				for idx, rec := range payload.SampleRecords {
-					var rawMap map[string]any
-					newData := map[string]any{}
-					if json.Unmarshal(rec.Data, &rawMap) == nil {
-						for oldFID, val := range rawMap {
-							if newFID, ok := fieldIDMap[oldFID]; ok {
-								newData[newFID] = remapArbitraryJSONValue(val, allIDMap, fieldIDMap)
+				if len(payload.SampleRecords) > 0 {
+					stmtRec, err := tx.Prepare(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`)
+					if err != nil {
+						return err
+					}
+					defer stmtRec.Close()
+					for idx, rec := range payload.SampleRecords {
+						var rawMap map[string]any
+						newData := map[string]any{}
+						if json.Unmarshal(rec.Data, &rawMap) == nil {
+							for oldFID, val := range rawMap {
+								if newFID, ok := fieldIDMap[oldFID]; ok {
+									newData[newFID] = remapArbitraryJSONValue(val, allIDMap, fieldIDMap)
+								}
 							}
 						}
-					}
-					dataBytes, _ := json.Marshal(newData)
-					seq := rec.Seq
-					if seq <= 0 {
-						seq = int64(idx + 1)
-					}
-					rSort := rec.Sort
-					if rSort == 0 {
-						rSort = float64(idx + 1)
-					}
-					if _, err := tx.Exec(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
-						allIDMap[rec.ID], n.ID, seq, string(dataBytes), rSort, ts, ts); err != nil {
-						return err
+						dataBytes, _ := json.Marshal(newData)
+						seq := rec.Seq
+						if seq <= 0 {
+							seq = int64(idx + 1)
+						}
+						rSort := rec.Sort
+						if rSort == 0 {
+							rSort = float64(idx + 1)
+						}
+						if _, err := stmtRec.Exec(allIDMap[rec.ID], n.ID, seq, string(dataBytes), rSort, ts, ts); err != nil {
+							return err
+						}
 					}
 				}
 			}
 
-			if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-				n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
+			if err := upsertDocFTS(tx, n.ID, tokenizeForFTS(n.Title), ""); err != nil {
 				return err
 			}
 			if err := indexTableRecords(tx, n.ID); err != nil {

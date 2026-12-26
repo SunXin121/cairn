@@ -23,15 +23,16 @@ import { $view } from '@milkdown/utils'
 import DOMPurify from 'dompurify'
 import { copyText } from '../components/dialog'
 import { collectDocumentMedia, openMediaLightbox } from '../components/MediaLightbox'
-import { loadKatex } from './math'
+import { getCachedKatexHtml, renderKatexToString } from './katexLoader'
 import { deleteBlockAt } from './previewBlocks'
 import {
   DRAWINGS,
   drawingPreviewElement,
+  getCachedSanitizedDiagram,
   isDrawingKind,
   onMermaidThemeRefresh,
   parseDrawing,
-  renderTextDiagram,
+  renderSanitizedTextDiagram,
   textDiagramLang,
   type DrawingKind,
 } from './previews'
@@ -40,6 +41,8 @@ import {
   cairnSyntaxHighlighting,
   codeLanguages,
   findLanguageDescription,
+  getCachedHighlightHtml,
+  highlightCodeToHtml,
 } from './syntaxTheme'
 
 const ZOOM_SVG =
@@ -536,10 +539,17 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
       dom.classList.remove('has-error')
       return
     }
-    renderTextDiagram('mermaid', code)
+    const cachedSvg = getCachedSanitizedDiagram('mermaid', code)
+    if (cachedSvg !== null) {
+      previewContent.innerHTML = cachedSvg
+      errorBox.hidden = true
+      dom.classList.remove('has-error')
+      return
+    }
+    renderSanitizedTextDiagram('mermaid', code, sanitizeMermaidSvg)
       .then((svgHtml) => {
         if (destroyed || mySeq !== renderSeq) return
-        previewContent.innerHTML = sanitizeMermaidSvg(svgHtml)
+        previewContent.innerHTML = svgHtml
         errorBox.hidden = true
         dom.classList.remove('has-error')
       })
@@ -820,14 +830,15 @@ function createMathBlockView(initialNode: PMNode, view: EditorView, getPos: () =
       preview.innerHTML = '<div class="ink-preview-hint">点击输入 LaTeX 数学公式</div>'
       return
     }
-    loadKatex()
-      .then((katex) => {
+    const cachedHtml = getCachedKatexHtml(expr, true)
+    if (cachedHtml !== null) {
+      preview.innerHTML = cachedHtml
+      return
+    }
+    renderKatexToString(expr, true)
+      .then((html) => {
         if (node.textContent.trim() !== expr) return
-        try {
-          katex.render(expr, preview, { displayMode: true, throwOnError: false, strict: 'ignore' })
-        } catch {
-          preview.textContent = expr
-        }
+        preview.innerHTML = html
       })
       .catch(() => {
         preview.textContent = expr
@@ -988,12 +999,43 @@ function createTableEmbedBlockView(initialNode: PMNode, view: EditorView, getPos
   }
 }
 
-// ---------- Mode 5: Standard Code Block NodeView (Viewport-Lazy CM6 + Language Picker) ----------
+// ---------- Mode 5: Standard Code Block NodeView (Shared IO + Off-Screen CM6 Eviction) ----------
+const codeBlockVisibilityCallbacks = new Map<Element, (visible: boolean) => void>()
+let sharedCodeBlockObserver: IntersectionObserver | null = null
+
+function observeCodeBlockVisibility(el: Element, cb: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    cb(true)
+    return () => {}
+  }
+  if (!sharedCodeBlockObserver) {
+    sharedCodeBlockObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          codeBlockVisibilityCallbacks.get(entry.target)?.(entry.isIntersecting)
+        }
+      },
+      { rootMargin: '600px 0px' },
+    )
+  }
+  codeBlockVisibilityCallbacks.set(el, cb)
+  sharedCodeBlockObserver.observe(el)
+  return () => {
+    codeBlockVisibilityCallbacks.delete(el)
+    sharedCodeBlockObserver?.unobserve(el)
+    if (codeBlockVisibilityCallbacks.size === 0 && sharedCodeBlockObserver) {
+      sharedCodeBlockObserver.disconnect()
+      sharedCodeBlockObserver = null
+    }
+  }
+}
+
 function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getPos: () => number | undefined): NodeView {
   let node = initialNode
   let cmHandle: ReturnType<typeof createCodeMirrorEditor> | null = null
-  let observer: IntersectionObserver | null = null
+  let unobserve: (() => void) | null = null
   let destroyed = false
+  let placeholderSeq = 0
 
   const dom = document.createElement('div')
   dom.className = 'milkdown-code-block qj-code-block'
@@ -1025,15 +1067,40 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
   host.className = 'codemirror-host qj-cm-host'
   const placeholder = document.createElement('pre')
   placeholder.className = 'qj-cm-placeholder'
-  placeholder.textContent = node.textContent || ' '
-  host.appendChild(placeholder)
 
+  const syncPlaceholderContent = () => {
+    const code = node.textContent
+    const lang = String(node.attrs.language ?? '')
+    const mySeq = ++placeholderSeq
+    if (!code) {
+      placeholder.textContent = ' '
+      return
+    }
+    if (!lang) {
+      placeholder.textContent = code
+      return
+    }
+    const syncHi = getCachedHighlightHtml(code, lang)
+    if (syncHi !== null) {
+      placeholder.innerHTML = syncHi
+      return
+    }
+    placeholder.textContent = code
+    highlightCodeToHtml(code, lang)
+      .then((html) => {
+        if (!destroyed && !cmHandle && mySeq === placeholderSeq) {
+          placeholder.innerHTML = html
+        }
+      })
+      .catch(() => {})
+  }
+
+  syncPlaceholderContent()
+  host.appendChild(placeholder)
   dom.append(tools, host)
 
   const mountCM = (focusAfter = false) => {
     if (cmHandle || destroyed) return
-    observer?.disconnect()
-    observer = null
     placeholder.remove()
     cmHandle = createCodeMirrorEditor({
       parent: host,
@@ -1049,21 +1116,23 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
     if (focusAfter) requestAnimationFrame(() => cmHandle?.focus())
   }
 
+  const unmountCMToPlaceholder = () => {
+    if (!cmHandle || destroyed) return
+    if (cmHandle.cm.hasFocus || dom.classList.contains('selected')) return
+    cmHandle.destroy()
+    cmHandle = null
+    syncPlaceholderContent()
+    if (!placeholder.parentNode) host.appendChild(placeholder)
+  }
+
   host.addEventListener('mousedown', () => {
     if (!cmHandle) mountCM(true)
   })
 
-  if (typeof IntersectionObserver !== 'undefined') {
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) mountCM(false)
-      },
-      { rootMargin: '480px 0px' },
-    )
-    observer.observe(dom)
-  } else {
-    mountCM(false)
-  }
+  unobserve = observeCodeBlockVisibility(dom, (visible) => {
+    if (visible) mountCM(false)
+    else unmountCMToPlaceholder()
+  })
 
   return {
     dom,
@@ -1076,13 +1145,13 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
       node = nextNode
       if (langChanged) {
         langUi.sync(nextLang)
-        cmHandle?.setLang(nextLang)
+        if (cmHandle) cmHandle.setLang(nextLang)
+        else syncPlaceholderContent()
       }
       if (textChanged) {
         if (cmHandle) cmHandle.setDoc(node.textContent)
-        else placeholder.textContent = node.textContent || ' '
+        else syncPlaceholderContent()
       }
-      // If ProseMirror placed selection inside this unmounted code_block, mount & focus CM6
       const pos = getPos()
       if (pos !== undefined && view.hasFocus()) {
         const { from, to } = view.state.selection
@@ -1116,8 +1185,8 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
     ignoreMutation: () => true,
     destroy() {
       destroyed = true
-      observer?.disconnect()
-      observer = null
+      unobserve?.()
+      unobserve = null
       langUi.destroy()
       cmHandle?.destroy()
       cmHandle = null

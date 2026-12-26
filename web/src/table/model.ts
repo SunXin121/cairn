@@ -9,7 +9,7 @@ import { toast } from '../components/dialog'
 import { listOutboxBatches, putOutboxBatch, removeOutboxBatch } from '../sync/outbox'
 import { onTableOps, type TableOpsEvent } from '../sync/realtime'
 import { derive } from './compute'
-import { choiceCollector, convertValue, isEmptyValue } from './engine'
+import { cellValue, choiceCollector, convertValue, isEmptyValue } from './engine'
 import type { Choice, Field, FieldOptions, FieldType, Op, Rec, TableData, View, ViewConfig, ViewType } from './types'
 import { isComputed, newId } from './types'
 
@@ -37,7 +37,7 @@ export interface TableTransition {
   dirtyFieldIds: Set<string> | 'all'
 }
 
-interface TableLookup {
+export interface TableLookup {
   fieldById: Map<string, Field>
   viewById: Map<string, View>
   recById: Map<string, Rec>
@@ -50,6 +50,10 @@ const lookups = new WeakMap<TableData, TableLookup>()
 
 export function getTableTransition(t: TableData): TableTransition | undefined {
   return transitions.get(t)
+}
+
+export function setTableLookup(t: TableData, lk: TableLookup) {
+  lookups.set(t, lk)
 }
 
 export function tableLookup(t: TableData): TableLookup {
@@ -92,7 +96,8 @@ const linkIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 
 /**
  * Two-way links: the server keeps the paired field of the other table in sync. The local
- * copy of that table (t.linked) is updated the same way so lookups stay current.
+ * copy of that table (t.linked) is updated in O(|edits|) via tableLookup(lt).recIndexById
+ * rather than scanning all O(R_linked) records, and records a TableTransition for incremental derive.
  */
 function mirrorLinks(t: TableData, fields: Field[], changes: { rec: string; before: Record<string, any>; after: Record<string, any> }[]): TableData['linked'] {
   let linked = t.linked
@@ -122,21 +127,52 @@ function mirrorLinks(t: TableData, fields: Field[], changes: { rec: string; befo
   linked = { ...linked }
   for (const [tid, byRec] of edits) {
     const lt = linked[tid]
-    linked[tid] = {
-      ...lt,
-      records: lt.records.map((r) => {
-        const byField = byRec.get(r.id)
-        if (!byField) return r
-        const data = { ...r.data }
-        for (const [fid, [add, remove]] of byField) {
-          const list = linkIds(data[fid]).filter((id) => !remove.has(id))
-          for (const id of add) if (!list.includes(id)) list.push(id)
-          if (list.length) data[fid] = list
-          else delete data[fid]
-        }
-        return { ...r, data }
-      }),
+    const lk = tableLookup(lt)
+    let nextRecords: Rec[] | null = null
+    const dirtyRecIds = new Set<string>()
+    const dirtyFieldIds = new Set<string>()
+    for (const [recId, byField] of byRec) {
+      const idx = lk.recIndexById.get(recId)
+      if (idx === undefined) continue
+      const r = lt.records[idx]
+      const data = { ...r.data }
+      for (const [fid, [add, remove]] of byField) {
+        const list = linkIds(data[fid]).filter((id) => !remove.has(id))
+        for (const id of add) if (!list.includes(id)) list.push(id)
+        if (list.length) data[fid] = list
+        else delete data[fid]
+        dirtyFieldIds.add(fid)
+      }
+      if (!nextRecords) nextRecords = [...lt.records]
+      nextRecords[idx] = { ...r, data }
+      dirtyRecIds.add(recId)
     }
+    if (!nextRecords) continue
+    const nextLt: TableData = { ...lt, records: nextRecords }
+    transitions.set(nextLt, {
+      prev: lt,
+      schemaChanged: false,
+      linkedChanged: false,
+      orderOrMembershipChanged: false,
+      dirtyRecIds,
+      deletedRecIds: new Set(),
+      dirtyFieldIds,
+    })
+    if (dirtyRecIds.size * 4 < nextRecords.length) {
+      const recById = new Map(lk.recById)
+      for (const id of dirtyRecIds) {
+        const idx = lk.recIndexById.get(id)
+        if (idx !== undefined) recById.set(id, nextRecords[idx])
+      }
+      lookups.set(nextLt, {
+        fieldById: lk.fieldById,
+        viewById: lk.viewById,
+        recById,
+        recIndexById: lk.recIndexById,
+        maxSeq: lk.maxSeq,
+      })
+    }
+    linked[tid] = nextLt
   }
   return linked
 }
@@ -330,6 +366,7 @@ const BACKOFF_DELAYS = [1500, 3000, 6000, 15000]
 export class TableModel {
   state: TableData
   readonly readOnly: boolean
+  recordsLoaded: boolean
   sync: SyncState = 'saved'
   /** records that stay visible until the view changes, so new / edited rows don't vanish */
   sticky = new Set<string>()
@@ -345,16 +382,53 @@ export class TableModel {
   private retryTimer = 0
   private retryAttempt = 0
   private flushing: Promise<void> | null = null
+  private loadingRecords: Promise<void> | null = null
   private onReload?: () => void
   private fetchTable?: (id: string) => Promise<TableData>
   private offOnline: (() => void) | null = null
   private offRealtime: (() => void) | null = null
 
-  constructor(data: TableData, opts: { readOnly?: boolean; onReload?: () => void; fetchTable?: (id: string) => Promise<TableData> } = {}) {
-    this.state = { ...data, records: [...data.records].sort(bySortSeq) }
+  constructor(
+    data: TableData,
+    opts: { readOnly?: boolean; schemaOnly?: boolean; onReload?: () => void; fetchTable?: (id: string) => Promise<TableData> } = {},
+  ) {
+    this.state = { ...data, records: data.records.length ? [...data.records].sort(bySortSeq) : [] }
     this.readOnly = !!opts.readOnly
+    this.recordsLoaded = !opts.schemaOnly
     this.onReload = opts.onReload
     this.fetchTable = opts.fetchTable
+  }
+
+  /** Lazily hydrates table records when transitioning from a schema-only Form view (`?records=0`) to a data view. */
+  ensureRecords(): Promise<void> {
+    if (this.recordsLoaded || !this.fetchTable) {
+      this.recordsLoaded = true
+      return Promise.resolve()
+    }
+    if (!this.loadingRecords) {
+      this.loadingRecords = this.fetchTable(this.state.id)
+        .then((full) => {
+          this.recordsLoaded = true
+          // Preserve current views/fields modified locally in Form designer while adopting full records + linked tables
+          let base: TableData = {
+            ...full,
+            title: this.state.title,
+            icon: this.state.icon,
+            default_template_id: this.state.default_template_id,
+            views: this.state.views,
+            fields: this.state.fields,
+            records: [...full.records].sort(bySortSeq),
+          }
+          for (const b of this.batches) base = applyOps(base, b.ops)
+          if (this.staging) base = applyOps(base, this.staging.ops)
+          this.state = base
+          this.emit()
+        })
+        .finally(() => {
+          this.loadingRecords = null
+        })
+    }
+    return this.loadingRecords
   }
 
   /** Subscribes to `/api/events` SSE & `online` recovery for this table; returns cleanup fn. */
@@ -371,14 +445,29 @@ export class TableModel {
       this.offOnline = () => window.removeEventListener('online', onOnline)
     }
     this.offRealtime = onTableOps((ev) => {
+      if ((ev as any).type === 'table.resync' && ev.table_id === this.state.id) {
+        if (this.recordsLoaded) this.onReload?.()
+        return
+      }
       if (ev.table_id === this.state.id) {
         this.applyRemoteEvent(ev)
       } else if (this.state.linked?.[ev.table_id] && ev.ops?.length) {
-        const nextLinked = applyOps(this.state.linked[ev.table_id], ev.ops)
-        this.state = {
-          ...this.state,
-          linked: { ...this.state.linked, [ev.table_id]: nextLinked },
+        const prevState = this.state
+        const nextLinked = applyOps(prevState.linked![ev.table_id], ev.ops)
+        const nextState: TableData = {
+          ...prevState,
+          linked: { ...prevState.linked, [ev.table_id]: nextLinked },
         }
+        transitions.set(nextState, {
+          prev: prevState,
+          schemaChanged: false,
+          linkedChanged: true,
+          orderOrMembershipChanged: false,
+          dirtyRecIds: new Set(),
+          deletedRecIds: new Set(),
+          dirtyFieldIds: new Set(),
+        })
+        this.state = nextState
         this.emit()
       }
     })
@@ -432,16 +521,44 @@ export class TableModel {
     }
     if (ev.record_doc?.record_id && ev.record_doc?.doc_id) {
       const { record_id, doc_id } = ev.record_doc
-      const idx = this.state.records.findIndex((r) => r.id === record_id)
-      if (idx >= 0 && this.state.records[idx].doc_id !== doc_id) {
-        const nextRecords = [...this.state.records]
+      const lk = tableLookup(this.state)
+      const idx = lk.recIndexById.get(record_id)
+      if (idx !== undefined && this.state.records[idx].doc_id !== doc_id) {
+        const prev = this.state
+        const nextRecords = [...prev.records]
         nextRecords[idx] = { ...nextRecords[idx], doc_id }
-        this.state = { ...this.state, records: nextRecords }
+        const nextState = { ...prev, records: nextRecords }
+        transitions.set(nextState, {
+          prev,
+          schemaChanged: false,
+          linkedChanged: false,
+          orderOrMembershipChanged: false,
+          dirtyRecIds: new Set([record_id]),
+          deletedRecIds: new Set(),
+          dirtyFieldIds: new Set(),
+        })
+        this.state = nextState
         changed = true
       }
     }
     if (typeof ev.rev === 'number' && ev.rev !== this.state.rev) {
-      this.state = { ...this.state, rev: ev.rev }
+      const prev = this.state
+      const nextState = { ...prev, rev: ev.rev }
+      const existingTrans = transitions.get(prev)
+      if (existingTrans && changed) {
+        transitions.set(nextState, existingTrans)
+      } else {
+        transitions.set(nextState, {
+          prev,
+          schemaChanged: false,
+          linkedChanged: false,
+          orderOrMembershipChanged: false,
+          dirtyRecIds: new Set(),
+          deletedRecIds: new Set(),
+          dirtyFieldIds: new Set(),
+        })
+      }
+      this.state = nextState
       changed = true
     }
     if (changed) this.emit()
@@ -450,11 +567,23 @@ export class TableModel {
 
   /** Locally sets `doc_id` on a record right after `POST /api/tables/{id}/records/{rid}/doc`. */
   patchRecordDocId(recordId: string, docId: string) {
-    const idx = this.state.records.findIndex((r) => r.id === recordId)
-    if (idx < 0 || this.state.records[idx].doc_id === docId) return
-    const nextRecords = [...this.state.records]
+    const lk = tableLookup(this.state)
+    const idx = lk.recIndexById.get(recordId)
+    if (idx === undefined || this.state.records[idx].doc_id === docId) return
+    const prev = this.state
+    const nextRecords = [...prev.records]
     nextRecords[idx] = { ...nextRecords[idx], doc_id: docId }
-    this.state = { ...this.state, records: nextRecords }
+    const nextState = { ...prev, records: nextRecords }
+    transitions.set(nextState, {
+      prev,
+      schemaChanged: false,
+      linkedChanged: false,
+      orderOrMembershipChanged: false,
+      dirtyRecIds: new Set([recordId]),
+      deletedRecIds: new Set(),
+      dirtyFieldIds: new Set(),
+    })
+    this.state = nextState
     this.emit()
   }
 
@@ -523,6 +652,7 @@ export class TableModel {
   }
 
   private txn: HistoryEntry[] | null = null
+  private outboxTimer = 0
 
   /** Applies ops locally and queues them for the server; inverse=null means not undoable. */
   apply(forward: Op[], inverse: Op[] | null) {
@@ -557,6 +687,7 @@ export class TableModel {
           forward: entries.flatMap((e) => e.forward),
           inverse: entries.reverse().flatMap((e) => e.inverse),
         })
+      this.persistStagingOutbox()
     }
   }
 
@@ -580,8 +711,23 @@ export class TableModel {
     return true
   }
 
+  private persistStagingOutbox() {
+    clearTimeout(this.outboxTimer)
+    this.outboxTimer = 0
+    if (!this.staging) return
+    const snap = this.staging
+    void putOutboxBatch({
+      batch_id: snap.batch_id,
+      table_id: this.state.id,
+      base_rev: snap.base_rev,
+      ops: [...snap.ops],
+      created_at: snap.created_at,
+    })
+  }
+
   private sealStaging() {
     if (!this.staging) return
+    if (this.outboxTimer) this.persistStagingOutbox()
     this.batches.push(this.staging)
     this.staging = null
   }
@@ -598,17 +744,18 @@ export class TableModel {
         created_at: Date.now(),
       }
     } else {
-      this.staging.ops.push(...ops)
+      for (let i = 0; i < ops.length; i++) this.staging.ops.push(ops[i])
     }
 
-    // Persist immediately to IndexedDB outbox so zero edits are lost on crash/refresh/offline
-    void putOutboxBatch({
-      batch_id: this.staging.batch_id,
-      table_id: this.state.id,
-      base_rev: this.staging.base_rev,
-      ops: [...this.staging.ops],
-      created_at: this.staging.created_at,
-    })
+    // Coalesce multi-apply transactions into a single IndexedDB structured-clone write
+    if (!this.txn) {
+      if (this.staging.ops.length > 500) {
+        clearTimeout(this.outboxTimer)
+        this.outboxTimer = globalThis.setTimeout(() => this.persistStagingOutbox(), 40) as unknown as number
+      } else {
+        this.persistStagingOutbox()
+      }
+    }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.sealStaging()
@@ -664,13 +811,22 @@ export class TableModel {
           this.batches.shift()
           void removeOutboxBatch(head.batch_id)
           this.retryAttempt = 0
-          if (typeof res?.rev === 'number') {
-            this.state = { ...this.state, rev: res.rev }
+          if (typeof res?.rev === 'number' && res.rev !== this.state.rev) {
+            const prev = this.state
+            const nextState = { ...prev, rev: res.rev }
+            transitions.set(nextState, {
+              prev,
+              schemaChanged: false,
+              linkedChanged: false,
+              orderOrMembershipChanged: false,
+              dirtyRecIds: new Set(),
+              deletedRecIds: new Set(),
+              dirtyFieldIds: new Set(),
+            })
+            this.state = nextState
           }
           this.sealStaging()
         } catch (e: any) {
-          // Only unrecoverable schema / missing-table client errors (400 / 404 / 422) reject a batch;
-          // offline / network errors / 5xx / transient timeouts NEVER wipe unsaved user edits or undo history!
           const unrecoverable = e instanceof ApiError && (e.status === 400 || e.status === 404 || e.status === 422)
           if (unrecoverable) {
             this.batches.shift()
@@ -758,7 +914,7 @@ export class TableModel {
       ids.push(id)
       const clean: Record<string, any> = {}
       for (const [key, v] of Object.entries(data)) {
-        const f = this.field(key)
+        const f = lk.fieldById.get(key)
         if (!isEmptyValue(v) && !(f && isComputed(f.type))) clean[key] = v
       }
       forward.push({ op: 'record.create', id, data: clean, sort: lo + step * (k + 1), seq: seq++ })
@@ -793,12 +949,14 @@ export class TableModel {
 
   reorderRecord(id: string, anchorId: string, place: 'before' | 'after', data: Record<string, any> = {}): boolean {
     const recs = this.state.records
-    const k = recs.findIndex((r) => r.id === id)
+    const lk = tableLookup(this.state)
+    const k = lk.recIndexById.get(id)
+    if (k === undefined || id === anchorId) return false
     const r = recs[k]
-    if (!r || id === anchorId) return false
+    const anchorIdx = lk.recIndexById.get(anchorId)
+    if (anchorIdx === undefined) return false
     const rest = recs.filter((x) => x.id !== id)
-    const a = rest.findIndex((x) => x.id === anchorId)
-    if (a < 0) return false
+    const a = anchorIdx > k ? anchorIdx - 1 : anchorIdx
     const at = place === 'after' ? a + 1 : a
     const forward: Op[] = []
     const inverse: Op[] = []
@@ -825,7 +983,7 @@ export class TableModel {
     const prev: Record<string, any> = {}
     for (const [key, v] of Object.entries(data)) {
       const cur = r.data[key] ?? null
-      if (JSON.stringify(cur) === JSON.stringify(isEmptyValue(v) ? null : v)) continue
+      if (sameCellJSON(cur, isEmptyValue(v) ? null : v)) continue
       next[key] = isEmptyValue(v) ? null : v
       prev[key] = cur
     }
@@ -869,7 +1027,7 @@ export class TableModel {
       const d = this.data
       const from = d.fields.find((x) => x.id === id) ?? f
       d.records.forEach((dr, i) => {
-        const v = dr.data[f.id]
+        const v = cellValue(dr, from)
         if (v === undefined) return
         changes.push([this.state.records[i], convertValue(from, next, v, col.resolve)])
       })
@@ -895,7 +1053,7 @@ export class TableModel {
         const v = r.data[id]
         if (v === undefined) continue
         const nv = f.type === 'select' ? (keep.has(v) ? v : null) : (v as string[]).filter((x) => keep.has(x))
-        if (JSON.stringify(nv) !== JSON.stringify(v)) {
+        if (!sameCellJSON(nv, v)) {
           forward.push({ op: 'record.update', id: r.id, data: { [id]: isEmptyValue(nv) ? null : nv } })
           inverse.push({ op: 'record.update', id: r.id, data: { [id]: v } })
         }
@@ -969,6 +1127,7 @@ export class TableModel {
 
   /** Replaces the whole state (after a reload), re-applying any still-pending offline batches on top. */
   reset(data: TableData) {
+    this.recordsLoaded = true
     let base: TableData = { ...data, records: [...data.records].sort(bySortSeq) }
     for (const b of this.batches) {
       base = applyOps(base, b.ops)

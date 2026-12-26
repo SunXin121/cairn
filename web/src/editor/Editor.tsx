@@ -99,6 +99,7 @@ export interface EditorHandle {
   getMarkdown: () => string
   getActiveBlockIndex: () => number
   scrollToBlockIndex: (blockIndex: number) => void
+  isEmpty?: () => boolean
 }
 
 interface Props {
@@ -151,6 +152,29 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
         }),
     )
 
+    let hadNonEmptySelection = false
+    const syncEditorOverlays = (v: EditorView) => {
+      const nextSlash = detectSlashTrigger(v)
+      setSlashTrigger((prev) => {
+        if (!prev && !nextSlash) return null
+        if (
+          prev &&
+          nextSlash &&
+          prev.slashPos === nextSlash.slashPos &&
+          prev.query === nextSlash.query &&
+          Math.abs(prev.rect.left - nextSlash.rect.left) < 0.5 &&
+          Math.abs(prev.rect.top - nextSlash.rect.top) < 0.5
+        ) {
+          return prev
+        }
+        return nextSlash
+      })
+      const hasRangeSelection = !v.state.selection.empty
+      if (hasRangeSelection || hadNonEmptySelection) {
+        hadNonEmptySelection = hasRangeSelection
+        setSelectionTick((n) => n + 1)
+      }
+    }
     let cachedDoc: PMNode | null = null
     let cachedMd = value
 
@@ -197,9 +221,7 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
         ctx.get(listenerCtx)
           .updated((c) => {
             if (!readonly) {
-              const v = c.get(editorViewCtx)
-              setSlashTrigger(detectSlashTrigger(v))
-              setSelectionTick((n) => n + 1)
+              syncEditorOverlays(c.get(editorViewCtx))
             }
             if (!unreported) return
             unreported = false
@@ -207,9 +229,7 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
           })
           .selectionUpdated((c) => {
             if (readonly) return
-            const v = c.get(editorViewCtx)
-            setSlashTrigger(detectSlashTrigger(v))
-            setSelectionTick((n) => n + 1)
+            syncEditorOverlays(c.get(editorViewCtx))
           })
       })
       .use(commonmark)
@@ -332,6 +352,19 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
       }
     }
 
+    const isEmpty = (): boolean => {
+      if (pending.length > 0) return false
+      try {
+        const doc = mk.ctx.get(editorViewCtx).state.doc
+        if (doc.childCount === 0) return true
+        if (doc.childCount > 1) return false
+        const first = doc.firstChild!
+        return first.isTextblock && first.content.size === 0
+      } catch {
+        return !cachedMd.trim()
+      }
+    }
+
     const created = mk.create().then(() => {
       if (destroyed) return
       editorRef.current = mk
@@ -339,16 +372,29 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
       cachedDoc = view.state.doc
       setLiveView(view)
       setLiveCtx(mk.ctx)
-      if (pending.length) pieceTimer = window.setTimeout(loadNextPiece, 0)
+      if (pending.length) pieceTimer = window.setTimeout(loadNextPiece, 8)
       if (typeof initialBlockIndex === 'number' && initialBlockIndex > 0) {
         requestAnimationFrame(() => scrollToBlockIndex(initialBlockIndex))
       }
-      onReady?.({ getMarkdown, getActiveBlockIndex, scrollToBlockIndex })
+      onReady?.({ getMarkdown, getActiveBlockIndex, scrollToBlockIndex, isEmpty })
     })
 
-    const flushEvents = ['keydown', 'paste', 'drop', 'beforeprint']
+    // Only synchronously flush progressive tail chunks on whole-document operations (`beforeprint`,
+    // `Ctrl/Cmd+A` select-all, or jumping to `End`); navigation, modifier keys, and typing inside
+    // the already-loaded prefix stay non-blocking (`getMarkdown` stitches `serializeDoc() + pending`).
+    const onFlushKeyDown = (e: KeyboardEvent) => {
+      if (!pending.length) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        flushPending()
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'End') {
+        flushPending()
+      }
+    }
     const offFlush = pending.length ? onAppEvent('qj-editor-flush', flushPending) : () => {}
-    if (pending.length) for (const t of flushEvents) window.addEventListener(t, flushPending, true)
+    if (pending.length) {
+      window.addEventListener('beforeprint', flushPending, true)
+      window.addEventListener('keydown', onFlushKeyDown, true)
+    }
 
     const onEditDrawing = (e: Event) => {
       if (readonly) return
@@ -395,7 +441,8 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
     return () => {
       destroyed = true
       clearTimeout(pieceTimer)
-      for (const t of flushEvents) window.removeEventListener(t, flushPending, true)
+      window.removeEventListener('beforeprint', flushPending, true)
+      window.removeEventListener('keydown', onFlushKeyDown, true)
       offFlush()
       root.removeEventListener('qj-edit-drawing', onEditDrawing)
       root.removeEventListener('click', onClick)

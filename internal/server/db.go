@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// migrations holds the clean-slate Cairn v2 baseline schema (v1).
-// Future schema evolutions append new entries here in order.
+// migrations holds the clean-slate Cairn baseline schema (v1).
 var migrations = []string{
 	`
 CREATE TABLE settings (
@@ -84,6 +84,7 @@ CREATE TABLE repos (
   icon        TEXT NOT NULL DEFAULT '',
   home_doc_id TEXT,
   sort        REAL NOT NULL DEFAULT 0,
+  tree_ver    INTEGER NOT NULL DEFAULT 1,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
   deleted_at  INTEGER
@@ -100,7 +101,8 @@ CREATE TABLE repo_members (
 CREATE INDEX repo_members_user ON repo_members(user_id, repo_id);
 
 CREATE TABLE nodes (
-  id                  TEXT PRIMARY KEY,
+  _rowid              INTEGER PRIMARY KEY,
+  id                  TEXT NOT NULL UNIQUE,
   repo_id             TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
   parent_id           TEXT REFERENCES nodes(id) ON DELETE CASCADE,
   type                TEXT NOT NULL CHECK(type IN ('doc','table','record_doc')),
@@ -118,8 +120,20 @@ CREATE TABLE nodes (
   trash_root          INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX nodes_repo_parent ON nodes(repo_id, parent_id, sort);
+CREATE INDEX nodes_parent ON nodes(parent_id);
+CREATE INDEX nodes_repo_type_alive ON nodes(repo_id, type) WHERE deleted_at IS NULL;
 CREATE INDEX nodes_updated ON nodes(updated_at DESC);
 CREATE INDEX nodes_trash ON nodes(trash_root, deleted_at) WHERE deleted_at IS NOT NULL;
+
+CREATE TABLE node_members (
+  node_id         TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role            TEXT NOT NULL DEFAULT 'editor' CHECK(role IN ('editor','viewer')),
+  include_subtree INTEGER NOT NULL DEFAULT 1,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (node_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX node_members_user ON node_members(user_id, node_id);
 
 CREATE TABLE node_tags (
   node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -135,6 +149,7 @@ CREATE TABLE pins (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, node_id)
 ) WITHOUT ROWID;
+CREATE INDEX pins_node ON pins(node_id);
 
 CREATE TABLE doc_contents (
   node_id    TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
@@ -153,7 +168,7 @@ CREATE TABLE doc_versions (
   hash       TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
-CREATE INDEX doc_versions_node ON doc_versions(node_id, created_at);
+CREATE INDEX doc_versions_node ON doc_versions(node_id, id);
 
 CREATE TABLE doc_links (
   src     TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -185,7 +200,8 @@ CREATE TABLE bt_views (
 CREATE INDEX bt_views_table ON bt_views(table_node_id, sort);
 
 CREATE TABLE bt_records (
-  id            TEXT PRIMARY KEY,
+  _rowid        INTEGER PRIMARY KEY,
+  id            TEXT NOT NULL UNIQUE,
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   doc_id        TEXT UNIQUE REFERENCES nodes(id) ON DELETE SET NULL,
   seq           INTEGER NOT NULL,
@@ -225,40 +241,97 @@ CREATE TABLE bt_forms (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX bt_forms_table ON bt_forms(table_node_id);
+CREATE INDEX bt_forms_view ON bt_forms(view_id);
 CREATE UNIQUE INDEX bt_forms_table_view ON bt_forms(table_node_id, view_id);
 
-CREATE TABLE bt_record_search (
+CREATE TABLE bt_record_dirty (
   table_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   record_id     TEXT NOT NULL,
-  sort          REAL NOT NULL DEFAULT 0,
-  seq           INTEGER NOT NULL DEFAULT 0,
-  line          TEXT NOT NULL DEFAULT '',
-  dirty         INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (table_node_id, record_id)
 ) WITHOUT ROWID;
-CREATE INDEX bt_record_search_dirty ON bt_record_search(table_node_id, dirty);
 
-CREATE TRIGGER trg_bt_rec_search_ins AFTER INSERT ON bt_records BEGIN
-  INSERT INTO bt_record_search(table_node_id, record_id, sort, seq, line, dirty)
-  VALUES (NEW.table_node_id, NEW.id, NEW.sort, NEW.seq, '', 1)
-  ON CONFLICT(table_node_id, record_id) DO UPDATE SET sort = excluded.sort, seq = excluded.seq, dirty = 1;
+CREATE VIRTUAL TABLE docs_fts USING fts5(
+  title_seg,
+  body_seg,
+  content='',
+  contentless_delete=1,
+  tokenize = 'unicode61'
+);
+
+CREATE VIRTUAL TABLE records_fts USING fts5(
+  title_seg,
+  body_seg,
+  content='',
+  contentless_delete=1,
+  tokenize = 'unicode61'
+);
+
+CREATE TRIGGER trg_nodes_fts_del AFTER DELETE ON nodes BEGIN
+  DELETE FROM docs_fts WHERE rowid = OLD.rowid;
 END;
-CREATE TRIGGER trg_bt_rec_search_upd AFTER UPDATE ON bt_records BEGIN
-  INSERT INTO bt_record_search(table_node_id, record_id, sort, seq, line, dirty)
-  VALUES (NEW.table_node_id, NEW.id, NEW.sort, NEW.seq, '', 1)
-  ON CONFLICT(table_node_id, record_id) DO UPDATE SET
-    sort = excluded.sort,
-    seq = excluded.seq,
-    dirty = CASE WHEN OLD.data IS NOT NEW.data THEN 1 ELSE bt_record_search.dirty END;
+CREATE TRIGGER trg_nodes_fts_softdel AFTER UPDATE OF deleted_at ON nodes
+WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL BEGIN
+  DELETE FROM docs_fts WHERE rowid = OLD.rowid;
+  DELETE FROM records_fts WHERE rowid IN (SELECT rowid FROM bt_records WHERE table_node_id = OLD.id);
+  DELETE FROM bt_record_dirty WHERE table_node_id = OLD.id;
 END;
-CREATE TRIGGER trg_bt_rec_search_del AFTER DELETE ON bt_records BEGIN
-  DELETE FROM bt_record_search WHERE table_node_id = OLD.table_node_id AND record_id = OLD.id;
+
+CREATE TRIGGER trg_bt_rec_dirty_ins AFTER INSERT ON bt_records BEGIN
+  INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+  VALUES (NEW.table_node_id, NEW.id);
 END;
-CREATE TRIGGER trg_bt_field_search_upd AFTER UPDATE OF type, options ON bt_fields BEGIN
-  UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = NEW.table_node_id;
+CREATE TRIGGER trg_bt_rec_dirty_upd AFTER UPDATE OF seq, data ON bt_records
+WHEN OLD.data IS NOT NEW.data OR OLD.seq IS NOT NEW.seq BEGIN
+  INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+  VALUES (NEW.table_node_id, NEW.id);
 END;
-CREATE TRIGGER trg_bt_field_search_del AFTER DELETE ON bt_fields BEGIN
-  UPDATE bt_record_search SET dirty = 1 WHERE table_node_id = OLD.table_node_id;
+CREATE TRIGGER trg_bt_rec_dirty_del AFTER DELETE ON bt_records BEGIN
+  DELETE FROM bt_record_dirty WHERE table_node_id = OLD.table_node_id AND record_id = OLD.id;
+  DELETE FROM records_fts WHERE rowid = OLD.rowid;
+END;
+CREATE TRIGGER trg_bt_field_dirty_upd AFTER UPDATE OF type, options ON bt_fields
+WHEN OLD.type IS NOT NEW.type OR OLD.options IS NOT NEW.options BEGIN
+  INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+  SELECT NEW.table_node_id, id FROM bt_records WHERE table_node_id = NEW.table_node_id;
+END;
+CREATE TRIGGER trg_bt_field_dirty_del AFTER DELETE ON bt_fields BEGIN
+  INSERT OR IGNORE INTO bt_record_dirty(table_node_id, record_id)
+  SELECT OLD.table_node_id, id FROM bt_records WHERE table_node_id = OLD.table_node_id;
+END;
+
+CREATE TRIGGER trg_tree_ver_node_ins AFTER INSERT ON nodes BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = NEW.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_node_upd AFTER UPDATE OF repo_id, parent_id, type, title, icon, default_template_id, sort, updated_at, deleted_at ON nodes BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = NEW.repo_id;
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE OLD.repo_id != NEW.repo_id AND id = OLD.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_node_del AFTER DELETE ON nodes BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = OLD.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_tag_ins AFTER INSERT ON node_tags BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = (SELECT repo_id FROM nodes WHERE id = NEW.node_id);
+END;
+CREATE TRIGGER trg_tree_ver_tag_del AFTER DELETE ON node_tags BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = (SELECT repo_id FROM nodes WHERE id = OLD.node_id);
+END;
+CREATE TRIGGER trg_tree_ver_rm_ins AFTER INSERT ON repo_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = NEW.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_rm_upd AFTER UPDATE ON repo_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = NEW.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_rm_del AFTER DELETE ON repo_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = OLD.repo_id;
+END;
+CREATE TRIGGER trg_tree_ver_nm_ins AFTER INSERT ON node_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = (SELECT repo_id FROM nodes WHERE id = NEW.node_id);
+END;
+CREATE TRIGGER trg_tree_ver_nm_upd AFTER UPDATE ON node_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = (SELECT repo_id FROM nodes WHERE id = NEW.node_id);
+END;
+CREATE TRIGGER trg_tree_ver_nm_del AFTER DELETE ON node_members BEGIN
+  UPDATE repos SET tree_ver = tree_ver + 1 WHERE id = (SELECT repo_id FROM nodes WHERE id = OLD.node_id);
 END;
 
 CREATE TABLE applied_batches (
@@ -269,28 +342,11 @@ CREATE TABLE applied_batches (
 ) WITHOUT ROWID;
 CREATE INDEX applied_batches_created ON applied_batches(created_at);
 
-CREATE VIRTUAL TABLE docs_fts USING fts5(
-  node_id UNINDEXED,
-  repo_id UNINDEXED,
-  title_seg,
-  body_seg,
-  body_raw UNINDEXED,
-  tokenize = 'unicode61'
-);
-CREATE VIRTUAL TABLE records_fts USING fts5(
-  record_id UNINDEXED,
-  table_id UNINDEXED,
-  repo_id UNINDEXED,
-  title_seg,
-  body_seg,
-  title_raw UNINDEXED,
-  line_raw UNINDEXED,
-  tokenize = 'unicode61'
-);
 CREATE TABLE fts_pending (
   node_id TEXT PRIMARY KEY,
   due_at  INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE INDEX fts_pending_due ON fts_pending(due_at, node_id);
 
 CREATE TABLE attachments (
   id          TEXT PRIMARY KEY,
@@ -302,6 +358,7 @@ CREATE TABLE attachments (
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX attachments_sha ON attachments(sha256);
+CREATE INDEX attachments_uploader ON attachments(uploader_id);
 
 CREATE TABLE attachment_refs (
   source_kind TEXT NOT NULL,
@@ -321,7 +378,8 @@ CREATE TRIGGER trg_att_repo_ins AFTER INSERT ON repos
 WHEN instr(NEW.icon, '/files/') > 0 BEGIN
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('repo', NEW.id);
 END;
-CREATE TRIGGER trg_att_repo_upd AFTER UPDATE OF icon ON repos BEGIN
+CREATE TRIGGER trg_att_repo_upd AFTER UPDATE OF icon ON repos
+WHEN OLD.icon IS NOT NEW.icon BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'repo' AND source_id = OLD.id;
   DELETE FROM attachment_dirty WHERE source_kind = 'repo' AND source_id = OLD.id;
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
@@ -336,7 +394,8 @@ CREATE TRIGGER trg_att_node_ins AFTER INSERT ON nodes
 WHEN instr(NEW.icon, '/files/') > 0 BEGIN
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('node', NEW.id);
 END;
-CREATE TRIGGER trg_att_node_upd AFTER UPDATE OF icon ON nodes BEGIN
+CREATE TRIGGER trg_att_node_upd AFTER UPDATE OF icon ON nodes
+WHEN OLD.icon IS NOT NEW.icon BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'node' AND source_id = OLD.id;
   DELETE FROM attachment_dirty WHERE source_kind = 'node' AND source_id = OLD.id;
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
@@ -351,7 +410,8 @@ CREATE TRIGGER trg_att_doc_ins AFTER INSERT ON doc_contents
 WHEN instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0 BEGIN
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('doc', NEW.node_id);
 END;
-CREATE TRIGGER trg_att_doc_upd AFTER UPDATE OF markdown ON doc_contents BEGIN
+CREATE TRIGGER trg_att_doc_upd AFTER UPDATE OF markdown ON doc_contents
+WHEN OLD.markdown IS NOT NEW.markdown BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'doc' AND source_id = OLD.node_id;
   DELETE FROM attachment_dirty WHERE source_kind = 'doc' AND source_id = OLD.node_id;
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
@@ -366,7 +426,8 @@ CREATE TRIGGER trg_att_ver_ins AFTER INSERT ON doc_versions
 WHEN instr(NEW.markdown, '/files/') > 0 OR instr(NEW.markdown, '"scene"') > 0 OR instr(NEW.markdown, '"svg"') > 0 BEGIN
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('ver', CAST(NEW.id AS TEXT));
 END;
-CREATE TRIGGER trg_att_ver_upd AFTER UPDATE OF markdown ON doc_versions BEGIN
+CREATE TRIGGER trg_att_ver_upd AFTER UPDATE OF markdown ON doc_versions
+WHEN OLD.markdown IS NOT NEW.markdown BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
   DELETE FROM attachment_dirty WHERE source_kind = 'ver' AND source_id = CAST(OLD.id AS TEXT);
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
@@ -381,7 +442,8 @@ CREATE TRIGGER trg_att_rec_ins AFTER INSERT ON bt_records
 WHEN instr(NEW.data, '/files/') > 0 BEGIN
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id) VALUES ('rec', NEW.id);
 END;
-CREATE TRIGGER trg_att_rec_upd AFTER UPDATE OF data ON bt_records BEGIN
+CREATE TRIGGER trg_att_rec_upd AFTER UPDATE OF data ON bt_records
+WHEN OLD.data IS NOT NEW.data BEGIN
   DELETE FROM attachment_refs WHERE source_kind = 'rec' AND source_id = OLD.id;
   DELETE FROM attachment_dirty WHERE source_kind = 'rec' AND source_id = OLD.id;
   INSERT OR IGNORE INTO attachment_dirty(source_kind, source_id)
@@ -408,6 +470,7 @@ CREATE TABLE shares (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX shares_target ON shares(target_type, target_id);
+CREATE INDEX shares_creator ON shares(created_by);
 
 CREATE TABLE templates (
   id          TEXT PRIMARY KEY,
@@ -425,6 +488,7 @@ CREATE TABLE templates (
   updated_at  INTEGER NOT NULL
 );
 CREATE INDEX templates_repo ON templates(repo_id, sort);
+CREATE INDEX templates_owner ON templates(owner_id);
 
 CREATE TABLE mcp_grants (
   id           TEXT PRIMARY KEY,
@@ -459,6 +523,8 @@ CREATE TABLE mcp_oauth_codes (
   scopes         TEXT NOT NULL,
   expires_at     INTEGER NOT NULL
 );
+CREATE INDEX mcp_oauth_codes_user ON mcp_oauth_codes(user_id);
+CREATE INDEX mcp_oauth_codes_expires ON mcp_oauth_codes(expires_at);
 
 CREATE TABLE backup_runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -472,23 +538,12 @@ CREATE TABLE backup_runs (
 );
 CREATE INDEX backup_runs_time ON backup_runs(started_at DESC);
 `,
-	`
-CREATE TABLE node_members (
-  node_id         TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role            TEXT NOT NULL DEFAULT 'editor' CHECK(role IN ('editor','viewer')),
-  include_subtree INTEGER NOT NULL DEFAULT 1,
-  created_at      INTEGER NOT NULL,
-  PRIMARY KEY (node_id, user_id)
-) WITHOUT ROWID;
-CREATE INDEX node_members_user ON node_members(user_id, node_id);
-`,
 }
 
 // openDB opens the serialized write pool (MaxOpenConns=1, _txlock=immediate) and runs migrations.
 func openDB(dataDir string) (*sql.DB, error) {
 	path := filepath.ToSlash(filepath.Join(dataDir, "qingjian.db"))
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_txlock=immediate"
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-2000)&_pragma=journal_size_limit(16777216)&_pragma=mmap_size(134217728)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -509,15 +564,16 @@ func openDualDB(dataDir string) (writeDB, readDB *sql.DB, err error) {
 		return nil, nil, err
 	}
 	path := filepath.ToSlash(filepath.Join(dataDir, "qingjian.db"))
-	readDSN := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=query_only(1)&_pragma=mmap_size(268435456)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)"
+	readDSN := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=query_only(1)&_pragma=mmap_size(134217728)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-2000)"
 	readDB, err = sql.Open("sqlite", readDSN)
 	if err != nil {
 		writeDB.Close()
 		return nil, nil, err
 	}
-	readConns := max(4, runtime.NumCPU()*2)
+	readConns := min(8, max(2, runtime.NumCPU()))
 	readDB.SetMaxOpenConns(readConns)
-	readDB.SetMaxIdleConns(readConns)
+	readDB.SetMaxIdleConns(2)
+	readDB.SetConnMaxIdleTime(30 * time.Second)
 	if err := readDB.Ping(); err != nil {
 		readDB.Close()
 		writeDB.Close()

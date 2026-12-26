@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, formatTime, nodePath, type Doc, type NodeType, type Repo, type TreeNode } from '../api'
 import { openMenu, toast } from '../components/dialog'
@@ -30,18 +30,22 @@ import { repoMenu } from '../components/RepoDialog'
 import { openNodeMembersDialog } from '../components/NodeMembersDialog'
 import { openRepoMembersDialog, repoCollabBadge } from '../components/RepoMembersDialog'
 import { openShareDialog } from '../components/ShareDialog'
-import ShareMarkdownView from '../components/ShareMarkdownView'
 import { openTemplateDialog } from '../components/TemplateDialog'
 import { Badge, Button, cn, EmptyState, IconButton, Loading } from '../components/ui'
 import { useWindowed } from '../components/useWindowed'
 import { emitAppEvent } from '../events'
 import { setPageMeta } from '../seo'
-import { childrenMap, nodeTitle, useStore } from '../store'
+import { nodeTitle, useStore } from '../store'
+
+const ShareMarkdownView = lazy(() => import('../components/ShareMarkdownView'))
+const EMPTY_NODES: TreeNode[] = []
+const EMPTY_BY_ID = new Map<string, TreeNode>()
+const EMPTY_KIDS = new Map<string | null, TreeNode[]>()
 
 export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string } = {}) {
   const params = useParams() as { repoId?: string }
   const repoId = repoIdOverride ?? params.repoId ?? ''
-  const { tree, treeRepoId, loadTree, loadRepos, repos, pinnedIds } = useStore()
+  const { tree, treeRepoId, treeById, treeChildrenMap, loadTree, loadRepos, repos, pinnedIds } = useStore()
   const [repo, setRepo] = useState<Repo | null>(null)
   const [homeDoc, setHomeDoc] = useState<Doc | null>(null)
   const [filter, setFilter] = useState('')
@@ -92,10 +96,21 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
     if (repo) setPageMeta({ title: `${repo.name} - Cairn`, description: repo.description })
   }, [repo])
 
-  const nodes = useMemo(() => (treeRepoId === repoId ? tree : []), [treeRepoId, repoId, tree])
-  const kids = useMemo(() => childrenMap(nodes), [nodes])
-  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
-  const hasAnyNested = useMemo(() => nodes.some((n) => n.parent_id !== null), [nodes])
+  const nodes = treeRepoId === repoId ? tree : EMPTY_NODES
+  const kids = treeRepoId === repoId ? treeChildrenMap : EMPTY_KIDS
+  const byId = treeRepoId === repoId ? treeById : EMPTY_BY_ID
+  const { hasAnyNested, docCount, tableCount } = useMemo(() => {
+    let nested = false
+    let docs = 0
+    let tables = 0
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i]
+      if (n.parent_id !== null) nested = true
+      if (n.type === 'table') tables++
+      else docs++
+    }
+    return { hasAnyNested: nested, docCount: docs, tableCount: tables }
+  }, [nodes])
 
   const createIn = async (parentId: string | null, type: NodeType) => {
     const title = type === 'table' ? '未命名表格' : ''
@@ -168,8 +183,6 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
   }, [kids, nodes, byId, trimmed, collapsed])
 
   const win = useWindowed<HTMLDivElement>(flat.length, 46)
-  const docCount = useMemo(() => nodes.filter((n) => n.type === 'doc').length, [nodes])
-  const tableCount = useMemo(() => nodes.filter((n) => n.type === 'table').length, [nodes])
   const isViewer = repo?.role === 'viewer'
   const collab = repoCollabBadge(repo)
   const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
@@ -417,7 +430,9 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
               }
             >
               <div className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-8">
-                <ShareMarkdownView markdown={homeDoc.markdown} />
+                <Suspense fallback={<Loading />}>
+                  <ShareMarkdownView markdown={homeDoc.markdown} />
+                </Suspense>
               </div>
             </Section>
           )}

@@ -76,6 +76,8 @@ export interface FieldRuntime {
   target?: Field
   /** expression pseudo fields (engine.exprField): the values by record id */
   values?: Map<string, any>
+  /** fast O(1) column reader attached by compute.ts so derived values need no eager r.data clone */
+  getValue?: (r: Rec) => any
 }
 
 export interface Field {

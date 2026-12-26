@@ -12,7 +12,19 @@ import {
   IconTrash,
   IconUp,
 } from '../components/icons'
-import { activeConds, cellMatches, cellValue, displayText, primaryField, searchNeedle, viewRecords, visibleFields } from './engine'
+import { CardLine } from './editors'
+import {
+  activeConds,
+  cellMatches,
+  cellValue,
+  clearSearchCache,
+  countViewRecords,
+  displayText,
+  primaryField,
+  searchNeedle,
+  viewRecords,
+  visibleFields,
+} from './engine'
 import {
   IconBoard,
   IconCalendar,
@@ -29,18 +41,19 @@ import {
   IconSort,
   IconUndo,
 } from './icons'
-import KanbanView, { CardLine, LoadMore } from './KanbanView'
-import GalleryView from './GalleryView'
-import CalendarView from './CalendarView'
-import GanttView from './GanttView'
-import FormView from './FormView'
-import ChartView from './ChartView'
-import { useTable, type TableModel } from './model'
-import RecordCard from './RecordCard'
+import { tableLookup, useTable, type TableModel } from './model'
 import { CalendarPanel, FieldsPanel, FilterPanel, GalleryPanel, GanttPanel, GroupPanel, KanbanPanel, SortPanel } from './ViewPanels'
+import { useVirtualList } from './virtual'
 import { ROW_HEIGHTS, rowHeightInfo, type TableData, type View, type ViewType } from './types'
 
 const GridView = lazy(() => import('./GridView'))
+const KanbanView = lazy(() => import('./KanbanView'))
+const GalleryView = lazy(() => import('./GalleryView'))
+const CalendarView = lazy(() => import('./CalendarView'))
+const GanttView = lazy(() => import('./GanttView'))
+const FormView = lazy(() => import('./FormView'))
+const ChartView = lazy(() => import('./ChartView'))
+const RecordCard = lazy(() => import('./RecordCard'))
 
 interface Props {
   model: TableModel
@@ -132,8 +145,30 @@ export default function TableView({
   const closeSearch = () => {
     setSearchOpen(false)
     setQuery('')
+    clearSearchCache()
   }
+  useEffect(() => {
+    if (!query.trim()) clearSearchCache()
+  }, [query])
+  useEffect(() => () => clearSearchCache(), [])
   const step = (d: number) => hits && setCursor((c) => (((c + d) % hits) + hits) % hits)
+
+  // Lazy-hydrate full table records when switching away from a schema-only (`?records=0`) Form view
+  const [hydratingRecords, setHydratingRecords] = useState(false)
+  useEffect(() => {
+    if (!active || active.type === 'form' || model.recordsLoaded) return
+    let alive = true
+    setHydratingRecords(true)
+    model
+      .ensureRecords()
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setHydratingRecords(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [active, model, table])
 
   // Ctrl+F searches the table while focus is in it (or nowhere in particular)
   useEffect(() => {
@@ -201,7 +236,7 @@ export default function TableView({
 
   useEffect(() => {
     if (!openRecordId || !active) return
-    if (!table.records.some((r) => r.id === openRecordId)) return
+    if (!tableLookup(table).recById.has(openRecordId)) return
     const list = viewRecords(table, active, model.sticky).map((r) => r.id)
     const ordered = list.includes(openRecordId) ? list : [openRecordId, ...list]
     if (splitRecordMode && onSelectRecord) {
@@ -213,7 +248,7 @@ export default function TableView({
 
   useEffect(() => {
     if (!openCardSignal || !active) return
-    if (!table.records.some((r) => r.id === openCardSignal.id)) return
+    if (!tableLookup(table).recById.has(openCardSignal.id)) return
     const list = viewRecords(table, active, model.sticky).map((r) => r.id)
     setCard({
       id: openCardSignal.id,
@@ -221,7 +256,8 @@ export default function TableView({
     })
   }, [openCardSignal, active, table, model])
 
-  const shownCount = useMemo(() => (active ? viewRecords(table, active, model.sticky).length : 0), [table, active, model])
+  // Filter-only record count — NEVER runs O(N log N) Collator sortRecords!
+  const shownCount = useMemo(() => (active ? countViewRecords(table, active, model.sticky) : 0), [table, active, model])
 
   if (!active) return <div className="empty-state">表格没有视图</div>
   const cfg = active.config
@@ -548,76 +584,82 @@ export default function TableView({
       )}
 
       <div className={'bt-body ' + active.type + (active.type === 'grid' && mobileCards ? ' mobile-cards' : '')} ref={bodyRef}>
-        {active.type === 'form' ? (
-          <FormView model={model} table={table} view={active} readOnly={readOnly} />
-        ) : active.type === 'chart' ? (
-          <ChartView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
-        ) : active.type === 'grid' && mobileCards ? (
-          <MobileRecordCards
-            table={table}
-            view={active}
-            model={model}
-            readOnly={readOnly}
-            onOpenRecord={openRecord}
-            search={search}
-            onSearchCount={setHits}
-          />
-        ) : active.type === 'grid' ? (
-          <Suspense fallback={<div className="ink-loading">加载中…</div>}>
-            <GridView
-              key={active.id}
-              model={model}
-              table={table}
-              view={active}
-              readOnly={readOnly}
-              onOpenRecord={openRecord}
-              onFocusRecord={splitRecordMode ? onSelectRecord : undefined}
-              height={height}
-              search={search}
-              searchCursor={cursor}
-              onSearchCount={setHits}
-            />
-          </Suspense>
-        ) : active.type === 'gallery' ? (
-          <GalleryView
-            model={model}
-            table={table}
-            view={active}
-            readOnly={readOnly}
-            onOpenRecord={openRecord}
-            activeRecordId={splitRecordMode ? selectedRecordId : undefined}
-            search={search}
-            onSearchCount={setHits}
-          />
-        ) : active.type === 'gantt' ? (
-          <GanttView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
-        ) : active.type === 'calendar' ? (
-          <CalendarView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+        {active.type !== 'form' && (hydratingRecords || !model.recordsLoaded) ? (
+          <div className="ink-loading">加载记录中…</div>
         ) : (
-          <KanbanView
-            model={model}
-            table={table}
-            view={active}
-            readOnly={readOnly}
-            onOpenRecord={openRecord}
-            activeRecordId={splitRecordMode ? selectedRecordId : undefined}
-            search={search}
-            onSearchCount={setHits}
-          />
+          <Suspense fallback={<div className="ink-loading">加载中…</div>}>
+            {active.type === 'form' ? (
+              <FormView model={model} table={table} view={active} readOnly={readOnly} />
+            ) : active.type === 'chart' ? (
+              <ChartView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+            ) : active.type === 'grid' && mobileCards ? (
+              <MobileRecordCards
+                table={table}
+                view={active}
+                model={model}
+                readOnly={readOnly}
+                onOpenRecord={openRecord}
+                search={search}
+                onSearchCount={setHits}
+              />
+            ) : active.type === 'grid' ? (
+              <GridView
+                key={active.id}
+                model={model}
+                table={table}
+                view={active}
+                readOnly={readOnly}
+                onOpenRecord={openRecord}
+                onFocusRecord={splitRecordMode ? onSelectRecord : undefined}
+                height={height}
+                search={search}
+                searchCursor={cursor}
+                onSearchCount={setHits}
+              />
+            ) : active.type === 'gallery' ? (
+              <GalleryView
+                model={model}
+                table={table}
+                view={active}
+                readOnly={readOnly}
+                onOpenRecord={openRecord}
+                activeRecordId={splitRecordMode ? selectedRecordId : undefined}
+                search={search}
+                onSearchCount={setHits}
+              />
+            ) : active.type === 'gantt' ? (
+              <GanttView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+            ) : active.type === 'calendar' ? (
+              <CalendarView model={model} table={table} view={active} readOnly={readOnly} onOpenRecord={openRecord} search={search} onSearchCount={setHits} />
+            ) : (
+              <KanbanView
+                model={model}
+                table={table}
+                view={active}
+                readOnly={readOnly}
+                onOpenRecord={openRecord}
+                activeRecordId={splitRecordMode ? selectedRecordId : undefined}
+                search={search}
+                onSearchCount={setHits}
+              />
+            )}
+          </Suspense>
         )}
       </div>
 
       {card && (
-        <RecordCard
-          model={model}
-          viewId={active.id}
-          recordId={card.id}
-          list={card.list}
-          readOnly={readOnly}
-          shareToken={shareToken}
-          onNavigate={navCard}
-          onClose={closeCard}
-        />
+        <Suspense fallback={null}>
+          <RecordCard
+            model={model}
+            viewId={active.id}
+            recordId={card.id}
+            list={card.list}
+            readOnly={readOnly}
+            shareToken={shareToken}
+            onNavigate={navCard}
+            onClose={closeCard}
+          />
+        </Suspense>
       )}
     </div>
   )
@@ -650,9 +692,8 @@ function MobileRecordCards({
     return list.filter((r) => vis.some((f) => cellMatches(f, r, needle)))
   }, [table, view, model, needle, vis])
   useLayoutEffect(() => onSearchCount(records.length), [records.length, onSearchCount])
-  const [limit, setLimit] = useState(50)
-  useEffect(() => setLimit(50), [view.id, needle])
   const allIds = useMemo(() => records.map((r) => r.id), [records])
+  const vList = useVirtualList<HTMLDivElement>(records.length, 92 + cardFields.length * 24, 8)
 
   const add = () => {
     const [id] = model.addRecords([{}])
@@ -661,28 +702,41 @@ function MobileRecordCards({
 
   return (
     <div className="bt-mobile-list">
-      {records.slice(0, limit).map((r, idx) => {
-        const title = primary ? displayText(primary, cellValue(r, primary)) : ''
-        return (
-          <div key={r.id} className="bt-card bt-mobile-card" onClick={() => onOpenRecord(r.id, allIds)}>
-            <div className="bt-mobile-card-head">
-              <span className="bt-mobile-card-idx">#{idx + 1}</span>
-              <span className={'bt-card-title' + (title ? '' : ' muted')}>
-                {title || '未命名记录'}
-                {r.doc_id && (
-                  <span className="bt-doc-indicator" title="包含记录详细文档">
-                    <IconDoc width={11} height={11} />
+      {records.length > 0 && (
+        <div
+          ref={vList.containerRef}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            paddingTop: vList.before,
+            paddingBottom: vList.after,
+          }}
+        >
+          {records.slice(vList.start, vList.end).map((r, k) => {
+            const idx = vList.start + k
+            const title = primary ? displayText(primary, cellValue(r, primary)) : ''
+            return (
+              <div key={r.id} data-vrow className="bt-card bt-mobile-card" onClick={() => onOpenRecord(r.id, allIds)}>
+                <div className="bt-mobile-card-head">
+                  <span className="bt-mobile-card-idx">#{idx + 1}</span>
+                  <span className={'bt-card-title' + (title ? '' : ' muted')}>
+                    {title || '未命名记录'}
+                    {r.doc_id && (
+                      <span className="bt-doc-indicator" title="包含记录详细文档">
+                        <IconDoc width={11} height={11} />
+                      </span>
+                    )}
                   </span>
-                )}
-              </span>
-            </div>
-            {cardFields.map((f) => (
-              <CardLine key={f.id} field={f} rec={r} />
-            ))}
-          </div>
-        )
-      })}
-      {records.length > limit && <LoadMore key={limit} rest={records.length - limit} onLoad={() => setLimit((l) => l + 50)} />}
+                </div>
+                {cardFields.map((f) => (
+                  <CardLine key={f.id} field={f} rec={r} />
+                ))}
+              </div>
+            )
+          })}
+        </div>
+      )}
       {!records.length && <div className="bt-panel-empty">暂无匹配的记录</div>}
       {!readOnly && (
         <button type="button" className="bt-col-add" onClick={add}>

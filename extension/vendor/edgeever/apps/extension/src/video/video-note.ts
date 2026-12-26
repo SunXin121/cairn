@@ -1,7 +1,3 @@
-import { buildAiDirectProviderRequest, extractAiDirectStreamDelta } from "@edgeever/shared/ai-generation";
-import { consumeProviderEventStream } from "@edgeever/shared/provider-event-stream";
-import { normalizeVideoOutline, parseVideoOutlineModelText } from "@edgeever/shared/video-outline";
-import { clipperAuthorization, normalizeInstanceUrl } from "../extension";
 import { markdownDestination } from "../image-clip";
 import { chunkTranscript, formatTimestamp, sectionsFromOutline } from "./transcript";
 import type {
@@ -153,84 +149,6 @@ export const videoNoteFromCapture = (input: {
           : "transcript";
   }
   return { ...buildVideoNote({ ...input, outline, blocks }), toast };
-};
-
-export const videoOutlineRequestBody = (capture: VideoCapture) => ({
-  platform: capture.platform,
-  title: videoNoteTitle(capture.title, capture.videoId),
-  author: capture.author.slice(0, 200),
-  duration: Math.max(0, Math.floor(capture.duration)),
-  hasChapters: capture.chapters.length > 0,
-  blocks: chunkTranscript(capture.cues).map((block) => ({
-    start: block.start,
-    text: block.text.slice(0, 8000),
-  })),
-});
-
-const outlineFromJson = (value: unknown): VideoOutline | null => {
-  if (!value || typeof value !== "object") return null;
-  const record = value as { tldr?: unknown; sections?: unknown; takeaways?: unknown };
-  const sections = Array.isArray(record.sections)
-    ? record.sections.flatMap((section) => {
-      if (!section || typeof section !== "object") return [];
-      const item = section as { start?: unknown; text?: unknown };
-      if (typeof item.start !== "number" || typeof item.text !== "string") return [];
-      return [{ start: item.start, text: item.text }];
-    })
-    : [];
-  const takeaways = Array.isArray(record.takeaways)
-    ? record.takeaways.filter((item): item is string => typeof item === "string")
-    : [];
-  return {
-    tldr: typeof record.tldr === "string" ? record.tldr : "",
-    sections,
-    takeaways,
-  };
-};
-
-export const postVideoOutline = async (
-  settings: { instanceUrl: string; password: string },
-  body: ReturnType<typeof videoOutlineRequestBody>,
-): Promise<OutlineAttempt> => {
-  if (!body.blocks.length) return { ok: false, reason: "failed" };
-  try {
-    const response = await fetch(`${normalizeInstanceUrl(settings.instanceUrl)}/api/v1/ai/video-outline/prepare`, {
-      method: "POST",
-      headers: {
-        Authorization: clipperAuthorization(settings.password),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(45_000),
-    });
-    const payload = await response.json().catch(() => null) as { error?: { code?: string }; tldr?: unknown } | null;
-    if (response.ok) {
-      const prepared = payload as unknown as import("@edgeever/shared/ai-generation").AiPreparedGeneration;
-      const modelUrl = new URL(prepared.baseUrl);
-      if (!["http:", "https:"].includes(modelUrl.protocol)) return { ok: false, reason: "failed" };
-      const origin = `${modelUrl.protocol}//${modelUrl.hostname}/*`;
-      if (typeof chrome !== "undefined" && chrome.permissions && !await chrome.permissions.contains({ origins: [origin] })) {
-        await chrome.tabs.create({ url: chrome.runtime.getURL("options.html") + `?modelOrigin=${encodeURIComponent(origin)}` });
-        return { ok: false, reason: "forbidden" };
-      }
-      const request = buildAiDirectProviderRequest(prepared);
-      const result = await fetch(request.url, { method: "POST", headers: request.headers, body: request.body,
-        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(45_000) });
-      if (!result.ok || !result.body) return { ok: false, reason: "failed" };
-      let text = "";
-      await consumeProviderEventStream(result.body, value => { text += extractAiDirectStreamDelta(prepared.provider, value).text; });
-      const outline = outlineFromJson(normalizeVideoOutline(parseVideoOutlineModelText(text), { ...body, author: body.author ?? "" }));
-      return outline ? { ok: true, outline } : { ok: false, reason: "invalid" };
-    }
-    const code = payload?.error?.code ?? "";
-    if (response.status === 403) return { ok: false, reason: "forbidden" };
-    if (response.status === 409 || code === "ai_not_configured") return { ok: false, reason: "not_configured" };
-    if (code === "video_outline_too_long") return { ok: false, reason: "too_long" };
-    if (response.status === 422) return { ok: false, reason: "invalid" };
-    return { ok: false, reason: "failed" };
-  } catch {
-    return { ok: false, reason: "failed" };
-  }
 };
 
 const filenameForCover = (mimeType: string) => {

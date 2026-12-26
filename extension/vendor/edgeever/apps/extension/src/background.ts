@@ -1,4 +1,3 @@
-import { articlePlatform, substackPaywall } from "./article-platform";
 import { configurePlatformImageRequests, isPlatformImageUrl } from "./platform-image-requests";
 import {
   clipNotebookId,
@@ -32,76 +31,21 @@ import {
   type StoredImage,
   type StoredImageFailure,
 } from "./image-clip";
-import {
-  embedPageImages,
-  pageImageRefs,
-  readBodyWithLimit,
-  readPageImageInPage,
-  type PageImageDownload,
-} from "./page-images";
-import {
-  githubRepoFactsFromSource,
-  githubRepoNoteMarkdown,
-  githubRepoNoteTitle,
-  githubRepoTarget,
-  type GithubRepoFacts,
-  type GithubRepoPageSource,
-} from "./github-repo";
+import type { PageImageDownload } from "./page-images";
+import type { GithubRepoFacts, GithubRepoPageSource } from "./github-repo";
 import {
   selectionNoteMarkdown,
   selectionTextMarkdown,
   selectionNoteTitle,
 } from "./selection-clip";
-import {
-  redditPostFromApi,
-  redditPostFromDom,
-  saveCapturedRedditPost,
-} from "./reddit-clip";
-import {
-  canonicalStatusUrl,
-  isCapturedTweet,
-  saveCapturedTweetNote,
-  statusIdFromPageUrl,
-  tweetNoteTitle,
-} from "./tweet-clip";
-import {
-  isXhsPageRead,
-  noteIdFromPageUrl,
-  readXhsStateInPage,
-  resolveXhsNote,
-  saveCapturedXhsNote,
-  xhsNoteTitle,
-} from "./xhs-clip";
-import {
-  fetchZhihuItemInPage,
-  isZhihuApiRead,
-  isZhihuLocate,
-  resolveZhihuNote,
-  saveCapturedZhihuNote,
-  zhihuBodyFromHtml,
-  zhihuNoteTitle,
-  zhihuTargetFromPageUrl,
-  zhihuTimeIso,
-  type ZhihuLocateSuccess,
-} from "./zhihu-clip";
-import { bilibiliCaptureFromRead, bilibiliTargetFromUrl } from "./video/bilibili";
+import type { ZhihuLocateSuccess } from "./zhihu-clip";
 import { VIDEO_DOCUMENT_PATTERNS } from "./video/patterns";
-import { isBilibiliPageRead, readBilibiliVideoInPage } from "./video/read-bilibili-in-page";
-import { isYouTubePageRead, readYouTubeVideoInPage } from "./video/read-youtube-in-page";
-import {
-  persistVideoNote,
-  type VideoNoteLabels,
-} from "./video/video-note";
+import type { VideoNoteLabels } from "./video/video-note";
 import type { VideoNoteToast } from "./video/types";
-import { youtubeCaptureFromRead, youtubeTargetFromUrl } from "./video/youtube";
 import { t } from "./i18n";
-import { readXiaoyuzhouStateInPage } from "./xiaoyuzhou-clip";
-import { jikeLoginPost } from "./jike-clip";
-import { readJikeWebStateInPage } from "./jike-web-state";
-import { readWechatPictureStateInPage } from "./wechat-picture-state";
-import { bossLoginRequired } from "./boss-clip";
 import {
   isPlatformClip,
+  jikeLoginPost,
   markdownText,
   markdownUrl,
   PLATFORM_MENUS,
@@ -111,7 +55,74 @@ import {
   clipDateTimeText,
   type PlatformTarget,
   type PublishedTime,
-} from "./platform-clip";
+} from "./platform-target";
+
+const lazyPageImages = () => import("./page-images");
+const lazyGithubRepo = () => import("./github-repo");
+const lazyRedditClip = () => import("./reddit-clip");
+const lazyTweetClip = () => import("./tweet-clip");
+const lazyXhsClip = () => import("./xhs-clip");
+const lazyZhihuClip = () => import("./zhihu-clip");
+const lazyVideoNote = () => import("./video/video-note");
+const lazyYoutube = () => import("./video/youtube");
+const lazyBilibili = () => import("./video/bilibili");
+const lazyReadYoutube = () => import("./video/read-youtube-in-page");
+const lazyReadBilibili = () => import("./video/read-bilibili-in-page");
+const lazyPlatformState = () => Promise.all([
+  import("./xiaoyuzhou-clip"),
+  import("./jike-web-state"),
+  import("./wechat-picture-state"),
+]);
+
+const isYoutubeWatchUrl = (pageUrl: string): boolean => {
+  try {
+    const u = new URL(pageUrl);
+    if (!["http:", "https:"].includes(u.protocol)) return false;
+    const h = u.hostname.toLowerCase();
+    if (h === "youtu.be" || h === "www.youtu.be") return u.pathname.length > 1;
+    if (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(h)) {
+      return (u.pathname === "/watch" && Boolean(u.searchParams.get("v")))
+        || /^\/(?:shorts|live)\/[^/?#]+/.test(u.pathname);
+    }
+    return false;
+  } catch { return false; }
+};
+
+const isBilibiliWatchUrl = (pageUrl: string): boolean => {
+  try {
+    const u = new URL(pageUrl);
+    if (!["http:", "https:"].includes(u.protocol)) return false;
+    return ["bilibili.com", "www.bilibili.com", "m.bilibili.com"].includes(u.hostname.toLowerCase())
+      && /^\/video\/(?:BV[0-9A-Za-z]+|av\d+)(?:\/|$)/i.test(u.pathname);
+  } catch { return false; }
+};
+
+const isGithubRepoUrl = (pageUrl: string): boolean => {
+  try {
+    const u = new URL(pageUrl);
+    if (u.protocol !== "https:" || !["github.com", "www.github.com"].includes(u.hostname.toLowerCase())) return false;
+    const parts = u.pathname.split("/").filter(Boolean);
+    return parts.length >= 2 && ![
+      "about", "account", "codespaces", "collections", "contact", "customer-stories",
+      "enterprise", "events", "explore", "features", "gist", "issues", "login",
+      "marketplace", "new", "notifications", "orgs", "organizations", "pricing",
+      "pulls", "readme", "search", "security", "sessions", "settings", "signup",
+      "site", "sponsors", "stars", "team", "topics", "trending", "users",
+    ].includes(parts[0].toLowerCase());
+  } catch { return false; }
+};
+
+const isZhihuItemUrl = (pageUrl: string): boolean => {
+  try {
+    const u = new URL(pageUrl);
+    const h = u.hostname.toLowerCase();
+    if (h === "zhuanlan.zhihu.com" || h === "www.zhuanlan.zhihu.com") return /^\/p\/\d+(?=\/|$)/.test(u.pathname);
+    if (h === "zhihu.com" || h === "www.zhihu.com") {
+      return /^\/question\/\d+\/answer\/\d+(?=\/|$)/.test(u.pathname) || /^\/answer\/\d+(?=\/|$)/.test(u.pathname);
+    }
+    return false;
+  } catch { return false; }
+};
 
 type CapturedPage = {
   title: string;
@@ -214,11 +225,25 @@ const describeSaveError = (error: unknown) => {
   return t("saveFailedWithReason", message || t("saveFailed"));
 };
 
+const LAST_CLIPPED_DOC_KEY = "lastClippedDoc";
 let lastClippedDoc: { id?: string; repo_id?: string; url?: string } | null = null;
 const rememberClippedDoc = (doc: { id?: string; repo_id?: string; url?: string } | undefined) => {
   if (doc?.id || doc?.url) {
     lastClippedDoc = { id: doc.id, repo_id: doc.repo_id, url: doc.url };
+    void chrome.storage?.session?.set?.({ [LAST_CLIPPED_DOC_KEY]: lastClippedDoc })?.catch?.(() => undefined);
   }
+};
+const recallClippedDoc = async () => {
+  if (lastClippedDoc) return lastClippedDoc;
+  try {
+    const stored = await chrome.storage?.session?.get?.(LAST_CLIPPED_DOC_KEY);
+    const saved = stored?.[LAST_CLIPPED_DOC_KEY] as { id?: string; repo_id?: string; url?: string } | undefined;
+    if (saved && (saved.id || saved.url)) {
+      lastClippedDoc = saved;
+      return saved;
+    }
+  } catch { /* fallback to volatile memory */ }
+  return null;
 };
 
 const notebookForClip = async (settings: ExtensionSettings) => {
@@ -250,6 +275,7 @@ const createMemo = async (settings: ExtensionSettings, page: CapturedPage, tabId
 };
 
 const createGithubRepoMemo = async (settings: ExtensionSettings, facts: GithubRepoFacts) => {
+  const { githubRepoNoteMarkdown, githubRepoNoteTitle } = await lazyGithubRepo();
   const created = await createClipDoc(settings, {
     target_id: await notebookForClip(settings),
     title: githubRepoNoteTitle(facts.owner, facts.name),
@@ -299,13 +325,25 @@ const scriptTarget = (tabId: number, frameId: number | null) =>
 
 const injectImageHelper = async (tabId: number, frameId: number | null, payload: { action: string; [key: string]: unknown }) => {
   const target = scriptTarget(tabId, frameId);
-  await chrome.scripting.executeScript({
+  const res = await chrome.scripting.executeScript({
     target,
     func: (value: unknown) => {
-      (globalThis as { __edgeeverImageClipPayload?: unknown }).__edgeeverImageClipPayload = value;
+      const scope = globalThis as {
+        __edgeeverImageClipPayload?: unknown;
+        __edgeeverClipFeedback?: { host?: { isConnected?: boolean }; show: (message: string, kind: "normal" | "success" | "error") => void };
+      };
+      const rec = value as { action?: string; message?: string; kind?: string } | undefined;
+      if (rec?.action === "toast" && scope.__edgeeverClipFeedback?.host?.isConnected) {
+        const kind = rec.kind === "error" ? "error" : rec.kind === "normal" ? "normal" : "success";
+        scope.__edgeeverClipFeedback.show(typeof rec.message === "string" ? rec.message : "", kind);
+        return true;
+      }
+      scope.__edgeeverImageClipPayload = value;
+      return false;
     },
     args: [payload],
   });
+  if (res?.[0]?.result === true) return;
   await chrome.scripting.executeScript({
     target,
     files: [payload.action === "toast" ? "assets/clip-feedback.js" : "assets/capture-image.js"],
@@ -411,6 +449,7 @@ const downloadImage = async (
 ): Promise<StoredImage | StoredImageFailure> => {
   const matchUrl = urls[urls.length - 1] ?? "";
   let matchError: StoredImageFailure["error"] | "" = "";
+  const { readBodyWithLimit } = await lazyPageImages();
   for (const url of urls) {
     if (!/^https?:/i.test(url)) continue;
     if (isPlatformImageUrl(url)) {
@@ -447,6 +486,7 @@ const downloadPageImage = (tabId: number | null, frameId: number | null): PageIm
     if (!("error" in file)) return file;
     if (tabId === null || signal.aborted) return null;
     try {
+      const { readPageImageInPage } = await lazyPageImages();
       const [injection] = await chrome.scripting.executeScript({
         target: scriptTarget(tabId, frameId),
         func: readPageImageInPage,
@@ -474,6 +514,7 @@ const embedClipImages = async (
 ) => {
   // Count all remote images, including those beyond the transfer cap. The new
   // platform path uses this result to report partial archival honestly.
+  const { embedPageImages, pageImageRefs } = await lazyPageImages();
   const images = pageImageRefs(markdown, pageUrl, Number.POSITIVE_INFINITY);
   const unchanged = { embedded: 0, total: images.length };
   if (!doc?.id || typeof doc.rev !== "number" || typeof doc.updated_at !== "number" || images.length === 0) return unchanged;
@@ -724,6 +765,7 @@ const injectTweetTarget = async (tabId: number) => {
 };
 
 const readTweetFromPage = async (tabId: number, frameId: number | null, statusId: string) => {
+  const { isCapturedTweet } = await lazyTweetClip();
   const requestId = crypto.randomUUID();
   const result = await new Promise<unknown>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -785,6 +827,7 @@ const saveTweetFromMenu = async (
   const frameId = typeof info.frameId === "number" ? info.frameId : null;
   const pageUrl = tab?.url || info.pageUrl || "";
   try {
+    const { canonicalStatusUrl, saveCapturedTweetNote, statusIdFromPageUrl, tweetNoteTitle } = await lazyTweetClip();
     const settings = await ensureClipperReady();
     if (!tabId) throw new Error(t("tweetNotFound"));
     const statusId = statusIdFromPageUrl(pageUrl);
@@ -860,6 +903,7 @@ const injectXhsTarget = async (tabId: number) => {
 
 const readXhsStateFromPage = async (tabId: number, frameId: number | null) => {
   try {
+    const { isXhsPageRead, readXhsStateInPage } = await lazyXhsClip();
     const [injected] = await chrome.scripting.executeScript({
       target: scriptTarget(tabId, frameId),
       world: "MAIN",
@@ -873,6 +917,7 @@ const readXhsStateFromPage = async (tabId: number, frameId: number | null) => {
 };
 
 const readXhsFromPage = async (tabId: number, frameId: number | null) => {
+  const { isXhsPageRead } = await lazyXhsClip();
   const requestId = crypto.randomUUID();
   const result = await new Promise<unknown>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -906,6 +951,7 @@ const saveXhsFromMenu = async (
   const frameId = typeof info.frameId === "number" ? info.frameId : null;
   const pageUrl = tab?.url || info.pageUrl || "";
   try {
+    const { noteIdFromPageUrl, resolveXhsNote, saveCapturedXhsNote, xhsNoteTitle } = await lazyXhsClip();
     const settings = await ensureClipperReady();
     if (!tabId) throw new Error(t("xhsNotFound"));
     const noteId = noteIdFromPageUrl(pageUrl);
@@ -983,6 +1029,7 @@ const injectZhihuTarget = async (tabId: number) => {
 };
 
 const readZhihuLocate = async (tabId: number, frameId: number | null) => {
+  const { isZhihuLocate } = await lazyZhihuClip();
   const requestId = crypto.randomUUID();
   const result = await new Promise<unknown>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -1004,6 +1051,7 @@ const readZhihuLocate = async (tabId: number, frameId: number | null) => {
 
 const readZhihuApi = async (tabId: number, frameId: number | null, located: ZhihuLocateSuccess) => {
   try {
+    const { fetchZhihuItemInPage, isZhihuApiRead } = await lazyZhihuClip();
     const [injected] = await chrome.scripting.executeScript({
       target: scriptTarget(tabId, frameId),
       world: "MAIN",
@@ -1028,6 +1076,7 @@ const saveLocatedZhihu = async (
   frameId: number | null,
   located: ZhihuLocateSuccess,
 ) => {
+  const { resolveZhihuNote, saveCapturedZhihuNote, zhihuBodyFromHtml, zhihuNoteTitle, zhihuTimeIso } = await lazyZhihuClip();
   const api = await readZhihuApi(tabId, frameId, located);
   const note = resolveZhihuNote(located, api);
   if (!note) throw new Error(t("zhihuUnreadable"));
@@ -1155,6 +1204,7 @@ const saveRedditFromMenu = async (
       await showFeedback(tabId, frameId, t("redditRightClickAgain"), "normal");
       return;
     }
+    const { redditPostFromApi, redditPostFromDom, saveCapturedRedditPost } = await lazyRedditClip();
     const id = typeof result.id === "string" ? result.id : "";
     const post = redditPostFromApi(result.api, id) ?? redditPostFromDom(result.dom, id);
     if (!post) throw new Error(t("redditNotFound"));
@@ -1240,6 +1290,7 @@ const readGithubRepoFromPage = async (tabId: number, frameId: number | null) => 
   if (!result || typeof result !== "object") return null;
   const source = (result as { source?: unknown }).source;
   if (!isGithubRepoSource(source)) return null;
+  const { githubRepoFactsFromSource } = await lazyGithubRepo();
   return githubRepoFactsFromSource(source);
 };
 
@@ -1269,6 +1320,7 @@ const saveGithubRepoFromMenu = async (
   const frameId = typeof info.frameId === "number" ? info.frameId : null;
   const pageUrl = tab?.url || info.pageUrl || "";
   try {
+    const { githubRepoTarget } = await lazyGithubRepo();
     const settings = await ensureClipperReady();
     if (!githubRepoTarget(pageUrl)) {
       await showFeedback(tabId, frameId, t("githubRepoNotPage"), "error");
@@ -1308,9 +1360,12 @@ const describePlatformError = (error: unknown) => {
 const isJikeWebFeed = (url: string) => url.startsWith("https://web.okjike.com/") && !platformTarget(url);
 const usesJikeWebState = (url: string) => isJikeWebFeed(url)
   || /^https:\/\/web\.okjike\.com\/u\/[^/]+\/post\/[a-f0-9]{24}\/?(?:[?#]|$)/.test(url);
-const readJikeWebState = async (tabId: number, id?: string) => (await chrome.scripting.executeScript({
-  target: { tabId, frameIds: [0] }, world: "MAIN", func: readJikeWebStateInPage, args: id ? [id] : [],
-}))[0]?.result;
+const readJikeWebState = async (tabId: number, id?: string) => {
+  const [, { readJikeWebStateInPage }] = await lazyPlatformState();
+  return (await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] }, world: "MAIN", func: readJikeWebStateInPage, args: id ? [id] : [],
+  }))[0]?.result;
+};
 
 const readPlatformFromPage = async (tabId: number, target: PlatformTarget, selectionFirst: boolean, sourceUrl: string, selectionText?: string) => {
   const requestId = crypto.randomUUID();
@@ -1325,6 +1380,10 @@ const readPlatformFromPage = async (tabId: number, target: PlatformTarget, selec
       resolve(result);
     } });
     const inject = async () => {
+      const [{ readXiaoyuzhouStateInPage }, , { readWechatPictureStateInPage }] =
+        ["xiaoyuzhou", "wechat"].includes(target.platform)
+          ? await lazyPlatformState()
+          : [{ readXiaoyuzhouStateInPage: undefined as never }, undefined, { readWechatPictureStateInPage: undefined as never }];
       const xiaoyuzhouState = target.platform === "xiaoyuzhou"
         ? (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "MAIN", func: readXiaoyuzhouStateInPage }))[0]?.result
         : undefined;
@@ -1594,7 +1653,9 @@ const capturedOnDate = () => {
 const readVideoCapture = async (tabId: number, frameId: number | null, pageUrl: string) => {
   const uiLanguage = typeof chrome.i18n.getUILanguage === "function" ? chrome.i18n.getUILanguage() : "en";
   try {
+    const { youtubeCaptureFromRead, youtubeTargetFromUrl } = await lazyYoutube();
     if (youtubeTargetFromUrl(pageUrl)) {
+      const { isYouTubePageRead, readYouTubeVideoInPage } = await lazyReadYoutube();
       const [injected] = await chrome.scripting.executeScript({
         target: scriptTarget(tabId, frameId),
         world: "MAIN",
@@ -1606,7 +1667,9 @@ const readVideoCapture = async (tabId: number, frameId: number | null, pageUrl: 
       if (!read.ok) return read;
       return youtubeCaptureFromRead(pageUrl, read);
     }
+    const { bilibiliCaptureFromRead, bilibiliTargetFromUrl } = await lazyBilibili();
     if (bilibiliTargetFromUrl(pageUrl)) {
+      const { isBilibiliPageRead, readBilibiliVideoInPage } = await lazyReadBilibili();
       const [injected] = await chrome.scripting.executeScript({
         target: scriptTarget(tabId, frameId),
         world: "MAIN",
@@ -1632,6 +1695,7 @@ const performVideoSave = async (
 ) => {
   const read = await readVideoCapture(tabId, frameId, pageUrl);
   if (!read.ok) return { created: false, message: videoToastMessage(read.reason) };
+  const { persistVideoNote } = await lazyVideoNote();
   const client = imageNoteClient(settings);
   const saved = await persistVideoNote({
     notebookId: await notebookForClip(settings),
@@ -1835,15 +1899,15 @@ chrome.windows?.onRemoved.addListener((windowId: number) => {
   }).catch(() => undefined);
 });
 
-const currentPageCaptureRoute = (pageUrl: string) => {
+const currentPageCaptureRoute = async (pageUrl: string) => {
   if (jikeLoginPost(pageUrl)) return {kind:'login-required',platform:t('platformJike'),access:'login-required'};
   const platform = platformTarget(pageUrl);
   if (platform) return { kind:'platform', platform:({ 'hacker-news':'Hacker News', v2ex:'V2EX', xiaoyuzhou:t('platformXiaoyuzhou'), boss:t('platformBoss'), xueqiu:t('platformXueqiu'), wechat:t('platformWechat'), jike:t('platformJike'), sspai:t('platformSspai'), juejin:t('platformJuejin'), douban:t('platformDouban'), facebook:'Facebook', instagram:'Instagram', linkedin:'LinkedIn', threads:'Threads', bluesky:'Bluesky', 'substack-note':'Substack' })[platform.platform] };
   if (socialPlatform(pageUrl)) return { kind:'social-feed' };
-  if (youtubeTargetFromUrl(pageUrl)) return { kind:'video',platform:'YouTube' };
-  if (bilibiliTargetFromUrl(pageUrl)) return { kind:'video',platform:'Bilibili' };
-  if (githubRepoTarget(pageUrl)) return { kind:'github',platform:'GitHub' };
-  if (zhihuTargetFromPageUrl(pageUrl)) return { kind:'zhihu',platform:t('platformZhihu') };
+  if (isYoutubeWatchUrl(pageUrl) && (await lazyYoutube()).youtubeTargetFromUrl(pageUrl)) return { kind:'video',platform:'YouTube' };
+  if (isBilibiliWatchUrl(pageUrl) && (await lazyBilibili()).bilibiliTargetFromUrl(pageUrl)) return { kind:'video',platform:'Bilibili' };
+  if (isGithubRepoUrl(pageUrl) && (await lazyGithubRepo()).githubRepoTarget(pageUrl)) return { kind:'github',platform:'GitHub' };
+  if (isZhihuItemUrl(pageUrl)) return { kind:'zhihu',platform:t('platformZhihu') };
   return { kind:/^https?:\/\//i.test(pageUrl) ? 'page' : 'unavailable' };
 };
 
@@ -1852,7 +1916,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; 
     void (async () => {
       try {
         const settings = await getSettings();
-        const target = message.doc ?? lastClippedDoc;
+        const target = message.doc ?? await recallClippedDoc();
         if (!target) throw new Error(t("saveFailed"));
         const url = await openClippedDoc(settings, target);
         sendResponse({ ok: Boolean(url), url });
@@ -1912,9 +1976,10 @@ chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; 
   if (message.type === 'getCurrentPageCaptureMode') {
     void (async()=>{
       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-      const route=currentPageCaptureRoute(tab?.url || '');
+      const route=await currentPageCaptureRoute(tab?.url || '');
       if (tab?.id && platformTarget(tab.url || '')?.platform === 'boss') {
         try {
+          const { bossLoginRequired } = await import("./boss-clip");
           const [read] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: bossLoginRequired });
           if ((await chrome.tabs.get(tab.id)).url !== tab.url || typeof read?.result !== 'boolean') {
             sendResponse({kind:'unknown'}); return;
@@ -1924,6 +1989,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; 
       }
       if (route.kind === 'page' && tab?.id) {
         try {
+          const { articlePlatform, substackPaywall } = await import("./article-platform");
           const [read]=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},func:articlePlatform});
           if (read?.result) {
             let restricted=false;
@@ -2107,7 +2173,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; 
 
         const tabId = tab.id;
         const pageUrl = tab.url || "";
-        const route = currentPageCaptureRoute(pageUrl);
+        const route = await currentPageCaptureRoute(pageUrl);
         // Read the selection before queueing. Later edits to the source page
         // must not change this click from whole-page to selection or A to B.
         let selectionText: string | undefined;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, ApiError, formatTime, nodePath, uploadFile } from '../api'
 import { BacklinkList, useBacklinks } from '../components/Backlinks'
@@ -36,13 +36,43 @@ import { nodeTitle, useStore } from '../store'
 import { exportCSV, importCSV } from '../table/csv'
 import { pickFiles } from '../table/editors'
 import { cellValue, displayText, primaryField, viewRecords } from '../table/engine'
-import { TableModel, useSyncState, useTable } from '../table/model'
-import RecordDocSection from '../table/RecordDocSection'
+import { tableLookup, TableModel, useSyncState, useTable } from '../table/model'
 import TableView from '../table/TableView'
+import type { Rec } from '../table/types'
 import { useWorkspace } from '../workspace/WorkspaceContext'
 import '../table/table.css'
 
+const RecordDocSection = lazy(() => import('../table/RecordDocSection'))
+
 const lastViewKey = (id: string) => `qj.view.${id}`
+const viewTypesCacheKey = (id: string) => `qj.viewTypes.${id}`
+const EMPTY_RECS: Rec[] = []
+
+function persistViewTypes(tableId: string, views: { id: string; type: string }[]) {
+  try {
+    const map: Record<string, string> = {}
+    if (views[0]) map.__default = views[0].id
+    for (const v of views) map[v.id] = v.type
+    localStorage.setItem(viewTypesCacheKey(tableId), JSON.stringify(map))
+  } catch {
+    /* ignore */
+  }
+}
+
+function shouldLoadSchemaOnly(tableId: string, searchStr?: string): boolean {
+  try {
+    const sp = new URLSearchParams(searchStr ?? (typeof location !== 'undefined' ? location.search : ''))
+    if (sp.has('record')) return false
+    const map = JSON.parse(localStorage.getItem(viewTypesCacheKey(tableId)) ?? 'null') as Record<string, string> | null
+    if (!map) return false
+    const viewParam = sp.get('view')
+    const saved = localStorage.getItem(lastViewKey(tableId))
+    const targetId = (viewParam && map[viewParam] ? viewParam : null) ?? (saved && map[saved] ? saved : null) ?? map.__default
+    return Boolean(targetId && map[targetId] === 'form')
+  } catch {
+    return false
+  }
+}
 
 export default function TablePage({
   repoIdOverride,
@@ -61,22 +91,31 @@ export default function TablePage({
   const [model, setModel] = useState<TableModel | null>(null)
   const [error, setError] = useState('')
 
-  const load = useCallback(async () => {
-    setError('')
-    try {
-      const data = await api.table(tableId)
-      setModel((m) => {
-        if (m && m.state.id === data.id) {
-          m.reset(data)
-          return m
-        }
-        const next = new TableModel(data, { onReload: () => load(), fetchTable: (id) => api.table(id) })
-        return next
-      })
-    } catch (e: any) {
-      setError(e instanceof ApiError && e.status === 404 ? '表格不存在或已被删除' : e.message)
-    }
-  }, [tableId])
+  const load = useCallback(
+    async (forceFull = false) => {
+      setError('')
+      try {
+        const schemaOnly = !forceFull && shouldLoadSchemaOnly(tableId, initialSearch)
+        const data = await api.table(tableId, schemaOnly ? { records: 0 } : undefined)
+        persistViewTypes(data.id, data.views)
+        setModel((m) => {
+          if (m && m.state.id === data.id) {
+            m.reset(data)
+            return m
+          }
+          const next = new TableModel(data, {
+            schemaOnly: schemaOnly && data.records.length === 0,
+            onReload: () => load(true),
+            fetchTable: (id) => api.table(id),
+          })
+          return next
+        })
+      } catch (e: any) {
+        setError(e instanceof ApiError && e.status === 404 ? '表格不存在或已被删除' : e.message)
+      }
+    },
+    [tableId, initialSearch],
+  )
 
   useEffect(() => {
     setModel(null)
@@ -108,7 +147,7 @@ export default function TablePage({
       repoId={repoId}
       initialSearch={initialSearch}
       isSecondaryPane={isSecondaryPane}
-      onReload={load}
+      onReload={() => load(true)}
     />
   )
 }
@@ -322,22 +361,27 @@ function TableScreen({
     )
   }
 
+  useEffect(() => {
+    persistViewTypes(table.id, table.views)
+  }, [table.id, table.views])
+
   const active = table.views.find((v) => v.id === viewId) ?? table.views[0]
+  // Only compute sorted `orderedRecords` when Left-Table-Right-Doc split mode is actually open!
   const orderedRecords = useMemo(
-    () => (active ? viewRecords(table, active, model.sticky) : table.records),
-    [table, active, model.sticky],
+    () => (effectiveSplitDoc ? (active ? viewRecords(table, active, model.sticky) : table.records) : EMPTY_RECS),
+    [effectiveSplitDoc, table, active, model.sticky],
   )
 
   useEffect(() => {
     if (!effectiveSplitDoc) return
-    if (!selectedRecId || !table.records.some((r) => r.id === selectedRecId)) {
+    if (!selectedRecId || !tableLookup(table).recById.has(selectedRecId)) {
       const first = orderedRecords[0] ?? table.records[0]
       if (first) {
         setSelectedRecId(first.id)
         setSelectedRecList(orderedRecords.map((r) => r.id))
       }
     }
-  }, [effectiveSplitDoc, selectedRecId, table.records, orderedRecords])
+  }, [effectiveSplitDoc, selectedRecId, table, orderedRecords])
 
   const handleSelectRecord = useCallback((id: string, list: string[]) => {
     setSelectedRecId(id)
@@ -770,12 +814,46 @@ function LinkedRecordDocPane({
   onClose: () => void
 }) {
   const table = useTable(model)
-  const rec = table.records.find((r) => r.id === recordId) ?? table.records[0]
+  const rec = tableLookup(table).recById.get(recordId) ?? table.records[0]
   const primary = primaryField(table)
-  const idx = rec ? recordList.indexOf(rec.id) : -1
+  const listIndexMap = useMemo(() => {
+    const m = new Map<string, number>()
+    for (let i = 0; i < recordList.length; i++) m.set(recordList[i], i)
+    return m
+  }, [recordList])
+  const idx = rec ? (listIndexMap.get(rec.id) ?? -1) : -1
   const prevId = idx > 0 ? recordList[idx - 1] : undefined
   const nextId = idx >= 0 && idx < recordList.length - 1 ? recordList[idx + 1] : undefined
   const recTitle = rec && primary ? displayText(primary, cellValue(rec, primary)) : ''
+  const rawPrimaryText = rec && primary && typeof rec.data[primary.id] === 'string' ? rec.data[primary.id] : ''
+
+  const [draftTitle, setDraftTitle] = useState(rawPrimaryText)
+  const draftTimerRef = useRef(0)
+  const pendingTitleRef = useRef<{ recId: string; fieldId: string; value: string } | null>(null)
+
+  const flushPendingTitle = useCallback(() => {
+    clearTimeout(draftTimerRef.current)
+    const p = pendingTitleRef.current
+    if (!p) return
+    pendingTitleRef.current = null
+    const curRec = tableLookup(model.state).recById.get(p.recId)
+    const curVal = curRec && typeof curRec.data[p.fieldId] === 'string' ? curRec.data[p.fieldId] : ''
+    if (curRec && p.value !== curVal) {
+      model.setCells([{ rec: p.recId, field: p.fieldId, value: p.value }])
+    }
+  }, [model])
+
+  useEffect(() => {
+    flushPendingTitle()
+    setDraftTitle(rawPrimaryText)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rec?.id, primary?.id])
+
+  useEffect(() => {
+    if (!pendingTitleRef.current) setDraftTitle(rawPrimaryText)
+  }, [rawPrimaryText])
+
+  useEffect(() => () => flushPendingTitle(), [flushPendingTitle])
 
   return (
     <aside
@@ -838,25 +916,35 @@ function LinkedRecordDocPane({
               <input
                 type="text"
                 aria-label="记录标题"
-                value={typeof rec.data[primary.id] === 'string' ? rec.data[primary.id] : ''}
+                value={draftTitle}
                 placeholder="输入记录标题…"
-                onChange={(e) => model.setCells([{ rec: rec.id, field: primary.id, value: e.target.value }])}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setDraftTitle(v)
+                  pendingTitleRef.current = { recId: rec.id, fieldId: primary.id, value: v }
+                  clearTimeout(draftTimerRef.current)
+                  draftTimerRef.current = window.setTimeout(flushPendingTitle, 180)
+                }}
+                onBlur={flushPendingTitle}
+                onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
                 className="mb-3 w-full border-0 bg-transparent p-0 text-[24px] font-bold text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
               />
             ) : (
               <h2 className="mt-0 mb-3 text-[24px] font-bold text-ink">{recTitle || '未命名记录'}</h2>
             )}
 
-            <RecordDocSection
-              key={rec.id}
-              tableId={table.id}
-              repoId={repoId}
-              recordId={rec.id}
-              recordTitle={recTitle || '未命名记录'}
-              docId={rec.doc_id}
-              readOnly={readOnly}
-              onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
-            />
+            <Suspense fallback={<div className="py-6 text-[12.5px] text-ink-3">加载记录文档中…</div>}>
+              <RecordDocSection
+                key={rec.id}
+                tableId={table.id}
+                repoId={repoId}
+                recordId={rec.id}
+                recordTitle={recTitle || '未命名记录'}
+                docId={rec.doc_id}
+                readOnly={readOnly}
+                onDocInitialized={(newDocId) => model.patchRecordDocId(rec.id, newDocId)}
+              />
+            </Suspense>
           </div>
         )}
       </div>

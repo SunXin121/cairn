@@ -1,9 +1,31 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { IconChevron, IconPlus } from '../components/icons'
-import { addDays, calendarEndField, calendarField, dayOf, dayStr, diffDays, parseDay } from './CalendarView'
-import { cellMatches, cellValue, choiceOf, groupLabel, groupPaths, groupRows, searchNeedle, titleReader, viewRecords, visibleFields } from './engine'
+import {
+  addDays,
+  calendarEndField,
+  calendarField,
+  cellMatches,
+  cellValue,
+  choiceOf,
+  dayOf,
+  dayStr,
+  diffDays,
+  ganttColorOk,
+  ganttDepOk,
+  ganttProgressOk,
+  groupLabel,
+  groupPaths,
+  groupRows,
+  parseDay,
+  searchNeedle,
+  titleReader,
+  viewRecords,
+  visibleFields,
+} from './engine'
 import type { CellChange, TableModel } from './model'
-import { baseField, type Field, type GanttScale, type Rec, type TableData, type View } from './types'
+import type { Field, GanttScale, Rec, TableData, View } from './types'
+
+export { ganttColorOk, ganttDepOk, ganttProgressOk }
 
 interface Props {
   model: TableModel
@@ -48,13 +70,6 @@ function estimateLabelPx(text: string): number {
   for (const ch of text) w += ch.charCodeAt(0) > 255 ? 12.6 : 7.2
   return w
 }
-
-/** Fields that can colour the bars. */
-export const ganttColorOk = (f: Field) => f.type === 'select'
-/** Fields drawn as progress inside the bars. */
-export const ganttProgressOk = (f: Field) => baseField(f).type === 'progress'
-/** Link fields pointing at the table itself, usable as predecessors. */
-export const ganttDepOk = (t: TableData) => (f: Field) => f.type === 'link' && f.options.table === t.id
 
 const linkIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
@@ -180,24 +195,27 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
   const [hover, setHover] = useState<{ id: string; off: number } | null>(null)
 
   /** start / end day of a record (end ≥ start), with the bar being dragged moved. */
-  const spanOf = (r: Rec): Span | null => {
-    if (!field) return null
-    const s = dayOf(cellValue(r, field))
-    if (!s) return null
-    let e = end ? dayOf(cellValue(r, end)) : undefined
-    if (!e || e < s) e = s
-    if (drag?.moved && drag.id === r.id && drag.delta) {
-      const d = drag.delta
-      if (drag.mode === 'move') return [addDays(s, d), addDays(e, d)]
-      if (drag.mode === 'start') {
-        const ns = addDays(s, d)
-        return [ns > e ? e : ns, e]
+  const spanOf = useCallback(
+    (r: Rec): Span | null => {
+      if (!field) return null
+      const s = dayOf(cellValue(r, field))
+      if (!s) return null
+      let e = end ? dayOf(cellValue(r, end)) : undefined
+      if (!e || e < s) e = s
+      if (drag?.moved && drag.id === r.id && drag.delta) {
+        const d = drag.delta
+        if (drag.mode === 'move') return [addDays(s, d), addDays(e, d)]
+        if (drag.mode === 'start') {
+          const ns = addDays(s, d)
+          return [ns > e ? e : ns, e]
+        }
+        const ne = addDays(e, d)
+        return [s, ne < s ? s : ne]
       }
-      const ne = addDays(e, d)
-      return [s, ne < s ? s : ne]
-    }
-    return [s, e]
-  }
+      return [s, e]
+    },
+    [field, end, drag],
+  )
 
   // time range: every scheduled record plus some months around today, padded and aligned
   const { lo, days } = useMemo(() => {
@@ -256,17 +274,23 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
     return out
   }, [table, records, rules, field, end])
 
-  // ---------- scrolling ----------
+  // ---------- scrolling (2D vertical + horizontal viewport windowing) ----------
   const scrollRef = useRef<HTMLDivElement>(null)
   const hasField = !!field
-  const [vp, setVp] = useState({ top: 0, h: 600 })
+  const [vp, setVp] = useState({ top: 0, h: 600, left: 0, w: 1200 })
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
     let raf = 0
     const update = () => {
       cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => setVp((v) => (v.top === el.scrollTop && v.h === el.clientHeight ? v : { top: el.scrollTop, h: el.clientHeight })))
+      raf = requestAnimationFrame(() =>
+        setVp((v) =>
+          v.top === el.scrollTop && v.h === el.clientHeight && v.left === el.scrollLeft && v.w === el.clientWidth
+            ? v
+            : { top: el.scrollTop, h: el.clientHeight, left: el.scrollLeft, w: el.clientWidth },
+        ),
+      )
     }
     update()
     el.addEventListener('scroll', update, { passive: true })
@@ -291,6 +315,19 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
     anchor.current = { lo, dw }
   }, [lo, dw, hasField, listW, today])
 
+  const readTitle = useMemo(() => titleReader(table, view), [table, view])
+  const xOf = useCallback((day: string) => diffDays(day, lo) * dw, [lo, dw])
+
+  // Memoize dependency arrows independently of scroll `vp` and `hoveredRec`!
+  const arrows = useMemo(() => dependencyArrows(dep, rows, spanOf, xOf, dw), [dep, rows, spanOf, xOf, dw])
+
+  // Horizontal viewport culling for `lower` timeline periods (reduces 14,600 divs on multi-year day timelines to ~80)
+  const visibleLower = useMemo(() => {
+    const minPx = Math.max(0, vp.left - 480)
+    const maxPx = vp.left + Math.max(600, vp.w) + 480
+    return lower.filter((p) => (p.off + p.len) * dw >= minPx && p.off * dw <= maxPx)
+  }, [lower, vp.left, vp.w, dw])
+
   if (!field)
     return (
       <div className="bt-kanban-empty">
@@ -298,9 +335,7 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
       </div>
     )
 
-  const readTitle = titleReader(table, view)
   const title = (r: Rec) => readTitle(r) || '未命名记录'
-  const xOf = (day: string) => diffDays(day, lo) * dw
   const page = (n: number) => {
     const el = scrollRef.current
     if (el) el.scrollBy({ left: n * (el.clientWidth - listW) * 0.8, behavior: 'smooth' })
@@ -388,9 +423,11 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
   const first = Math.max(0, Math.floor(bodyTop / ROW_H) - OVERSCAN)
   const last = Math.min(rows.length, Math.ceil((bodyTop + vp.h) / ROW_H) + OVERSCAN)
   const bodyH = (rows.length + (writable ? 1 : 0)) * ROW_H
-
-  // dependency arrows between the bars of expanded rows
-  const arrows = dependencyArrows(dep, rows, spanOf, xOf, dw)
+  const visMinY = first * ROW_H
+  const visMaxY = last * ROW_H
+  const visibleArrows = arrows.filter(
+    (a) => (a.yMax >= visMinY && a.yMin <= visMaxY) || (hoveredRec !== null && (a.from === hoveredRec || a.to === hoveredRec)),
+  )
 
   const colorOf = (r: Rec) => {
     if (!color) return undefined
@@ -456,7 +493,7 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
                 ))}
               </div>
               <div className="bt-gantt-scale-row">
-                {lower.map((p) => {
+                {visibleLower.map((p) => {
                   const d = p.date.getDay()
                   const isToday = scale === 'day' && dayStr(p.date) === today
                   return (
@@ -474,13 +511,13 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
           </div>
           <div className="bt-gantt-body" style={{ height: bodyH }}>
             <div className="bt-gantt-bg" style={{ left: listW, width: tw }}>
-              {lower.map((p) => {
+              {visibleLower.map((p) => {
                 const d = p.date.getDay()
                 return <div key={p.off} className={'bt-gantt-col' + (scale === 'day' && (d === 0 || d === 6) ? ' weekend' : '')} style={{ left: p.off * dw, width: p.len * dw }} />
               })}
               {today >= lo && <div className="bt-gantt-today" style={{ left: xOf(today) + dw / 2 }} />}
             </div>
-            {arrows.length > 0 && (
+            {visibleArrows.length > 0 && (
               <svg className="bt-gantt-deps" style={{ left: listW }} width={tw} height={bodyH}>
                 <defs>
                   <marker id="bt-gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
@@ -493,7 +530,7 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
                     <path d="M0 0.8L7.5 4L0 7.2z" className="bt-gantt-head active" />
                   </marker>
                 </defs>
-                {arrows.map((a) => {
+                {visibleArrows.map((a) => {
                   const isHi = hoveredRec !== null && (a.from === hoveredRec || a.to === hoveredRec)
                   const marker = isHi ? '-active' : a.bad ? '-bad' : ''
                   return (
@@ -667,6 +704,8 @@ interface Arrow {
   to: string
   d: string
   bad: boolean
+  yMin: number
+  yMax: number
 }
 
 /** Orthogonal path with subtle rounded corners so multi-row lines read cleanly. */
@@ -750,6 +789,8 @@ function dependencyArrows(dep: Field | undefined, rows: ReturnType<typeof groupR
         to: row.rec.id,
         d: roundedOrthogonalPath(pts, 4.5),
         bad: ps[1] > sp[0],
+        yMin: Math.min(y1, y2),
+        yMax: Math.max(y1, y2),
       })
     }
   })

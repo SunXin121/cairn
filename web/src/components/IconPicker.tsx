@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { IconSearch } from './icons'
 import { Button, cn, Segmented } from './ui'
+import { useWindowed } from './useWindowed'
 
 /*
  * Icon picker: Unicode emoji (Chinese names and keywords for search, by category) plus
- * Lucide vector icons. Generated at build time into /icons/ (web/scripts/build-icons.mjs)
- * and loaded on first use. Values: an emoji itself, or "lucide:name" for a library icon.
+ * Lucide vector icons.
+ * - Emoji & icon grids are row-virtualized via `useWindowed` (~56 buttons mounted instead of 1,923).
+ * - Icon names & categories come from lightweight `/icons/index.json` (~6 KB gz) and visible
+ *   glyphs stream on demand via `/icons/lucide/{name}.svg` CSS masks — 0 B client download/parse
+ *   of the 590 KB `lucide.json` SVG dictionary!
  */
 
 interface SetInfo {
@@ -14,14 +18,13 @@ interface SetInfo {
   license: string
   url: string
   total: number
+  names?: string[]
+  categories?: Record<string, string[]>
 }
-type IconData = string | [body: string, width: number, height: number, left: number, top: number]
-interface SetData {
+interface LegacySetData {
   prefix: string
-  width: number
-  height: number
-  icons: Record<string, IconData>
-  categories: Record<string, string[]>
+  icons: Record<string, unknown>
+  categories?: Record<string, string[]>
 }
 interface EmojiGroup {
   key: string
@@ -29,7 +32,15 @@ interface EmojiGroup {
   items: [emoji: string, keywords: string][]
 }
 
+type VirtualRow =
+  | { kind: 'heading'; key: string; title: string }
+  | { kind: 'recent'; key: string; items: string[] }
+  | { kind: 'emoji'; key: string; items: [emoji: string, keywords: string][] }
+  | { kind: 'icon'; key: string; names: string[] }
+
 const ALLOWED_ICON_PREFIX = 'lucide'
+const ROW_H = 38
+const DEFAULT_COLS = 8
 
 const cache = new Map<string, Promise<unknown>>()
 function load<T>(path: string): Promise<T> {
@@ -67,13 +78,14 @@ function pushRecent(value: string) {
   }
 }
 
-const PAGE = 240
-
-function IconSvg({ set, name, size = 20 }: { set: SetData; name: string; size?: number }) {
-  const v = set.icons[name]
-  if (!v) return null
-  const [body, w, h, l, t] = typeof v === 'string' ? [v, set.width, set.height, 0, 0] : v
-  return <svg viewBox={`${l} ${t} ${w} ${h}`} width={size} height={size} aria-hidden dangerouslySetInnerHTML={{ __html: body }} />
+function MaskIcon({ prefix, name }: { prefix: string; name: string }) {
+  return (
+    <span
+      aria-hidden
+      className="block size-5 bg-current [mask:var(--icon)_center/contain_no-repeat]"
+      style={{ '--icon': `url("/icons/${prefix}/${name}.svg")` } as CSSProperties}
+    />
+  )
 }
 
 const pickBtnBase =
@@ -85,11 +97,11 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
   const [emoji, setEmoji] = useState<EmojiGroup[] | null>(null)
   const [sets, setSets] = useState<SetInfo[] | null>(null)
   const prefix = ALLOWED_ICON_PREFIX
-  const [setData, setSetData] = useState<SetData | null>(null)
+  const [legacyIndex, setLegacyIndex] = useState<{ names: string[]; categories: Record<string, string[]> } | null>(null)
   const [category, setCategory] = useState('')
-  const [limit, setLimit] = useState(PAGE)
   const [error, setError] = useState('')
   const [recent, setRecent] = useState(readRecent)
+  const [cols, setCols] = useState(DEFAULT_COLS)
   const scroller = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -97,22 +109,45 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     if (tab === 'icon' && !sets) load<SetInfo[]>('/icons/index.json').then(setSets, (e) => setError(e.message))
   }, [tab, emoji, sets])
 
+  const info = sets?.find((s) => s.prefix === prefix)
+
+  // Only fall back to `/icons/lucide.json` if an older `index.json` lacks embedded `names`
   useEffect(() => {
-    if (tab !== 'icon' || !sets) return
+    if (tab !== 'icon' || !info || info.names || legacyIndex) return
     let live = true
-    setSetData(null)
-    load<SetData>(`/icons/${prefix}.json`).then(
-      (d) => live && setSetData(d),
+    load<LegacySetData>(`/icons/${prefix}.json`).then(
+      (d) => {
+        if (!live) return
+        setLegacyIndex({
+          names: Object.keys(d.icons),
+          categories: d.categories ?? {},
+        })
+      },
       (e) => live && setError(e.message),
     )
     return () => {
       live = false
     }
-  }, [tab, sets, prefix])
+  }, [tab, info, prefix, legacyIndex])
+
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const updateCols = () => {
+      const innerW = el.clientWidth - 16 // px-2 = 16px
+      if (innerW > 0) {
+        const next = Math.max(6, Math.floor((innerW + 2) / 38))
+        setCols((prev) => (prev === next ? prev : next))
+      }
+    }
+    updateCols()
+    const ro = new ResizeObserver(updateCols)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   // a new filter starts at the top
   useEffect(() => {
-    setLimit(PAGE)
     scroller.current?.scrollTo({ top: 0 })
   }, [tab, query, category])
 
@@ -123,15 +158,19 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     return emoji.flatMap((g) => g.items).filter(([e, k]) => e === q || words.every((w) => k.toLowerCase().includes(w)))
   }, [emoji, q])
 
+  const allIconNames = info?.names ?? legacyIndex?.names ?? null
+  const iconCategoriesMap = info?.categories ?? legacyIndex?.categories ?? null
+  const categories = useMemo(() => (iconCategoriesMap ? Object.keys(iconCategoriesMap) : []), [iconCategoriesMap])
+
   const iconNames = useMemo(() => {
-    if (!setData) return []
-    let names = category ? setData.categories[category] ?? [] : Object.keys(setData.icons)
+    if (!allIconNames) return []
+    let names = category && iconCategoriesMap ? iconCategoriesMap[category] ?? [] : allIconNames
     if (q) {
       const words = q.split(/[\s-]+/).filter(Boolean)
       names = names.filter((n) => words.every((w) => n.includes(w)))
     }
     return names
-  }, [setData, category, q])
+  }, [allIconNames, iconCategoriesMap, category, q])
 
   const pick = (v: string) => {
     pushRecent(v)
@@ -148,10 +187,52 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     }
   }
 
-  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget
-    if (el.scrollTop + el.clientHeight > el.scrollHeight - 120) setLimit((l) => l + PAGE)
-  }
+  const { rows, groupRowIndex } = useMemo(() => {
+    const out: VirtualRow[] = []
+    const groupIdx = new Map<string, number>()
+
+    const pushRecentSection = () => {
+      if (q || recent.length === 0) return false
+      out.push({ kind: 'heading', key: 'h:recent', title: '最近使用' })
+      for (let i = 0; i < recent.length; i += cols) {
+        out.push({ kind: 'recent', key: `recent:${i}`, items: recent.slice(i, i + cols) })
+      }
+      return true
+    }
+
+    if (tab === 'emoji') {
+      if (!emoji) return { rows: out, groupRowIndex: groupIdx }
+      if (emojiHits) {
+        for (let i = 0; i < emojiHits.length; i += cols) {
+          out.push({ kind: 'emoji', key: `ehit:${i}`, items: emojiHits.slice(i, i + cols) })
+        }
+        return { rows: out, groupRowIndex: groupIdx }
+      }
+      pushRecentSection()
+      for (const g of emoji) {
+        groupIdx.set(g.key, out.length)
+        out.push({ kind: 'heading', key: `h:${g.key}`, title: g.name })
+        for (let i = 0; i < g.items.length; i += cols) {
+          out.push({ kind: 'emoji', key: `e:${g.key}:${i}`, items: g.items.slice(i, i + cols) })
+        }
+      }
+      return { rows: out, groupRowIndex: groupIdx }
+    }
+
+    if (!allIconNames) return { rows: out, groupRowIndex: groupIdx }
+    const hadRecent = pushRecentSection()
+    if (iconNames.length > 0) {
+      if (!q && hadRecent) {
+        out.push({ kind: 'heading', key: 'h:icons', title: category || info?.name || '图标' })
+      }
+      for (let i = 0; i < iconNames.length; i += cols) {
+        out.push({ kind: 'icon', key: `icon:${i}`, names: iconNames.slice(i, i + cols) })
+      }
+    }
+    return { rows: out, groupRowIndex: groupIdx }
+  }, [tab, emoji, emojiHits, allIconNames, iconNames, recent, q, cols, category, info?.name])
+
+  const win = useWindowed<HTMLDivElement>(rows.length, ROW_H, 4)
 
   const emojiButton = (e: string, label?: string) => (
     <button
@@ -168,46 +249,15 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
     </button>
   )
 
-  const gridClass = 'grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] gap-0.5'
-  const sectionHeadingClass = 'sticky -top-1 z-[1] m-0 bg-editor px-0.5 pt-1.5 pb-1 text-[12px] font-medium text-ink-3'
-
-  const recentRow = !q && recent.length > 0 && (tab === 'emoji' || setData) && (
-    <section>
-      <h4 className={sectionHeadingClass}>最近使用</h4>
-      <div className={gridClass}>
-        {recent.map((v) => {
-          const [p, n] = v.split(':')
-          if (n === undefined) return emojiButton(v)
-          return (
-            <button
-              key={v}
-              type="button"
-              className={cn(pickBtnBase, value === v && 'border-accent bg-accent-soft text-ink')}
-              title={n}
-              aria-label={n}
-              aria-pressed={value === v}
-              disabled={disabled}
-              onClick={() => pick(v)}
-            >
-              {p === setData?.prefix ? (
-                <IconSvg set={setData} name={n} />
-              ) : (
-                <span className="block size-5 bg-current [mask:var(--icon)_center/contain_no-repeat]" style={{ '--icon': `url("/icons/${p}/${n}.svg")` } as React.CSSProperties} />
-              )}
-            </button>
-          )
-        })}
-      </div>
-    </section>
-  )
+  const rowGridStyle: CSSProperties = { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }
 
   const jump = (key: string) => {
-    const el = scroller.current?.querySelector<HTMLElement>(`[data-group="${key}"]`)
-    if (el) scroller.current?.scrollTo({ top: el.offsetTop })
+    const idx = groupRowIndex.get(key)
+    if (idx !== undefined) scroller.current?.scrollTo({ top: idx * ROW_H })
   }
 
-  const info = sets?.find((s) => s.prefix === prefix)
-  const categories = setData ? Object.keys(setData.categories) : []
+  const isLoading = tab === 'emoji' ? !emoji : !allIconNames
+  const isEmptyResult = !isLoading && (tab === 'emoji' ? Boolean(emojiHits && emojiHits.length === 0) : iconNames.length === 0)
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-editor">
@@ -271,39 +321,58 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
         </div>
       )}
 
-      <div className="relative h-[236px] overflow-y-auto overscroll-contain px-2 pt-1 pb-2" ref={scroller} onScroll={onScroll}>
+      <div className="relative h-[236px] overflow-y-auto overscroll-contain px-2 pt-1 pb-2" ref={scroller}>
         {error ? (
           <div className="py-10 text-center text-[13px] text-danger">{error}</div>
-        ) : tab === 'emoji' ? (
-          !emoji ? (
-            <div className="py-10 text-center text-[13px] text-ink-3">加载中…</div>
-          ) : emojiHits ? (
-            emojiHits.length ? (
-              <div className={gridClass}>{emojiHits.slice(0, limit).map(([e, k]) => emojiButton(e, k))}</div>
-            ) : (
-              <div className="py-10 text-center text-[13px] text-ink-3">没有匹配的表情</div>
-            )
-          ) : (
-            <>
-              {recentRow}
-              {emoji.map((g) => (
-                <section key={g.key} data-group={g.key}>
-                  <h4 className={sectionHeadingClass}>{g.name}</h4>
-                  <div className={gridClass}>{g.items.map(([e, k]) => emojiButton(e, k))}</div>
-                </section>
-              ))}
-            </>
-          )
-        ) : !setData ? (
+        ) : isLoading ? (
           <div className="py-10 text-center text-[13px] text-ink-3">加载中…</div>
+        ) : isEmptyResult ? (
+          <div className="py-10 text-center text-[13px] text-ink-3">{tab === 'emoji' ? '没有匹配的表情' : '没有匹配的图标'}</div>
         ) : (
-          <>
-            {recentRow}
-            {iconNames.length ? (
-              <section>
-                {!q && recentRow && <h4 className={sectionHeadingClass}>{category || info?.name}</h4>}
-                <div className={gridClass}>
-                  {iconNames.slice(0, limit).map((n) => {
+          <div ref={win.listRef}>
+            <div style={{ height: win.before }} />
+            {rows.slice(win.start, win.end).map((row) => {
+              if (row.kind === 'heading') {
+                return (
+                  <h4 key={row.key} data-row className="m-0 flex h-[38px] items-end px-0.5 pb-1 text-[12px] font-medium text-ink-3">
+                    {row.title}
+                  </h4>
+                )
+              }
+              if (row.kind === 'recent') {
+                return (
+                  <div key={row.key} data-row className="grid h-[38px] items-center gap-0.5" style={rowGridStyle}>
+                    {row.items.map((v) => {
+                      const [p, n] = v.split(':')
+                      if (n === undefined) return emojiButton(v)
+                      return (
+                        <button
+                          key={v}
+                          type="button"
+                          className={cn(pickBtnBase, value === v && 'border-accent bg-accent-soft text-ink')}
+                          title={n}
+                          aria-label={n}
+                          aria-pressed={value === v}
+                          disabled={disabled}
+                          onClick={() => pick(v)}
+                        >
+                          <MaskIcon prefix={p} name={n} />
+                        </button>
+                      )
+                    })}
+                  </div>
+                )
+              }
+              if (row.kind === 'emoji') {
+                return (
+                  <div key={row.key} data-row className="grid h-[38px] items-center gap-0.5" style={rowGridStyle}>
+                    {row.items.map(([e, k]) => emojiButton(e, k))}
+                  </div>
+                )
+              }
+              return (
+                <div key={row.key} data-row className="grid h-[38px] items-center gap-0.5" style={rowGridStyle}>
+                  {row.names.map((n) => {
                     const v = `${prefix}:${n}`
                     return (
                       <button
@@ -316,16 +385,15 @@ export default function IconPicker({ value, disabled, onSelect }: { value: strin
                         disabled={disabled}
                         onClick={() => pick(v)}
                       >
-                        <IconSvg set={setData} name={n} />
+                        <MaskIcon prefix={prefix} name={n} />
                       </button>
                     )
                   })}
                 </div>
-              </section>
-            ) : (
-              <div className="py-10 text-center text-[13px] text-ink-3">没有匹配的图标</div>
-            )}
-          </>
+              )
+            })}
+            <div style={{ height: win.after }} />
+          </div>
         )}
       </div>
       {tab === 'icon' && info && (

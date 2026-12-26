@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func mcpTableToolCatalog() []mcpToolDef {
@@ -279,61 +280,247 @@ func formatFieldValForMCP(dt *derivedTable, ef *evalField, er *evalRecord) any {
 	}
 }
 
-// mcpChoiceMutator tracks live select/multiselect choices across a batch of create/update records
-// and emits field.update tableOps whenever new choices are auto-created.
+// mcpChoiceMutator tracks live select/multiselect choices across a batch of create/update records,
+// emits field.update tableOps whenever new choices are auto-created, and lazily resolves link field
+// record IDs / primary titles via targeted SQL only when input actually mutates a link column.
 type mcpChoiceMutator struct {
-	fields       []Field
-	autoCreate   bool
-	choicesByFID map[string][]evalChoice
-	dirtyFIDs    []string
-	dirtySet     map[string]bool
-	linkedTitles map[string]map[string]string // targetTableID -> lower(title) -> recordID
-	linkedIDs    map[string]map[string]bool   // targetTableID -> recordID -> true
+	s                *Server
+	userID           string
+	fields           []Field
+	autoCreate       bool
+	choicesByFID     map[string][]evalChoice
+	dirtyFIDs        []string
+	dirtySet         map[string]bool
+	linkedReadable   map[string]bool              // targetTableID -> checked readable
+	linkedKnownIDs   map[string]map[string]bool   // targetTableID -> candidateToken -> existsInBTRecords
+	linkedTitles     map[string]map[string]string // targetTableID -> lower(title) -> recordID ("" if absent)
+	linkedFullLoaded map[string]bool              // targetTableID -> full title map populated
 }
 
 func newMCPChoiceMutator(s *Server, userID string, t *TableData, autoCreate bool) *mcpChoiceMutator {
 	cm := &mcpChoiceMutator{
-		fields:       slices.Clone(t.Fields),
-		autoCreate:   autoCreate,
-		choicesByFID: map[string][]evalChoice{},
-		dirtySet:     map[string]bool{},
-		linkedTitles: map[string]map[string]string{},
-		linkedIDs:    map[string]map[string]bool{},
+		s:                s,
+		userID:           userID,
+		fields:           slices.Clone(t.Fields),
+		autoCreate:       autoCreate,
+		choicesByFID:     map[string][]evalChoice{},
+		dirtySet:         map[string]bool{},
+		linkedReadable:   map[string]bool{},
+		linkedKnownIDs:   map[string]map[string]bool{},
+		linkedTitles:     map[string]map[string]string{},
+		linkedFullLoaded: map[string]bool{},
 	}
 	for _, f := range t.Fields {
 		if f.Type == "select" || f.Type == "multiselect" {
 			var o evalFieldOpts
 			_ = json.Unmarshal(f.Options, &o)
 			cm.choicesByFID[f.ID] = slices.Clone(o.Choices)
-		} else if f.Type == "link" {
-			var o evalFieldOpts
-			_ = json.Unmarshal(f.Options, &o)
-			if o.Table != "" && cm.linkedTitles[o.Table] == nil {
-				lt, err := s.loadTableData(s.roDB(), o.Table)
-				if err == nil && (userID == "" || s.repoRoleAlive(s.roDB(), lt.RepoID, userID).CanRead()) {
-					tMap := map[string]string{}
-					idMap := map[string]bool{}
-					var pf *evalField
-					if len(lt.Fields) > 0 {
-						pf = parseEvalField(lt.Fields[0])
-					}
-					for _, rec := range lt.Records {
-						idMap[rec.ID] = true
-						if pf != nil && !isDerivedFieldType(pf.Type) && pf.Type != "link" {
-							er := parseEvalRecord(rec)
-							title := strings.ToLower(strings.TrimSpace(evalDisplayText(pf, rawEvalCellValue(er, pf))))
-							if title != "" && tMap[title] == "" {
-								tMap[title] = rec.ID
-							}
-						}
-					}
-					cm.linkedTitles[o.Table] = tMap
-					cm.linkedIDs[o.Table] = idMap
-				}
-			}
 		}
 	}
 	return cm
+}
+
+func isSQLiteLowerCompatible(s string) bool {
+	for _, r := range s {
+		if r >= 128 && unicode.SimpleFold(r) != r {
+			return false
+		}
+	}
+	return true
+}
+
+func (cm *mcpChoiceMutator) canReadLinkedTable(targetTableID string) bool {
+	if targetTableID == "" || cm.s == nil {
+		return false
+	}
+	if ok, seen := cm.linkedReadable[targetTableID]; seen {
+		return ok
+	}
+	q := cm.s.roDB()
+	var nodeType string
+	if err := q.QueryRow(`SELECT type FROM nodes WHERE id = ? AND deleted_at IS NULL`, targetTableID).Scan(&nodeType); err != nil || nodeType != "table" {
+		cm.linkedReadable[targetTableID] = false
+		return false
+	}
+	readable := cm.userID == "" || cm.s.nodeRoleAlive(q, targetTableID, cm.userID).CanRead()
+	cm.linkedReadable[targetTableID] = readable
+	return readable
+}
+
+func (cm *mcpChoiceMutator) loadFullLinkedTitles(targetTableID string) {
+	if cm.linkedFullLoaded[targetTableID] {
+		return
+	}
+	cm.linkedFullLoaded[targetTableID] = true
+	tMap := cm.linkedTitles[targetTableID]
+	if tMap == nil {
+		tMap = map[string]string{}
+		cm.linkedTitles[targetTableID] = tMap
+	}
+	lb, _, err := cm.s.loadColumnarBaseTable(cm.s.roDB(), targetTableID)
+	if err != nil || len(lb.table.Fields) == 0 {
+		return
+	}
+	pf := parseEvalField(lb.table.Fields[0])
+	if isDerivedFieldType(pf.Type) || pf.Type == "link" {
+		return
+	}
+	ctx := buildEvalTableCtx(lb.table, lb.store)
+	if len(ctx.fields) == 0 {
+		return
+	}
+	pf = ctx.fields[0]
+	for _, er := range ctx.records {
+		title := strings.ToLower(strings.TrimSpace(evalDisplayText(pf, rawEvalCellValue(er, pf))))
+		if title != "" && tMap[title] == "" {
+			tMap[title] = er.rec.ID
+		}
+	}
+}
+
+func (cm *mcpChoiceMutator) resolveLinkTokens(targetTableID string, rawItems []string) []string {
+	if len(rawItems) == 0 {
+		return []string{}
+	}
+	if !cm.canReadLinkedTable(targetTableID) {
+		resolved := make([]string, 0, len(rawItems))
+		seen := make(map[string]bool, len(rawItems))
+		for _, tok := range rawItems {
+			if !seen[tok] {
+				seen[tok] = true
+				resolved = append(resolved, tok)
+			}
+		}
+		return resolved
+	}
+
+	q := cm.s.roDB()
+	knownIDs := cm.linkedKnownIDs[targetTableID]
+	if knownIDs == nil {
+		knownIDs = map[string]bool{}
+		cm.linkedKnownIDs[targetTableID] = knownIDs
+	}
+	tMap := cm.linkedTitles[targetTableID]
+	if tMap == nil {
+		tMap = map[string]string{}
+		cm.linkedTitles[targetTableID] = tMap
+	}
+
+	// Step 1: batch-check candidate tokens against bt_records.id via indexed PK/table lookup.
+	var unchecked []string
+	uncheckedSeen := map[string]bool{}
+	for _, tok := range rawItems {
+		if _, checked := knownIDs[tok]; !checked && !uncheckedSeen[tok] {
+			uncheckedSeen[tok] = true
+			unchecked = append(unchecked, tok)
+		}
+	}
+	for start := 0; start < len(unchecked); start += 200 {
+		chunk := unchecked[start:min(len(unchecked), start+200)]
+		for _, tok := range chunk {
+			knownIDs[tok] = false
+		}
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, targetTableID)
+		for _, tok := range chunk {
+			args = append(args, tok)
+		}
+		rows, err := q.Query(`SELECT id FROM bt_records WHERE table_node_id = ? AND id IN (`+ph+`)`, args...)
+		if err == nil {
+			for rows.Next() {
+				var hitID string
+				if rows.Scan(&hitID) == nil {
+					knownIDs[hitID] = true
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	// Step 2: for tokens that are not existing record IDs, resolve by primary field title lazily.
+	var needTitle []string
+	needTitleSeen := map[string]bool{}
+	allSQLiteFold := true
+	for _, tok := range rawItems {
+		if knownIDs[tok] {
+			continue
+		}
+		lw := strings.ToLower(strings.TrimSpace(tok))
+		if lw == "" {
+			continue
+		}
+		if _, cached := tMap[lw]; !cached && !cm.linkedFullLoaded[targetTableID] && !needTitleSeen[lw] {
+			needTitleSeen[lw] = true
+			needTitle = append(needTitle, lw)
+			if !isSQLiteLowerCompatible(lw) {
+				allSQLiteFold = false
+			}
+		}
+	}
+
+	if len(needTitle) > 0 {
+		var pf Field
+		var rawOpts string
+		err := q.QueryRow(`SELECT id, name, type, options, sort FROM bt_fields WHERE table_node_id = ? ORDER BY sort, rowid LIMIT 1`, targetTableID).
+			Scan(&pf.ID, &pf.Name, &pf.Type, &rawOpts, &pf.Sort)
+		if err == nil {
+			pf.Options = json.RawMessage(rawOpts)
+			switch {
+			case isDerivedFieldType(pf.Type) || pf.Type == "link":
+				for _, lw := range needTitle {
+					tMap[lw] = ""
+				}
+			case !cm.s.isTableSnapshotWarm(q, targetTableID) &&
+				(pf.Type == "text" || pf.Type == "longtext" || pf.Type == "url" || pf.Type == "email" || pf.Type == "phone") &&
+				isSafeBTFieldID(pf.ID) && allSQLiteFold:
+				jpath := `$."` + pf.ID + `"`
+				for start := 0; start < len(needTitle); start += 200 {
+					chunk := needTitle[start:min(len(needTitle), start+200)]
+					for _, lw := range chunk {
+						tMap[lw] = ""
+					}
+					ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+					qArgs := make([]any, 0, 4+len(chunk))
+					qArgs = append(qArgs, jpath, targetTableID, jpath, jpath)
+					for _, lw := range chunk {
+						qArgs = append(qArgs, lw)
+					}
+					rows, qerr := q.Query(`SELECT id, LOWER(TRIM(json_extract(data, ?)))
+FROM bt_records
+WHERE table_node_id = ? AND typeof(json_extract(data, ?)) = 'text' AND LOWER(TRIM(json_extract(data, ?))) IN (`+ph+`)
+ORDER BY sort, seq`, qArgs...)
+					if qerr == nil {
+						for rows.Next() {
+							var rid, lwTitle string
+							if rows.Scan(&rid, &lwTitle) == nil && lwTitle != "" && tMap[lwTitle] == "" {
+								tMap[lwTitle] = rid
+							}
+						}
+						rows.Close()
+					}
+				}
+			default:
+				cm.loadFullLinkedTitles(targetTableID)
+			}
+		}
+	}
+
+	resolved := make([]string, 0, len(rawItems))
+	seen := make(map[string]bool, len(rawItems))
+	for _, tok := range rawItems {
+		rid := tok
+		if !knownIDs[tok] {
+			if byTitle := tMap[strings.ToLower(strings.TrimSpace(tok))]; byTitle != "" {
+				rid = byTitle
+			}
+		}
+		if !seen[rid] {
+			seen[rid] = true
+			resolved = append(resolved, rid)
+		}
+	}
+	return resolved
 }
 
 func (cm *mcpChoiceMutator) resolveChoice(f *Field, token string) (string, error) {
@@ -549,22 +736,7 @@ func (cm *mcpChoiceMutator) coerceInputFields(in map[string]any, forUpdate bool)
 			default:
 				return nil, fmt.Errorf("关联字段「%s」需传入记录 ID 或标题数组", f.Name)
 			}
-			idSet := cm.linkedIDs[o.Table]
-			titleMap := cm.linkedTitles[o.Table]
-			resolved := make([]string, 0, len(rawItems))
-			seen := map[string]bool{}
-			for _, tok := range rawItems {
-				rid := tok
-				if idSet != nil && !idSet[tok] {
-					if byTitle := titleMap[strings.ToLower(tok)]; byTitle != "" {
-						rid = byTitle
-					}
-				}
-				if !seen[rid] {
-					seen[rid] = true
-					resolved = append(resolved, rid)
-				}
-			}
+			resolved := cm.resolveLinkTokens(o.Table, rawItems)
 			if o.Multiple != nil && !*o.Multiple && len(resolved) > 1 {
 				resolved = resolved[:1]
 			}
@@ -578,6 +750,113 @@ func (cm *mcpChoiceMutator) coerceInputFields(in map[string]any, forUpdate bool)
 		}
 	}
 	return out, nil
+}
+
+func resolveEvalFieldOrNameSlice(fields []*evalField, ref string) *evalField {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "#"))
+	if trimmed == "" {
+		return nil
+	}
+	for _, f := range fields {
+		if f.ID == trimmed {
+			return f
+		}
+	}
+	for _, f := range fields {
+		if strings.TrimSpace(f.Name) == trimmed {
+			return f
+		}
+	}
+	for _, f := range fields {
+		if strings.EqualFold(strings.TrimSpace(f.Name), trimmed) {
+			return f
+		}
+	}
+	return nil
+}
+
+// populatePageLinkTitles resolves primary titles ONLY for linked record IDs actually present
+// in the returned page of rows during SQLite pushdown.
+func (s *Server) populatePageLinkTitles(userID string, projFields []*evalField, pageRecs []*evalRecord) {
+	q := s.roDB()
+	for _, ef := range projFields {
+		if ef.Type != "link" || ef.opts.Table == "" {
+			continue
+		}
+		targetID := ef.opts.Table
+		if !s.nodeRoleAlive(q, targetID, userID).CanRead() {
+			continue
+		}
+		var ids []string
+		seen := map[string]bool{}
+		for _, er := range pageRecs {
+			for _, id := range toStringListAny(rawEvalCellValue(er, ef)) {
+				if id != "" && !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		ltSchema, err := s.loadTableSchema(q, targetID)
+		if err != nil || len(ltSchema.Fields) == 0 {
+			continue
+		}
+		pfRaw := ltSchema.Fields[0]
+		if isDerivedFieldType(pfRaw.Type) || pfRaw.Type == "link" {
+			if targetDT, derr := s.loadDerivedTableCached(q, targetID, userID); derr == nil && len(targetDT.ctx.fields) > 0 {
+				tpf := targetDT.ctx.fields[0]
+				titles := make(map[string]string, len(ids))
+				for _, id := range ids {
+					if ter := targetDT.ctx.recByID[id]; ter != nil {
+						titles[id] = evalDisplayText(tpf, rawEvalCellValue(ter, tpf))
+					}
+				}
+				ef.rtTitles = titles
+			}
+			continue
+		}
+		titles := make(map[string]string, len(ids))
+		for start := 0; start < len(ids); start += 200 {
+			chunk := ids[start:min(len(ids), start+200)]
+			ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, 0, 1+len(chunk))
+			args = append(args, targetID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			rows, qerr := q.Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? AND id IN (`+ph+`)`, args...)
+			if qerr != nil {
+				continue
+			}
+			var subRecs []Record
+			for rows.Next() {
+				var rec Record
+				var data string
+				if rows.Scan(&rec.ID, &rec.DocID, &rec.Seq, &data, &rec.Sort, &rec.CreatedAt, &rec.UpdatedAt) == nil {
+					rec.Data = json.RawMessage(data)
+					subRecs = append(subRecs, rec)
+				}
+			}
+			rows.Close()
+			if len(subRecs) > 0 {
+				subTable := &TableData{Fields: []Field{pfRaw}, Records: subRecs}
+				subStore := newTableColumnStore(subTable.Fields, len(subRecs))
+				for i := range subRecs {
+					subStore.ingestRow(i, subRecs[i].Data)
+				}
+				subStore.seal()
+				subCtx := buildEvalTableCtx(subTable, subStore)
+				tpf := subCtx.fields[0]
+				for _, er := range subCtx.records {
+					titles[er.rec.ID] = evalDisplayText(tpf, rawEvalCellValue(er, tpf))
+				}
+			}
+		}
+		ef.rtTitles = titles
+	}
 }
 
 func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name string, rawArgs json.RawMessage) (map[string]any, bool) {
@@ -600,25 +879,150 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.TableID) == "" {
 			return mcpToolError("请提供有效的 table_id"), true
 		}
-		t, err := s.loadTableData(s.roDB(), strings.TrimSpace(in.TableID))
-		if err != nil || !s.nodeRoleAlive(s.roDB(), t.ID, grant.UserID).CanRead() {
+		tableID := strings.TrimSpace(in.TableID)
+		if !s.nodeRoleAlive(s.roDB(), tableID, grant.UserID).CanRead() {
 			return mcpToolError("多维表格不存在"), true
 		}
-		s.withLinkedForUser(t, grant.UserID)
-		dt := deriveTable(t)
+		offset := max(0, in.Offset)
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 200 {
+			limit = 200
+		}
 
-		var whereFn evalNodeFn
+		// Fast-Path 1 (SQLite Query Pushdown): when snapshot is cold, where_expr is empty,
+		// projected columns have no derived fields, and sorts can run directly in SQLite.
+		if strings.TrimSpace(in.WhereExpr) == "" && !s.isTableSnapshotWarm(s.roDB(), tableID) {
+			schema, serr := s.loadTableSchema(s.roDB(), tableID)
+			if serr != nil {
+				return mcpToolError("多维表格不存在"), true
+			}
+			schemaEvalFields := make([]*evalField, len(schema.Fields))
+			for i, f := range schema.Fields {
+				ef := parseEvalField(f)
+				ef.colIdx = i
+				schemaEvalFields[i] = ef
+			}
+			projFields := schemaEvalFields
+			if len(in.Fields) > 0 {
+				projFields = make([]*evalField, 0, len(in.Fields))
+				seen := map[string]bool{}
+				for _, fref := range in.Fields {
+					ef := resolveEvalFieldOrNameSlice(schemaEvalFields, fref)
+					if ef == nil {
+						return mcpToolError(fmt.Sprintf("找不到投影字段「%s」", fref)), true
+					}
+					if !seen[ef.ID] {
+						seen[ef.ID] = true
+						projFields = append(projFields, ef)
+					}
+				}
+			}
+			projDerived := false
+			for _, ef := range projFields {
+				if isDerivedFieldType(ef.Type) {
+					projDerived = true
+					break
+				}
+			}
+			if !projDerived {
+				sortRules := make([]sortRuleSpec, 0, len(in.Sorts))
+				sortsResolved := true
+				for _, sr := range in.Sorts {
+					if ef := resolveEvalFieldOrNameSlice(schemaEvalFields, sr.Field); ef != nil {
+						sortRules = append(sortRules, sortRuleSpec{Field: ef.ID, Desc: sr.Desc})
+					} else {
+						sortsResolved = false
+						break
+					}
+				}
+				if sortsResolved {
+					if orderBy, sOK := buildSQLiteSortPushdown(schema.Fields, sortRules); sOK {
+						var total int
+						if s.roDB().QueryRow(`SELECT COUNT(*) FROM bt_records WHERE table_node_id = ?`, tableID).Scan(&total) == nil {
+							outRecs := []map[string]any{}
+							pushed := true
+							if offset < total {
+								rows, qerr := s.roDB().Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at FROM bt_records WHERE table_node_id = ? ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
+									tableID, limit, offset)
+								if qerr != nil {
+									pushed = false
+								} else {
+									pageSlice := make([]Record, 0, min(limit, total-offset))
+									for rows.Next() {
+										var rec Record
+										var data string
+										if rows.Scan(&rec.ID, &rec.DocID, &rec.Seq, &data, &rec.Sort, &rec.CreatedAt, &rec.UpdatedAt) == nil {
+											rec.Data = json.RawMessage(data)
+											pageSlice = append(pageSlice, rec)
+										}
+									}
+									rows.Close()
+									pageTable := &TableData{Node: schema.Node, Rev: schema.Rev, Fields: schema.Fields, Records: pageSlice}
+									pageStore := newTableColumnStore(schema.Fields, len(pageSlice))
+									for i := range pageSlice {
+										pageStore.ingestRow(i, pageSlice[i].Data)
+									}
+									pageStore.seal()
+									pageCtx := buildEvalTableCtx(pageTable, pageStore)
+									boundProj := make([]*evalField, len(projFields))
+									for i, pf := range projFields {
+										boundProj[i] = pageCtx.byID[pf.ID]
+									}
+									s.populatePageLinkTitles(grant.UserID, boundProj, pageCtx.records)
+									outRecs = make([]map[string]any, 0, len(pageCtx.records))
+									for _, er := range pageCtx.records {
+										row := map[string]any{
+											"_id":     er.rec.ID,
+											"_seq":    er.rec.Seq,
+											"_doc_id": er.rec.DocID,
+										}
+										for _, ef := range boundProj {
+											row[ef.Name] = formatFieldValForMCP(nil, ef, er)
+										}
+										outRecs = append(outRecs, row)
+									}
+								}
+							}
+							if pushed {
+								return mcpToolResult(map[string]any{
+									"table_id": schema.ID,
+									"title":    schema.Title,
+									"rev":      schema.Rev,
+									"total":    total,
+									"offset":   offset,
+									"limit":    limit,
+									"has_more": offset+len(outRecs) < total,
+									"records":  outRecs,
+								}), true
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Fast-Path 2 (rev-keyed Columnar & Derived Table Snapshot)
+		dt, err := s.loadDerivedTableCached(s.roDB(), tableID, grant.UserID)
+		if err != nil {
+			return mcpToolError("多维表格不存在"), true
+		}
+		t := dt.raw
+
+		var whereFn fastNodeFn
 		if strings.TrimSpace(in.WhereExpr) != "" {
-			fn, werr := compileEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
+			fn, _, _, werr := compileFastEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
 			if werr != nil {
 				return mcpToolError("where_expr 表达式错误：" + werr.Error()), true
 			}
 			whereFn = fn
 		}
 
+		sc := newBatchEvalScratch()
 		var matched []*evalRecord
 		for _, er := range dt.ctx.records {
-			if whereFn != nil && !evalTruthy(whereFn(er)) {
+			if whereFn != nil && !evalTruthy(whereFn(er, &sc)) {
 				continue
 			}
 			matched = append(matched, er)
@@ -655,14 +1059,6 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		}
 
 		total := len(matched)
-		offset := max(0, in.Offset)
-		limit := in.Limit
-		if limit <= 0 {
-			limit = 50
-		} else if limit > 200 {
-			limit = 200
-		}
-
 		outRecs := []map[string]any{}
 		if offset < total {
 			end := min(total, offset+limit)
@@ -704,16 +1100,19 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if json.Unmarshal(rawArgs, &in) != nil || strings.TrimSpace(in.TableID) == "" {
 			return mcpToolError("请提供有效的 table_id"), true
 		}
-		t, err := s.loadTableData(s.roDB(), strings.TrimSpace(in.TableID))
-		if err != nil || !s.nodeRoleAlive(s.roDB(), t.ID, grant.UserID).CanRead() {
+		tableID := strings.TrimSpace(in.TableID)
+		if !s.nodeRoleAlive(s.roDB(), tableID, grant.UserID).CanRead() {
 			return mcpToolError("多维表格不存在"), true
 		}
-		s.withLinkedForUser(t, grant.UserID)
-		dt := deriveTable(t)
+		dt, err := s.loadDerivedTableCached(s.roDB(), tableID, grant.UserID)
+		if err != nil {
+			return mcpToolError("多维表格不存在"), true
+		}
+		t := dt.raw
 
-		var whereFn evalNodeFn
+		var whereFn fastNodeFn
 		if strings.TrimSpace(in.WhereExpr) != "" {
-			fn, werr := compileEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
+			fn, _, _, werr := compileFastEvalExpr(dt.ctx.fields, in.WhereExpr, nil)
 			if werr != nil {
 				return mcpToolError("where_expr 表达式错误：" + werr.Error()), true
 			}
@@ -766,9 +1165,10 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		var bucketOrder []string
 		buckets := map[string]*bucket{}
 		totalMatched := 0
+		sc := newBatchEvalScratch()
 
 		for _, er := range dt.ctx.records {
-			if whereFn != nil && !evalTruthy(whereFn(er)) {
+			if whereFn != nil && !evalTruthy(whereFn(er, &sc)) {
 				continue
 			}
 			totalMatched++
@@ -891,25 +1291,19 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		autoCreate := in.AutoCreateOptions == nil || *in.AutoCreateOptions
 		tableID := strings.TrimSpace(in.TableID)
 
-		tData, err := s.loadTableData(s.roDB(), tableID)
+		tSchema, err := s.loadTableSchema(s.roDB(), tableID)
 		if err != nil {
 			return mcpToolError("多维表格不存在"), true
 		}
-		if _, err := s.requireNodeEdit(s.roDB(), tData.ID, grant.UserID, "多维表格不存在"); err != nil {
+		if _, err := s.requireNodeEdit(s.roDB(), tSchema.ID, grant.UserID, "多维表格不存在"); err != nil {
 			return mcpToolError(err.Error()), true
 		}
-		cm := newMCPChoiceMutator(s, grant.UserID, tData, autoCreate)
+		cm := newMCPChoiceMutator(s, grant.UserID, tSchema, autoCreate)
 
 		var maxSeq int64
 		var maxSort float64
-		for _, rec := range tData.Records {
-			if rec.Seq > maxSeq {
-				maxSeq = rec.Seq
-			}
-			if rec.Sort > maxSort {
-				maxSort = rec.Sort
-			}
-		}
+		_ = s.roDB().QueryRow(`SELECT COALESCE(MAX(seq), 0), COALESCE(MAX(sort), 0) FROM bt_records WHERE table_node_id = ?`, tableID).
+			Scan(&maxSeq, &maxSort)
 
 		type pendingDoc struct {
 			recID string
@@ -951,6 +1345,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		var repoID string
 		var newRev int64
 		var docEvents []recordDocEvent
+		touchedTables := []string{tableID}
 
 		err = s.withTx(func(tx *sql.Tx) error {
 			n, err := s.loadNode(tx, tableID)
@@ -961,12 +1356,17 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 				return err
 			}
 			repoID = n.RepoID
-			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
+			batch := newOpBatchState(tx, tableID)
+			defer batch.close()
+			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor, batch: batch}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts, batch: batch}
 			for _, op := range allOps {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
 				}
+			}
+			if err := h.capTouchedHistory(); err != nil {
+				return err
 			}
 			for _, pd := range pendingDocs {
 				docID, _, _, _, derr := s.ensureRecordDocTx(tx, tableID, pd.recID, "", pd.md, ts)
@@ -985,6 +1385,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			}
 			for other := range l.touched {
 				_, _ = tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, ts, other)
+				touchedTables = append(touchedTables, other)
 			}
 			if err := tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, ts, tableID).Scan(&newRev); err != nil {
 				return err
@@ -994,6 +1395,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError(err.Error()), true
 		}
+		invalidateTableCache(s.roDB(), touchedTables...)
 
 		s.emitTableOps(tableID, repoID, newRev, "", cid, allOps, nil)
 		for _, de := range docEvents {
@@ -1026,14 +1428,14 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		autoCreate := in.AutoCreateOptions == nil || *in.AutoCreateOptions
 		tableID := strings.TrimSpace(in.TableID)
 
-		tData, err := s.loadTableData(s.roDB(), tableID)
+		tSchema, err := s.loadTableSchema(s.roDB(), tableID)
 		if err != nil {
 			return mcpToolError("多维表格不存在"), true
 		}
-		if _, err := s.requireNodeEdit(s.roDB(), tData.ID, grant.UserID, "多维表格不存在"); err != nil {
+		if _, err := s.requireNodeEdit(s.roDB(), tSchema.ID, grant.UserID, "多维表格不存在"); err != nil {
 			return mcpToolError(err.Error()), true
 		}
-		cm := newMCPChoiceMutator(s, grant.UserID, tData, autoCreate)
+		cm := newMCPChoiceMutator(s, grant.UserID, tSchema, autoCreate)
 
 		var recOps []tableOp
 		for idx, item := range in.Updates {
@@ -1058,6 +1460,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		var repoID string
 		var newRev, curRev int64
 		errRevConflict := errors.New("rev_conflict")
+		touchedTables := []string{tableID}
 
 		err = s.withTx(func(tx *sql.Tx) error {
 			if err := tx.QueryRow(`SELECT repo_id, rev FROM nodes WHERE id = ? AND type = 'table' AND deleted_at IS NULL`, tableID).Scan(&repoID, &curRev); err != nil {
@@ -1069,18 +1472,24 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 			if in.BaseRev != nil && *in.BaseRev != curRev {
 				return errRevConflict
 			}
-			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
+			batch := newOpBatchState(tx, tableID)
+			defer batch.close()
+			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor, batch: batch}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts, batch: batch}
 			for _, op := range allOps {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
 				}
+			}
+			if err := h.capTouchedHistory(); err != nil {
+				return err
 			}
 			if err := queueTableIndex(tx, tableID, ts); err != nil {
 				return err
 			}
 			for other := range l.touched {
 				_, _ = tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, ts, other)
+				touchedTables = append(touchedTables, other)
 			}
 			if err := tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, ts, tableID).Scan(&newRev); err != nil {
 				return err
@@ -1093,6 +1502,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError(err.Error()), true
 		}
+		invalidateTableCache(s.roDB(), touchedTables...)
 		s.emitTableOps(tableID, repoID, newRev, "", cid, allOps, nil)
 		return mcpToolResult(map[string]any{
 			"table_id":      tableID,
@@ -1122,6 +1532,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		ts := now()
 		var repoID string
 		var newRev int64
+		touchedTables := []string{tableID}
 		err := s.withTx(func(tx *sql.Tx) error {
 			n, err := s.loadNode(tx, tableID)
 			if err != nil || n.Type != "table" {
@@ -1131,18 +1542,24 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 				return err
 			}
 			repoID = n.RepoID
-			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
+			batch := newOpBatchState(tx, tableID)
+			defer batch.close()
+			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor, batch: batch}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts, batch: batch}
 			for _, op := range ops {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
 				}
+			}
+			if err := h.capTouchedHistory(); err != nil {
+				return err
 			}
 			if err := queueTableIndex(tx, tableID, ts); err != nil {
 				return err
 			}
 			for other := range l.touched {
 				_, _ = tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, ts, other)
+				touchedTables = append(touchedTables, other)
 			}
 			if err := tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, ts, tableID).Scan(&newRev); err != nil {
 				return err
@@ -1152,6 +1569,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError(err.Error()), true
 		}
+		invalidateTableCache(s.roDB(), touchedTables...)
 		s.emitTableOps(tableID, repoID, newRev, "", cid, ops, nil)
 		return mcpToolResult(map[string]any{
 			"table_id":      tableID,
@@ -1456,6 +1874,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		ts := now()
 		var repoID string
 		var newRev int64
+		touchedTables := []string{tableID}
 		err = s.withTx(func(tx *sql.Tx) error {
 			n, err := s.loadNode(tx, tableID)
 			if err != nil || n.Type != "table" {
@@ -1465,18 +1884,24 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 				return err
 			}
 			repoID = n.RepoID
-			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor}
-			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts}
+			batch := newOpBatchState(tx, tableID)
+			defer batch.close()
+			h := &historyWriter{tx: tx, tableID: tableID, t: ts, actor: actor, batch: batch}
+			l := &linkSync{s: s, userID: grant.UserID, tx: tx, tableID: tableID, t: ts, batch: batch}
 			for _, op := range ops {
 				if err := applyTableOp(tx, tableID, op, ts, h, l); err != nil {
 					return err
 				}
+			}
+			if err := h.capTouchedHistory(); err != nil {
+				return err
 			}
 			if err := queueTableIndex(tx, tableID, ts); err != nil {
 				return err
 			}
 			for other := range l.touched {
 				_, _ = tx.Exec(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ?`, ts, other)
+				touchedTables = append(touchedTables, other)
 			}
 			if err := tx.QueryRow(`UPDATE nodes SET updated_at = ?, rev = rev + 1 WHERE id = ? RETURNING rev`, ts, tableID).Scan(&newRev); err != nil {
 				return err
@@ -1486,6 +1911,7 @@ func (s *Server) executeMCPTableTool(r *http.Request, grant *MCPGrant, name stri
 		if err != nil {
 			return mcpToolError(err.Error()), true
 		}
+		invalidateTableCache(s.roDB(), touchedTables...)
 		s.emitTableOps(tableID, repoID, newRev, "", cid, ops, nil)
 
 		updatedSchema, _ := s.loadTableSchema(s.roDB(), tableID)

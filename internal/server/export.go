@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"bufio"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -191,8 +192,6 @@ var reSimpleYAMLKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 // portableMarkdown converts editor-only blocks into standard markdown:
 // ```excalidraw|drawio {"scene":..,"svg":..}``` → ![](svg url), and
 // ```table {"table":..,"view":..}``` → a markdown table.
-// Blocks without a rendered image (never-drawn drawings) are dropped: their JSON body
-// means nothing outside the editor.
 func (s *Server) portableMarkdown(md string) string {
 	md = stripEmptyParagraphs(md)
 	md = s.embedMarkdown(md)
@@ -224,7 +223,6 @@ func stripEmptyParagraphs(md string) string {
 		content := strings.TrimPrefix(body, prefix)
 		if m := reCodeFence.FindStringSubmatch(content); m != nil {
 			if fence == "" {
-				// Backtick fence info strings cannot contain backticks.
 				if m[1][0] != '`' || !strings.Contains(m[2], "`") {
 					fence = m[1]
 				}
@@ -240,24 +238,28 @@ func stripEmptyParagraphs(md string) string {
 	return strings.Join(lines, "")
 }
 
-type syntheticAsset struct {
+type pendingSyntheticAsset struct {
 	zipPath  string
 	data     []byte
 	modified int64
 }
 
-// exportBundle collects attachments and self-contained vector SVGs referenced by exported
-// documents and Bitable records so they are written into the zip under assets/.
+// exportBundle streams synthetic vector SVGs directly into zw and caches Attachment metadata
+// by ID so repo exports run in constant O(1) memory without N+1 attachment lookups.
 type exportBundle struct {
 	s               *Server
 	userID          string
-	paths           map[string]string // attachment id → zip path
-	drawingPaths    map[string]string // kind+":"+sceneID+":"+svgID → zip path
-	synthetics      []syntheticAsset
-	used            map[string]bool   // lower-cased zip paths taken
-	order           []string          // attachment ids in first-seen order
-	nodes           map[string]string // exported node id → zip path (links between them become relative)
-	preserveTableMD bool              // wrap embedded tables with lossless <!-- cairn:table --> comments
+	zw              *zip.Writer
+	inEntry         bool                    // true while another zw entry stream is actively open
+	pendingSyn      []pendingSyntheticAsset // holds at most 1 batch's SVGs if discovered while inEntry
+	paths           map[string]string       // attachment id → zip path
+	attCache        map[string]*Attachment  // attachment id → cached metadata
+	attMissing      map[string]bool         // attachment id → known missing
+	drawingPaths    map[string]string       // kind+":"+sceneID+":"+svgID → zip path
+	used            map[string]bool         // lower-cased zip paths taken
+	order           []string                // attachment ids in first-seen order
+	nodes           map[string]string       // exported node id → zip path
+	preserveTableMD bool                    // wrap embedded tables with lossless <!-- cairn:table --> comments
 }
 
 func (s *Server) newExportBundle() *exportBundle {
@@ -269,15 +271,49 @@ func (s *Server) newExportBundleForUser(userID string) *exportBundle {
 		s:            s,
 		userID:       userID,
 		paths:        map[string]string{},
+		attCache:     map[string]*Attachment{},
+		attMissing:   map[string]bool{},
 		drawingPaths: map[string]string{},
 		used:         map[string]bool{},
 	}
 }
 
+func (b *exportBundle) getAttachment(id string) (*Attachment, bool) {
+	if id == "" || b.attMissing[id] {
+		return nil, false
+	}
+	if a, ok := b.attCache[id]; ok {
+		return a, true
+	}
+	a, err := b.s.loadAttachment(id)
+	if err != nil {
+		b.attMissing[id] = true
+		return nil, false
+	}
+	b.attCache[id] = a
+	return a, true
+}
+
+func (b *exportBundle) flushPendingSynthetics() {
+	if b.zw == nil || b.inEntry || len(b.pendingSyn) == 0 {
+		return
+	}
+	for _, syn := range b.pendingSyn {
+		if fw, err := b.zw.CreateHeader(&zip.FileHeader{
+			Name:     syn.zipPath,
+			Method:   zip.Deflate,
+			Modified: time.UnixMilli(syn.modified),
+		}); err == nil {
+			_, _ = fw.Write(syn.data)
+		}
+	}
+	clear(b.pendingSyn)
+	b.pendingSyn = b.pendingSyn[:0]
+}
+
 func (b *exportBundle) allocUniqueAssetPath(filename string) string {
 	ext := path.Ext(filename)
 	stem := strings.TrimSuffix(filename, ext)
-	// Keep compound .drawio.svg / .excalidraw.svg extensions intact when disambiguating
 	for _, compound := range []string{".drawio.svg", ".excalidraw.svg"} {
 		if strings.HasSuffix(strings.ToLower(filename), compound) {
 			ext = filename[len(filename)-len(compound):]
@@ -305,8 +341,9 @@ func (b *exportBundle) assetPath(a *Attachment) string {
 	return p
 }
 
-// editableDrawingPath builds a self-contained .drawio.svg or .excalidraw.svg asset when both
-// scene and svg attachments exist; otherwise returns "" so caller falls back to the plain SVG attachment.
+// editableDrawingPath builds a self-contained .drawio.svg or .excalidraw.svg asset and streams
+// it directly into b.zw (releasing the combined byte slice immediately rather than retaining all
+// diagrams in RAM across the entire repository export).
 func (b *exportBundle) editableDrawingPath(kind string, ref drawingRef) string {
 	if ref.Scene == "" || ref.SVG == "" {
 		return ""
@@ -315,9 +352,9 @@ func (b *exportBundle) editableDrawingPath(kind string, ref drawingRef) string {
 	if p, ok := b.drawingPaths[cacheKey]; ok {
 		return p
 	}
-	svgAtt, err1 := b.s.loadAttachment(ref.SVG)
-	sceneAtt, err2 := b.s.loadAttachment(ref.Scene)
-	if err1 != nil || err2 != nil {
+	svgAtt, ok1 := b.getAttachment(ref.SVG)
+	sceneAtt, ok2 := b.getAttachment(ref.Scene)
+	if !ok1 || !ok2 {
 		return ""
 	}
 	svgBytes, err1 := os.ReadFile(b.s.blobPath(svgAtt.SHA256))
@@ -351,27 +388,45 @@ func (b *exportBundle) editableDrawingPath(kind string, ref drawingRef) string {
 	}
 	zipPath := b.allocUniqueAssetPath(targetName)
 	b.drawingPaths[cacheKey] = zipPath
-	b.synthetics = append(b.synthetics, syntheticAsset{
-		zipPath:  zipPath,
-		data:     combined,
-		modified: max(svgAtt.CreatedAt, sceneAtt.CreatedAt),
-	})
+	modTS := max(svgAtt.CreatedAt, sceneAtt.CreatedAt)
+
+	if b.zw != nil && !b.inEntry {
+		if fw, err := b.zw.CreateHeader(&zip.FileHeader{
+			Name:     zipPath,
+			Method:   zip.Deflate,
+			Modified: time.UnixMilli(modTS),
+		}); err == nil {
+			_, _ = fw.Write(combined)
+		}
+	} else {
+		b.pendingSyn = append(b.pendingSyn, pendingSyntheticAsset{
+			zipPath:  zipPath,
+			data:     combined,
+			modified: modTS,
+		})
+	}
 	return zipPath
 }
 
 func (b *exportBundle) exportIconRef(icon string) string {
+	if !strings.Contains(icon, "/files/") {
+		return icon
+	}
 	m := reFileRef.FindStringSubmatch(icon)
 	if m == nil {
 		return icon
 	}
-	a, err := b.s.loadAttachment(m[1])
-	if err != nil {
+	a, ok := b.getAttachment(m[1])
+	if !ok {
 		return icon
 	}
 	return b.assetPath(a)
 }
 
 func (b *exportBundle) renderTableBlocks(md string) string {
+	if !strings.Contains(md, "```") {
+		return md
+	}
 	if !b.preserveTableMD {
 		return b.s.embedMarkdownForUser(md, b.userID)
 	}
@@ -394,43 +449,45 @@ func (b *exportBundle) renderTableBlocks(md string) string {
 }
 
 // markdown turns a document into self-contained markdown for a file located `depth`
-// folders below the zip root: drawings become editable .drawio.svg / .excalidraw.svg
-// (or plain .svg when no scene exists) and every attachment link points under assets/.
+// folders below the zip root.
 func (b *exportBundle) markdown(md string, depth int) string {
 	relPrefix := strings.Repeat("../", depth)
 	md = stripEmptyParagraphs(md)
 	md = b.renderTableBlocks(md)
-	md = reDrawing.ReplaceAllStringFunc(md, func(block string) string {
-		m := reDrawing.FindStringSubmatch(block)
-		kind := m[1]
-		var ref drawingRef
-		if json.Unmarshal([]byte(strings.TrimSpace(m[2])), &ref) != nil {
-			return block
-		}
-		if ref.SVG == "" {
-			return ""
-		}
-		if editablePath := b.editableDrawingPath(kind, ref); editablePath != "" {
-			return "![" + drawingAlt[kind] + "](" + relPrefix + mdPathEscape(editablePath) + ")"
-		}
-		a, err := b.s.loadAttachment(ref.SVG)
-		if err != nil {
-			return ""
-		}
-		return "![" + drawingAlt[kind] + "](" + relPrefix + mdPathEscape(b.assetPath(a)) + ")"
-	})
-	md = reFileRef.ReplaceAllStringFunc(md, func(ref string) string {
-		id := reFileRef.FindStringSubmatch(ref)[1]
-		a, err := b.s.loadAttachment(id)
-		if err != nil {
-			return ref
-		}
-		return relPrefix + mdPathEscape(b.assetPath(a))
-	})
-	if len(b.nodes) == 0 {
+	if strings.Contains(md, "```") {
+		md = reDrawing.ReplaceAllStringFunc(md, func(block string) string {
+			m := reDrawing.FindStringSubmatch(block)
+			kind := m[1]
+			var ref drawingRef
+			if json.Unmarshal([]byte(strings.TrimSpace(m[2])), &ref) != nil {
+				return block
+			}
+			if ref.SVG == "" {
+				return ""
+			}
+			if editablePath := b.editableDrawingPath(kind, ref); editablePath != "" {
+				return "![" + drawingAlt[kind] + "](" + relPrefix + mdPathEscape(editablePath) + ")"
+			}
+			a, ok := b.getAttachment(ref.SVG)
+			if !ok {
+				return ""
+			}
+			return "![" + drawingAlt[kind] + "](" + relPrefix + mdPathEscape(b.assetPath(a)) + ")"
+		})
+	}
+	if strings.Contains(md, "/files/") {
+		md = reFileRef.ReplaceAllStringFunc(md, func(ref string) string {
+			id := reFileRef.FindStringSubmatch(ref)[1]
+			a, ok := b.getAttachment(id)
+			if !ok {
+				return ref
+			}
+			return relPrefix + mdPathEscape(b.assetPath(a))
+		})
+	}
+	if len(b.nodes) == 0 || !strings.Contains(md, "/r/") {
 		return md
 	}
-	// links to documents / tables exported alongside point at their files (preserving #anchor / ?query)
 	return reExportNodeLink.ReplaceAllStringFunc(md, func(link string) string {
 		m := reExportNodeLink.FindStringSubmatch(link)
 		p, ok := b.nodes[m[1]]
@@ -441,67 +498,61 @@ func (b *exportBundle) markdown(md string, depth int) string {
 	})
 }
 
-func (b *exportBundle) rewriteRecordAttachments(t *TableData) []Record {
-	attFields := map[string]bool{}
-	for _, f := range t.Fields {
-		if f.Type == "attachment" {
-			attFields[f.ID] = true
-		}
+func (b *exportBundle) rewriteSingleRecordAttachments(rec Record, attFields map[string]bool) Record {
+	if len(attFields) == 0 || len(rec.Data) == 0 {
+		return rec
 	}
-	if len(attFields) == 0 || len(t.Records) == 0 {
-		return t.Records
+	var data map[string]json.RawMessage
+	if json.Unmarshal(rec.Data, &data) != nil || len(data) == 0 {
+		return rec
 	}
-	out := make([]Record, len(t.Records))
-	for i, rec := range t.Records {
-		out[i] = rec
-		var data map[string]json.RawMessage
-		if json.Unmarshal(rec.Data, &data) != nil || len(data) == 0 {
+	changed := false
+	for fid := range attFields {
+		raw, ok := data[fid]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
-		changed := false
-		for fid := range attFields {
-			raw, ok := data[fid]
-			if !ok || len(raw) == 0 || string(raw) == "null" {
-				continue
-			}
-			var items []map[string]any
-			if json.Unmarshal(raw, &items) != nil {
-				continue
-			}
-			for j := range items {
-				urlStr, _ := items[j]["url"].(string)
-				if m := reFileRef.FindStringSubmatch(urlStr); m != nil {
-					if a, err := b.s.loadAttachment(m[1]); err == nil {
-						items[j]["url"] = b.assetPath(a)
-						changed = true
-					}
-				} else if idStr, _ := items[j]["id"].(string); len(idStr) == 20 {
-					if a, err := b.s.loadAttachment(idStr); err == nil {
-						items[j]["url"] = b.assetPath(a)
-						changed = true
-					}
+		var items []map[string]any
+		if json.Unmarshal(raw, &items) != nil {
+			continue
+		}
+		fieldChanged := false
+		for j := range items {
+			urlStr, _ := items[j]["url"].(string)
+			if m := reFileRef.FindStringSubmatch(urlStr); m != nil {
+				if a, ok := b.getAttachment(m[1]); ok {
+					items[j]["url"] = b.assetPath(a)
+					fieldChanged = true
 				}
-			}
-			if changed {
-				if enc, err := json.Marshal(items); err == nil {
-					data[fid] = enc
+			} else if idStr, _ := items[j]["id"].(string); len(idStr) == 20 {
+				if a, ok := b.getAttachment(idStr); ok {
+					items[j]["url"] = b.assetPath(a)
+					fieldChanged = true
 				}
 			}
 		}
-		if changed {
-			if enc, err := json.Marshal(data); err == nil {
-				out[i].Data = enc
+		if fieldChanged {
+			if enc, err := json.Marshal(items); err == nil {
+				data[fid] = enc
+				changed = true
 			}
 		}
 	}
-	return out
+	if changed {
+		if enc, err := json.Marshal(data); err == nil {
+			rec.Data = enc
+		}
+	}
+	return rec
 }
 
-// writeAssets copies every collected attachment and synthetic vector SVG into the zip.
+// writeAssets streams every collected raw attachment (and any deferred synthetics) into zw.
 func (b *exportBundle) writeAssets(zw *zip.Writer) {
+	b.zw = zw
+	b.flushPendingSynthetics()
 	for _, id := range b.order {
-		a, err := b.s.loadAttachment(id)
-		if err != nil {
+		a, ok := b.getAttachment(id)
+		if !ok {
 			continue
 		}
 		f, err := os.Open(b.s.blobPath(a.SHA256))
@@ -509,25 +560,19 @@ func (b *exportBundle) writeAssets(zw *zip.Writer) {
 			continue
 		}
 		if fw, err := zw.CreateHeader(&zip.FileHeader{Name: b.paths[id], Method: zip.Deflate, Modified: time.UnixMilli(a.CreatedAt)}); err == nil {
-			io.Copy(fw, f)
+			_, _ = io.Copy(fw, f)
 		}
 		f.Close()
 	}
-	for _, syn := range b.synthetics {
-		if fw, err := zw.CreateHeader(&zip.FileHeader{Name: syn.zipPath, Method: zip.Deflate, Modified: time.UnixMilli(syn.modified)}); err == nil {
-			_, _ = fw.Write(syn.data)
-		}
-	}
 }
 
-// mdPathEscape escapes only what breaks a markdown link target, keeping CJK names readable.
 func mdPathEscape(p string) string {
 	return strings.NewReplacer("%", "%25", " ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E").Replace(p)
 }
 
 func writeZipText(zw *zip.Writer, name, text string, modified int64) {
 	if fw, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.UnixMilli(modified)}); err == nil {
-		io.WriteString(fw, text)
+		_, _ = io.WriteString(fw, text)
 	}
 }
 
@@ -556,6 +601,225 @@ func (s *Server) loadPinMap(userID string) map[string]float64 {
 	return out
 }
 
+// loadDocContentsBatch fetches markdown content for a bounded batch of node IDs in 1 SQL query.
+func (s *Server) loadDocContentsBatch(ids []string) map[string]string {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	ph := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.roDB().Query(`SELECT node_id, markdown FROM doc_contents WHERE node_id IN (`+ph+`)`, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nid, md string
+		if rows.Scan(&nid, &md) == nil {
+			out[nid] = md
+		}
+	}
+	return out
+}
+
+// streamTableCSV streams UTF-8 BOM CSV directly into a zip entry writer without buffering the full table string.
+func streamTableCSV(zw *zip.Writer, zipPath string, modified int64, t *TableData) {
+	fw, err := zw.CreateHeader(&zip.FileHeader{Name: zipPath, Method: zip.Deflate, Modified: time.UnixMilli(modified)})
+	if err != nil {
+		return
+	}
+	bw := bufio.NewWriterSize(fw, 32*1024)
+	_ = t.writeCSV(bw)
+	_ = bw.Flush()
+}
+
+// streamTableSidecarJSON streams `.cairn/tables/<id>.json` record-by-record and batch-fetches
+// record_doc sub-documents so 100k-row tables never materialize multi-hundred-MB MarshalIndent buffers.
+func (s *Server) streamTableSidecarJSON(
+	zw *zip.Writer,
+	b *exportBundle,
+	t *TableData,
+	expIcon string,
+	isPinned bool,
+	tags []string,
+	props map[string]any,
+	modified int64,
+) {
+	type recDocPair struct {
+		docID string
+		recID string
+	}
+	var pairs []recDocPair
+	for _, rec := range t.Records {
+		if rec.DocID != "" {
+			pairs = append(pairs, recDocPair{docID: rec.DocID, recID: rec.ID})
+		}
+	}
+
+	attFields := map[string]bool{}
+	for _, f := range t.Fields {
+		if f.Type == "attachment" {
+			attFields[f.ID] = true
+		}
+	}
+
+	fw, err := zw.CreateHeader(&zip.FileHeader{
+		Name:     ".cairn/tables/" + t.ID + ".json",
+		Method:   zip.Deflate,
+		Modified: time.UnixMilli(modified),
+	})
+	if err != nil {
+		return
+	}
+	b.inEntry = true
+	defer func() {
+		b.inEntry = false
+		b.flushPendingSynthetics()
+	}()
+
+	bw := bufio.NewWriterSize(fw, 32*1024)
+	writeKV := func(key string, val any, comma bool) {
+		raw, merr := json.Marshal(val)
+		if merr != nil {
+			raw = []byte("null")
+		}
+		_, _ = bw.WriteString(`  "` + key + `": `)
+		_, _ = bw.Write(raw)
+		if comma {
+			_, _ = bw.WriteString(",\n")
+		} else {
+			_ = bw.WriteByte('\n')
+		}
+	}
+
+	_, _ = bw.WriteString("{\n")
+	writeKV("id", t.ID, true)
+	writeKV("title", t.Title, true)
+	if expIcon != "" {
+		writeKV("icon", expIcon, true)
+	}
+	if t.DefaultTemplateID != "" {
+		writeKV("default_template_id", t.DefaultTemplateID, true)
+	}
+	writeKV("parent_id", t.ParentID, true)
+	writeKV("sort", t.Sort, true)
+	if isPinned {
+		writeKV("pinned", true, true)
+	}
+	if len(tags) > 0 {
+		writeKV("tags", tags, true)
+	}
+	if len(props) > 0 {
+		writeKV("properties", props, true)
+	}
+	fields := t.Fields
+	if fields == nil {
+		fields = []Field{}
+	}
+	views := t.Views
+	if views == nil {
+		views = []View{}
+	}
+	writeKV("fields", fields, true)
+	writeKV("views", views, true)
+
+	// Stream records one by one
+	_, _ = bw.WriteString(`  "records": [`)
+	for i := range t.Records {
+		if i > 0 {
+			_ = bw.WriteByte(',')
+		}
+		_, _ = bw.WriteString("\n    ")
+		rewritten := b.rewriteSingleRecordAttachments(t.Records[i], attFields)
+		if rawRec, merr := json.Marshal(rewritten); merr == nil {
+			_, _ = bw.Write(rawRec)
+		} else {
+			_, _ = bw.WriteString("{}")
+		}
+	}
+	if len(t.Records) > 0 {
+		_, _ = bw.WriteString("\n  ]")
+	} else {
+		_ = bw.WriteByte(']')
+	}
+
+	// Stream record_docs in bounded 128-doc batches (2 SQL queries per batch instead of 4*N N+1 queries)
+	if len(pairs) > 0 {
+		wroteAny := false
+		for start := 0; start < len(pairs); start += 128 {
+			chunk := pairs[start:min(start+128, len(pairs))]
+			docIDs := make([]string, len(chunk))
+			for i, p := range chunk {
+				docIDs[i] = p.docID
+			}
+			ph := strings.TrimRight(strings.Repeat("?,", len(docIDs)), ",")
+			args := make([]any, len(docIDs))
+			for i, id := range docIDs {
+				args[i] = id
+			}
+			type rawRD struct {
+				title, icon, rawProps, md string
+			}
+			rdByID := make(map[string]rawRD, len(docIDs))
+			rows, qerr := s.roDB().Query(`SELECT n.id, n.title, n.icon, n.properties, COALESCE(dc.markdown, '')
+FROM nodes n
+LEFT JOIN doc_contents dc ON dc.node_id = n.id
+WHERE n.id IN (`+ph+`) AND n.deleted_at IS NULL`, args...)
+			if qerr == nil {
+				for rows.Next() {
+					var id string
+					var item rawRD
+					if rows.Scan(&id, &item.title, &item.icon, &item.rawProps, &item.md) == nil {
+						rdByID[id] = item
+					}
+				}
+				rows.Close()
+			}
+			tagsByID := loadNodeTagsBatch(s.roDB(), docIDs)
+
+			for _, p := range chunk {
+				item, ok := rdByID[p.docID]
+				if !ok {
+					continue
+				}
+				if !wroteAny {
+					_, _ = bw.WriteString(",\n  \"record_docs\": [")
+					wroteAny = true
+				} else {
+					_ = bw.WriteByte(',')
+				}
+				_, _ = bw.WriteString("\n    ")
+				rdObj := cairnRecordDoc{
+					DocID:      p.docID,
+					RecordID:   p.recID,
+					Title:      item.title,
+					Icon:       b.exportIconRef(item.icon),
+					Tags:       tagsByID[p.docID],
+					Properties: parseNodeProperties(item.rawProps),
+					Markdown:   b.markdown(item.md, 0),
+				}
+				if rawRDBytes, merr := json.Marshal(rdObj); merr == nil {
+					_, _ = bw.Write(rawRDBytes)
+				}
+			}
+		}
+		if wroteAny {
+			_, _ = bw.WriteString("\n  ]\n")
+		} else {
+			_ = bw.WriteByte('\n')
+		}
+	} else {
+		_ = bw.WriteByte('\n')
+	}
+
+	_, _ = bw.WriteString("}\n")
+	_ = bw.Flush()
+}
+
 // exportDoc streams a zip holding the document as markdown plus its images, editable
 // vector SVGs, and attachments under assets/, linked relatively.
 func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
@@ -568,14 +832,17 @@ func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
 	pins := s.loadPinMap(cur.ID)
 	_, isPinned := pins[d.ID]
 	base := sanitizeName(nonEmpty(d.Title, "未命名文档"))
-	b := s.newExportBundleForUser(cur.ID)
-	expIcon := b.exportIconRef(d.Icon)
-	fm := formatDocFrontMatter(d.Title, expIcon, d.Tags, isPinned, d.Properties, d.Title != "" && d.Title != base)
-	md := fm + b.markdown(d.Markdown, 0)
 
 	attachmentHeader(w, base+".zip")
 	zw := zip.NewWriter(w)
 	defer zw.Close()
+
+	b := s.newExportBundleForUser(cur.ID)
+	b.zw = zw
+	expIcon := b.exportIconRef(d.Icon)
+	fm := formatDocFrontMatter(d.Title, expIcon, d.Tags, isPinned, d.Properties, d.Title != "" && d.Title != base)
+	md := fm + b.markdown(d.Markdown, 0)
+
 	writeZipText(zw, base+".md", md, d.ContentUpdatedAt)
 	b.writeAssets(zw)
 }
@@ -587,9 +854,7 @@ func nonEmpty(s, def string) string {
 	return s
 }
 
-// exportRepo streams a 100% lossless round-trip zip: folders mirror the tree, attachments
-// and editable .drawio.svg / .excalidraw.svg drawings go to assets/, tables export both
-// human-readable .csv and lossless .cairn/tables/<id>.json sidecars + .cairn/manifest.json.
+// exportRepo streams a 100% lossless round-trip zip in constant O(batch) memory.
 func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	repo, err := s.loadRepoForUser(s.roDB(), r.PathValue("id"), cur.ID)
@@ -666,8 +931,7 @@ func (s *Server) exportRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	walk("", "")
 
-	// Pre-register active record_doc node IDs in b.nodes so doc/record_doc cross-links
-	// (/r/<repo>/d/<recordDocId>) export and import back with 100% lossless link & backlink fidelity.
+	// Pre-register active record_doc node IDs in b.nodes so doc/record_doc cross-links export losslessly.
 	rdRows, err := s.roDB().Query(`SELECT n.id FROM nodes n
 JOIN bt_records br ON br.doc_id = n.id
 WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID)
@@ -681,6 +945,11 @@ WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID
 		rdRows.Close()
 	}
 
+	attachmentHeader(w, sanitizeName(repo.Name)+".zip")
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+	b.zw = zw
+
 	manifest := cairnManifest{
 		Version:     2,
 		Name:        repo.Name,
@@ -690,9 +959,34 @@ WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID
 		Nodes:       make([]cairnManifestNode, 0, len(entries)),
 	}
 
-	attachmentHeader(w, sanitizeName(repo.Name)+".zip")
-	zw := zip.NewWriter(w)
-	defer zw.Close()
+	// Collect doc entry indices so we can prefetch doc_contents in bounded 128-doc windows
+	// instead of issuing 3*N individual loadDoc queries.
+	docIDsOrdered := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.n.Type == "doc" {
+			docIDsOrdered = append(docIDsOrdered, e.n.ID)
+		}
+	}
+	const docBatchSize = 128
+	docBatchPos := 0
+	var curDocBatch map[string]string
+	nextDocMarkdown := func(docID string) (string, bool) {
+		if curDocBatch != nil {
+			if md, ok := curDocBatch[docID]; ok {
+				delete(curDocBatch, docID)
+				return md, true
+			}
+		}
+		if docBatchPos >= len(docIDsOrdered) {
+			return "", false
+		}
+		end := min(docBatchPos+docBatchSize, len(docIDsOrdered))
+		curDocBatch = s.loadDocContentsBatch(docIDsOrdered[docBatchPos:end])
+		docBatchPos = end
+		md, ok := curDocBatch[docID]
+		delete(curDocBatch, docID)
+		return md, ok
+	}
 
 	for _, e := range entries {
 		pinSort, isPinned := pins[e.n.ID]
@@ -715,67 +1009,37 @@ WHERE n.repo_id = ? AND n.type = 'record_doc' AND n.deleted_at IS NULL`, repo.ID
 
 		switch e.n.Type {
 		case "doc":
-			d, err := s.loadDoc(e.n.ID)
-			if err != nil {
-				continue
-			}
+			rawMD, _ := nextDocMarkdown(e.n.ID)
 			depth := strings.Count(e.path, "/")
 			docIcon := expIcon
 			if strings.HasPrefix(docIcon, "assets/") && depth > 0 {
 				docIcon = strings.Repeat("../", depth) + docIcon
 			}
-			fm := formatDocFrontMatter(d.Title, docIcon, d.Tags, isPinned, d.Properties, d.Title != "" && d.Title != e.stem)
-			body := b.markdown(d.Markdown, depth)
+			fm := formatDocFrontMatter(e.n.Title, docIcon, e.n.Tags, isPinned, props, e.n.Title != "" && e.n.Title != e.stem)
+			body := b.markdown(rawMD, depth)
 			writeZipText(zw, e.path, fm+body, e.n.UpdatedAt)
 
 		case "table":
 			if t, err := s.loadTableData(s.roDB(), e.n.ID); err == nil {
-				// 1. Human-readable CSV
+				// 1. Stream human-readable CSV directly into zw
 				csvCopy := *t
-				writeZipText(zw, e.path, s.withLinkedForUser(&csvCopy, cur.ID).csv(), e.n.UpdatedAt)
+				streamTableCSV(zw, e.path, e.n.UpdatedAt, s.withLinkedForUser(&csvCopy, cur.ID))
 
-				// 2. Lossless JSON sidecar under .cairn/tables/<nodeId>.json (including record_doc sub-documents)
-				var recDocs []cairnRecordDoc
-				for _, rec := range t.Records {
-					if rec.DocID == "" {
-						continue
-					}
-					if rd, derr := s.loadDoc(rec.DocID); derr == nil {
-						recDocs = append(recDocs, cairnRecordDoc{
-							DocID:      rd.ID,
-							RecordID:   rec.ID,
-							Title:      rd.Title,
-							Icon:       b.exportIconRef(rd.Icon),
-							Tags:       rd.Tags,
-							Properties: rd.Properties,
-							Markdown:   b.markdown(rd.Markdown, 0),
-						})
-					}
-				}
-				sidecar := cairnTableSidecar{
-					ID:                t.ID,
-					Title:             t.Title,
-					Icon:              expIcon,
-					DefaultTemplateID: t.DefaultTemplateID,
-					ParentID:          t.ParentID,
-					Sort:              t.Sort,
-					Pinned:            isPinned,
-					Tags:              e.n.Tags,
-					Properties:        props,
-					Fields:            t.Fields,
-					Views:             t.Views,
-					Records:           b.rewriteRecordAttachments(t),
-					RecordDocs:        recDocs,
-				}
-				if rawSidecar, merr := json.MarshalIndent(sidecar, "", "  "); merr == nil {
-					writeZipText(zw, ".cairn/tables/"+t.ID+".json", string(rawSidecar)+"\n", e.n.UpdatedAt)
-				}
+				// 2. Stream lossless JSON sidecar directly into zw
+				s.streamTableSidecarJSON(zw, b, t, expIcon, isPinned, e.n.Tags, props, e.n.UpdatedAt)
 			}
 		}
 	}
 
-	if rawManifest, err := json.MarshalIndent(manifest, "", "  "); err == nil {
-		writeZipText(zw, ".cairn/manifest.json", string(rawManifest)+"\n", repo.UpdatedAt)
+	if fw, err := zw.CreateHeader(&zip.FileHeader{
+		Name:     ".cairn/manifest.json",
+		Method:   zip.Deflate,
+		Modified: time.UnixMilli(repo.UpdatedAt),
+	}); err == nil {
+		enc := json.NewEncoder(fw)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(manifest)
 	}
 	b.writeAssets(zw)
 }

@@ -19,30 +19,51 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestCairnEnc1StreamingEnvelopeEncryption(t *testing.T) {
+func TestCairnEnc2MasterKDFAndHKDFStreamingEnvelope(t *testing.T) {
 	sizes := []int{0, 1, 37, cairnEncChunkSize - 1, cairnEncChunkSize, cairnEncChunkSize + 1, cairnEncChunkSize*3 + 777}
+	mk, err := newCairnMasterKey("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := newCairnMasterKeyCache("correct-horse-battery-staple")
+
 	for _, sz := range sizes {
 		plain := bytes.Repeat([]byte("Cairn-AES256-GCM-HotBackup-"), sz/27+1)[:sz]
 		var enc bytes.Buffer
-		if err := encryptCairnStream(&enc, bytes.NewReader(plain), "correct-horse-battery-staple"); err != nil {
+		if err := encryptCairnStreamWithMaster(&enc, bytes.NewReader(plain), mk, cairnEncFlagGzip); err != nil {
 			t.Fatalf("encrypt size=%d: %v", sz, err)
 		}
 		cipherBytes := enc.Bytes()
-		if !bytes.HasPrefix(cipherBytes, []byte("CAIRNENC1")) {
-			t.Fatalf("missing CAIRNENC1 magic header for size=%d", sz)
+		if !bytes.HasPrefix(cipherBytes, []byte("CAIRNENC2")) {
+			t.Fatalf("missing CAIRNENC2 magic header for size=%d", sz)
 		}
 
-		// Valid decrypt
+		// Valid streaming pipe decrypt + flag check + KDF cache reuse
+		pr, flags, errCh, err := openCairnDecryptStream(bytes.NewReader(cipherBytes), cache)
+		if err != nil || flags != cairnEncFlagGzip {
+			t.Fatalf("openCairnDecryptStream size=%d: flags=%x err=%v", sz, flags, err)
+		}
+		decBytes, rerr := io.ReadAll(pr)
+		_ = pr.Close()
+		if derr := <-errCh; derr != nil || rerr != nil {
+			t.Fatalf("pipe decrypt size=%d: derr=%v rerr=%v", sz, derr, rerr)
+		}
+		if !bytes.Equal(decBytes, plain) {
+			t.Fatalf("plaintext mismatch for size=%d", sz)
+		}
+
+		// Standalone decryptCairnStream convenience wrapper
 		var dec bytes.Buffer
 		if err := decryptCairnStream(&dec, bytes.NewReader(cipherBytes), "correct-horse-battery-staple"); err != nil {
 			t.Fatalf("decrypt size=%d: %v", sz, err)
 		}
 		if !bytes.Equal(dec.Bytes(), plain) {
-			t.Fatalf("plaintext mismatch for size=%d", sz)
+			t.Fatalf("standalone plaintext mismatch for size=%d", sz)
 		}
 
 		// Wrong password must fail
@@ -65,7 +86,12 @@ func TestCairnEnc1StreamingEnvelopeEncryption(t *testing.T) {
 			t.Fatalf("trailing garbage after EOF frame succeeded for size=%d", sz)
 		}
 
-		// Tampering with header byte (AAD-bound) or body byte must fail
+		// Tampering with flags, MasterSalt, ObjectSalt, BaseNonce (all AAD-bound) or body byte must fail
+		tamperedFlags := slices.Clone(cipherBytes)
+		tamperedFlags[len(cairnEncMagic)] ^= cairnEncFlagGzip
+		if err := decryptCairnStream(&bad, bytes.NewReader(tamperedFlags), "correct-horse-battery-staple"); err == nil {
+			t.Fatalf("tampered AAD flags byte succeeded for size=%d", sz)
+		}
 		tamperedHdr := slices.Clone(cipherBytes)
 		tamperedHdr[len(cairnEncMagic)+5] ^= 0xff
 		if err := decryptCairnStream(&bad, bytes.NewReader(tamperedHdr), "correct-horse-battery-staple"); err == nil {
@@ -176,11 +202,9 @@ func (m *mockS3Server) extractBucketAndKey(r *http.Request) (string, string, boo
 	if h, _, err := net.SplitHostPort(r.Host); err == nil {
 		hostOnly = h
 	}
-	// Virtual-hosted check: <bucket>.<domain>
 	if strings.HasPrefix(hostOnly, m.bucket+".") {
 		return m.bucket, strings.TrimPrefix(r.URL.Path, "/"), true
 	}
-	// Path-style: /<bucket>/<key...>
 	trimmed := strings.TrimPrefix(r.URL.Path, "/")
 	bkt, key, _ := strings.Cut(trimmed, "/")
 	if bkt != m.bucket {
@@ -259,7 +283,6 @@ func (m *mockS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T) {
 	mockS3, s3TS := newMockS3Server(t, "AKIA_CAIRN_TEST", "SECRET_CAIRN_SIGV4_KEY_999", "us-east-1", "cairn-vault")
 
-	// Also verify virtual-hosted S3 SigV4 mode (<bucket>.s3.mock.internal) before full E2E
 	s3ListenerAddr := s3TS.Listener.Addr().String()
 	vhClient := &http.Client{
 		Transport: &http.Transport{
@@ -282,13 +305,12 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 		t.Fatalf("virtual-hosted SigV4 DELETE failed: %v", err)
 	}
 
-	// Full E2E through Cairn Server HTTP API against S3 with CAIRNENC1 AES-256-GCM encryption
+	// Full E2E through Cairn Server HTTP API against S3 with CAIRNENC2 AES-256-GCM encryption
 	e := newEnv(t)
 	att1 := e.upload("diagram-1.png", "BLOB-ONE-CONTENT-11111")
 	att2 := e.upload("manual-2.pdf", "BLOB-TWO-CONTENT-22222")
 	repoID, doc1ID := e.repoWithDoc("# 核心知识文档\n\n![d1](/files/" + att1 + "/diagram-1.png)\n[m2](/files/" + att2 + "/manual-2.pdf)")
 
-	// Save encrypted S3 backup config (retain_count = 2)
 	code, cfgView := e.do(e.admin, "PUT", "/api/backup/config", map[string]any{
 		"enabled":             true,
 		"target":              "s3",
@@ -307,7 +329,6 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 	if code != 200 || cfgView["has_s3_secret"] != true || cfgView["has_encryption_password"] != true {
 		t.Fatalf("PUT /api/backup/config: %d %v", code, cfgView)
 	}
-	// Secrets must NEVER leak in GET /api/backup/config or in plaintext inside settings table
 	_, rawCfgGet := e.raw(e.admin, "GET", "/api/backup/config", nil)
 	if strings.Contains(string(rawCfgGet), "SECRET_CAIRN_SIGV4_KEY_999") || strings.Contains(string(rawCfgGet), "vault-master-passphrase-2026") {
 		t.Fatalf("GET /api/backup/config leaked plaintext secret: %s", rawCfgGet)
@@ -317,13 +338,11 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 		t.Fatalf("settings table stored plaintext secret: %s", rawStored)
 	}
 
-	// Connectivity probe test (using saved secrets when draft omits secret fields!)
 	code, probeRes := e.do(e.admin, "POST", "/api/backup/test", map[string]any{})
 	if code != 200 || probeRes["ok"] != true {
 		t.Fatalf("POST /api/backup/test: %d %v", code, probeRes)
 	}
 
-	// Backup Run #1: uploads DB + 2 distinct blobs
 	code, run1 := e.do(e.admin, "POST", "/api/backup/run", nil)
 	if code != 200 || run1["status"] != "success" || run1["encrypted"] != true ||
 		int(run1["blobs_total"].(float64)) != 2 || int(run1["blobs_uploaded"].(float64)) != 2 {
@@ -331,12 +350,18 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 	}
 	snap1ID := run1["snapshot_id"].(string)
 
-	// Verify remote S3 objects are encrypted with CAIRNENC1 header (never plaintext!)
+	// Verify remote S3 objects use CAIRNENC2 header and skip gzip (flag=0x00) for precompressed .png
+	a1Meta, _ := e.srv.loadAttachment(att1)
+	pngBlobKey := remoteBlobKey("prod-backup", a1Meta.SHA256, true)
 	mockS3.mu.Lock()
 	for k, data := range mockS3.objects {
-		if strings.HasSuffix(k, ".enc") && !bytes.HasPrefix(data, []byte("CAIRNENC1")) {
+		if strings.HasSuffix(k, ".enc") && !bytes.HasPrefix(data, []byte("CAIRNENC2")) {
 			mockS3.mu.Unlock()
-			t.Fatalf("remote object %s missing CAIRNENC1 envelope", k)
+			t.Fatalf("remote object %s missing CAIRNENC2 envelope", k)
+		}
+		if k == pngBlobKey && data[len(cairnEncMagic)] != 0 {
+			mockS3.mu.Unlock()
+			t.Fatalf("expected precompressed .png blob to skip redundant gzip (flag=0), got flag=%x", data[len(cairnEncMagic)])
 		}
 		if strings.HasSuffix(k, ".enc") && (bytes.Contains(data, []byte("核心知识文档")) || bytes.Contains(data, []byte("BLOB-ONE-CONTENT"))) {
 			mockS3.mu.Unlock()
@@ -345,7 +370,7 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 	}
 	mockS3.mu.Unlock()
 
-	// Backup Run #2: add 1 new attachment + 1 duplicate attachment (same content as att1!) -> uploads ONLY 1 missing blob!
+	// Backup Run #2: add 1 compressible .txt attachment + 1 duplicate attachment -> uploads ONLY 1 missing blob!
 	time.Sleep(5 * time.Millisecond)
 	att3 := e.upload("extra-3.txt", "BLOB-THREE-INCREMENTAL-33333")
 	_ = e.upload("dup-of-1.png", "BLOB-ONE-CONTENT-11111")
@@ -362,6 +387,16 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 		t.Fatalf("expected incremental dedup blobs_total=3, blobs_uploaded=1; got %d %v", code, run2)
 	}
 	snap2ID := run2["snapshot_id"].(string)
+
+	// Verify compressible .txt blob sets CAIRNENC2 flag=cairnEncFlagGzip
+	a3Meta, _ := e.srv.loadAttachment(att3)
+	txtBlobKey := remoteBlobKey("prod-backup", a3Meta.SHA256, true)
+	mockS3.mu.Lock()
+	if data := mockS3.objects[txtBlobKey]; len(data) <= cairnEncHdrSize || data[len(cairnEncMagic)] != cairnEncFlagGzip {
+		mockS3.mu.Unlock()
+		t.Fatalf("expected compressible .txt blob to carry cairnEncFlagGzip, got %x", data[len(cairnEncMagic)])
+	}
+	mockS3.mu.Unlock()
 
 	// Backup Run #3: no new blobs -> blobs_uploaded == 0, AND retain_count=2 prunes snap1ID!
 	time.Sleep(5 * time.Millisecond)
@@ -381,20 +416,12 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 		}
 	}
 
-	// Simulate disaster: delete doc2, corrupt doc1, AND delete local attachment blobs from files/!
-	a1Obj, err := e.srv.loadAttachment(att1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a3Obj, err := e.srv.loadAttachment(att3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Simulate disaster: delete doc2, corrupt doc1, AND delete both raw (.png) and gzipped (.txt) local blobs!
 	e.do(e.admin, "DELETE", "/api/nodes/"+doc2ID, nil)
 	e.do(e.admin, "DELETE", "/api/trash/node/"+doc2ID, nil)
 	e.do(e.admin, "PUT", "/api/docs/"+doc1ID, map[string]any{"title": "CORRUPTED", "markdown": "WIPED OUT"})
-	_ = os.Remove(e.srv.blobPath(a1Obj.SHA256))
-	_ = os.Remove(e.srv.blobPath(a3Obj.SHA256))
+	_ = os.Remove(e.srv.blobPath(a1Meta.SHA256))
+	_ = os.Remove(e.srv.blobPath(a3Meta.SHA256))
 
 	// Wrong encryption password MUST fail with 400 and leave live DB untouched
 	if code, _ := e.do(e.admin, "POST", "/api/backup/restore", map[string]any{
@@ -416,7 +443,6 @@ func TestCloudBackupS3SigV4IncrementalDedupPruningAndOnlineRestore(t *testing.T)
 		t.Fatalf("online restore failed: %d %v", code, restoreRes)
 	}
 
-	// Verify admin session is still valid, docs 1 & 2 are 100% restored, FTS works, and deleted blobs are restored & verified!
 	code, restoredDoc1 := e.do(e.admin, "GET", "/api/docs/"+doc1ID, nil)
 	if code != 200 || !strings.Contains(restoredDoc1["markdown"].(string), "核心知识文档") {
 		t.Fatalf("doc1 not restored: %d %v", code, restoredDoc1)
@@ -442,12 +468,13 @@ type mockWebDAVServer struct {
 	user string
 	pass string
 
-	mu    sync.Mutex
-	dirs  map[string]bool
-	files map[string][]byte
+	headHits atomic.Int64
+	mu       sync.Mutex
+	dirs     map[string]bool
+	files    map[string][]byte
 }
 
-func newMockWebDAVServer(t *testing.T, user, pass string) *httptest.Server {
+func newMockWebDAVServer(t *testing.T, user, pass string) (*mockWebDAVServer, *httptest.Server) {
 	m := &mockWebDAVServer{
 		user:  user,
 		pass:  pass,
@@ -456,7 +483,7 @@ func newMockWebDAVServer(t *testing.T, user, pass string) *httptest.Server {
 	}
 	ts := httptest.NewServer(http.HandlerFunc(m.serveHTTP))
 	t.Cleanup(ts.Close)
-	return ts
+	return m, ts
 }
 
 func (m *mockWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -483,7 +510,7 @@ func (m *mockWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			parent = ""
 		}
 		if !m.dirs[parent] {
-			w.WriteHeader(http.StatusConflict) // RFC 4918: parent collection must exist first!
+			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		if m.dirs[rel] {
@@ -507,6 +534,7 @@ func (m *mockWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 
 	case http.MethodHead:
+		m.headHits.Add(1)
 		data, exists := m.files[rel]
 		if !exists {
 			w.WriteHeader(http.StatusNotFound)
@@ -575,11 +603,16 @@ func (m *mockWebDAVServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestCloudBackupWebDAVLocalSchedulerAndDownloadDB(t *testing.T) {
-	davTS := newMockWebDAVServer(t, "nutstore@example.com", "app-specific-pw-888")
+	mockDAV, davTS := newMockWebDAVServer(t, "nutstore@example.com", "app-specific-pw-888")
 	e := newEnv(t)
 
-	att := e.upload("notes-img.webp", "WEBDAV-ATTACHMENT-BYTES")
-	_, docID := e.repoWithDoc("# WebDAV 坚果云热备份\n\n![img](/files/" + att + "/notes-img.webp)")
+	var mdLinks strings.Builder
+	mdLinks.WriteString("# WebDAV 坚果云热备份\n\n")
+	for i := 0; i < 20; i++ {
+		att := e.upload(fmt.Sprintf("notes-img-%d.webp", i), fmt.Sprintf("WEBDAV-ATTACHMENT-BYTES-%d", i))
+		mdLinks.WriteString(fmt.Sprintf("![img%d](/files/%s/notes-img-%d.webp)\n", i, att, i))
+	}
+	_, docID := e.repoWithDoc(mdLinks.String())
 
 	code, _ := e.do(e.admin, "PUT", "/api/backup/config", map[string]any{
 		"target":              "webdav",
@@ -599,7 +632,7 @@ func TestCloudBackupWebDAVLocalSchedulerAndDownloadDB(t *testing.T) {
 		t.Fatalf("webdav test failed: %d %v", code, testRes)
 	}
 
-	// Scheduled backup check: no successful run yet -> triggers immediately!
+	// Initial scheduled backup uploads all 20 blobs via 16-worker pool
 	ran, err := e.srv.checkScheduledBackup(context.Background(), now())
 	if err != nil || !ran {
 		t.Fatalf("expected scheduled backup to trigger on first due check: ran=%v err=%v", ran, err)
@@ -610,9 +643,19 @@ func TestCloudBackupWebDAVLocalSchedulerAndDownloadDB(t *testing.T) {
 		t.Fatalf("expected scheduled backup not due within 6h: ran=%v err=%v", ran2, err)
 	}
 
+	// Subsequent WebDAV backup with 0 changed blobs must seed from remote .meta.json with ZERO HEAD requests!
+	mockDAV.headHits.Store(0)
+	time.Sleep(5 * time.Millisecond)
+	if code, incRun := e.do(e.admin, "POST", "/api/backup/run", nil); code != 200 || int(incRun["blobs_uploaded"].(float64)) != 0 {
+		t.Fatalf("incremental webdav run failed: %d %v", code, incRun)
+	}
+	if heads := mockDAV.headHits.Load(); heads != 0 {
+		t.Fatalf("expected 0 WebDAV HEAD requests on unchanged blob manifest diff, got %d", heads)
+	}
+
 	code, snapsRes := e.do(e.admin, "GET", "/api/backup/snapshots", nil)
 	snaps := snapsRes["snapshots"].([]any)
-	if code != 200 || len(snaps) != 1 {
+	if code != 200 || len(snaps) != 2 {
 		t.Fatalf("webdav snapshots: %d %v", code, snapsRes)
 	}
 	snapID := snaps[0].(map[string]any)["id"].(string)
@@ -643,7 +686,6 @@ func TestCloudBackupWebDAVLocalSchedulerAndDownloadDB(t *testing.T) {
 		t.Fatalf("GET /api/backup/runs: %d %v", code, runsRes)
 	}
 
-	// Direct consistent SQLite snapshot download: GET /api/backup/download-db
 	req, _ := http.NewRequest("GET", e.ts.URL+"/api/backup/download-db", nil)
 	resp, err := e.admin.Do(req)
 	if err != nil {

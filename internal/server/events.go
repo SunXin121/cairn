@@ -10,7 +10,13 @@ import (
 	"time"
 )
 
-const ssePingInterval = 25 * time.Second
+const (
+	ssePingInterval   = 25 * time.Second
+	maxTableInlineOps = 100
+	maxCachedNodeACLs = 4096
+)
+
+var ssePingFrame = []byte(": ping\n\n")
 
 type sseSub struct {
 	userID string
@@ -18,15 +24,49 @@ type sseSub struct {
 }
 
 type eventHub struct {
-	mu     sync.RWMutex
-	subs   map[*sseSub]struct{}
-	closed bool
+	mu          sync.RWMutex
+	subs        map[*sseSub]struct{}
+	byUser      map[string]map[*sseSub]struct{}
+	pingStarted bool
+	done        chan struct{}
+	closed      bool
+
+	aclMu     sync.RWMutex
+	aclDB     *sql.DB
+	repoUsers map[string]map[string]bool
+	treeUsers map[string]map[string]bool
+	nodeUsers map[string]map[string]bool
 }
 
 func newEventHub() *eventHub {
 	return &eventHub{
-		subs: map[*sseSub]struct{}{},
+		subs:      map[*sseSub]struct{}{},
+		byUser:    map[string]map[*sseSub]struct{}{},
+		done:      make(chan struct{}),
+		repoUsers: map[string]map[string]bool{},
+		treeUsers: map[string]map[string]bool{},
+		nodeUsers: map[string]map[string]bool{},
 	}
+}
+
+func (h *eventHub) startHeartbeatLocked() {
+	if h.pingStarted || h.closed {
+		return
+	}
+	h.pingStarted = true
+	done := h.done
+	go func() {
+		t := time.NewTicker(ssePingInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				h.broadcastFrame(ssePingFrame, nil)
+			}
+		}
+	}()
 }
 
 func (h *eventHub) hasSubscribers() bool {
@@ -44,11 +84,27 @@ func (h *eventHub) subscribe(userID string) (*sseSub, bool) {
 	if h.closed {
 		return nil, false
 	}
+	if h.subs == nil {
+		h.subs = map[*sseSub]struct{}{}
+	}
+	if h.byUser == nil {
+		h.byUser = map[string]map[*sseSub]struct{}{}
+	}
+	if h.done == nil {
+		h.done = make(chan struct{})
+	}
+	h.startHeartbeatLocked()
 	sub := &sseSub{
 		userID: userID,
 		ch:     make(chan []byte, 64),
 	}
 	h.subs[sub] = struct{}{}
+	uSet := h.byUser[userID]
+	if uSet == nil {
+		uSet = map[*sseSub]struct{}{}
+		h.byUser[userID] = uSet
+	}
+	uSet[sub] = struct{}{}
 	return sub, true
 }
 
@@ -56,6 +112,12 @@ func (h *eventHub) unsubscribe(sub *sseSub) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.subs, sub)
+	if uSet := h.byUser[sub.userID]; uSet != nil {
+		delete(uSet, sub)
+		if len(uSet) == 0 {
+			delete(h.byUser, sub.userID)
+		}
+	}
 }
 
 func (h *eventHub) closeAll() {
@@ -65,15 +127,88 @@ func (h *eventHub) closeAll() {
 		return
 	}
 	h.closed = true
+	if h.done != nil {
+		close(h.done)
+	}
 	for sub := range h.subs {
 		close(sub.ch)
 		delete(h.subs, sub)
+	}
+	clear(h.byUser)
+}
+
+func (h *eventHub) clearACLCache() {
+	if h == nil {
+		return
+	}
+	h.aclMu.Lock()
+	clear(h.repoUsers)
+	clear(h.treeUsers)
+	clear(h.nodeUsers)
+	h.aclMu.Unlock()
+}
+
+func (h *eventHub) invalidateRepoACL(repoID string) {
+	if h == nil {
+		return
+	}
+	if repoID == "" {
+		h.clearACLCache()
+		return
+	}
+	prefix := repoID + "\x00"
+	h.aclMu.Lock()
+	delete(h.repoUsers, repoID)
+	delete(h.treeUsers, repoID)
+	for k := range h.nodeUsers {
+		if strings.HasPrefix(k, prefix) {
+			delete(h.nodeUsers, k)
+		}
+	}
+	h.aclMu.Unlock()
+}
+
+func (h *eventHub) ensureACLDBLocked(db *sql.DB) {
+	if h.aclDB != db {
+		h.aclDB = db
+		h.repoUsers = map[string]map[string]bool{}
+		h.treeUsers = map[string]map[string]bool{}
+		h.nodeUsers = map[string]map[string]bool{}
 	}
 }
 
 // publish broadcasts an unscoped global event (such as after backup hot restore) to all active subscribers.
 func (h *eventHub) publish(v any) {
 	h.publishTo(v, nil)
+}
+
+func (h *eventHub) broadcastFrame(frame []byte, allowedUsers map[string]bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.closed || len(h.subs) == 0 {
+		return
+	}
+	if allowedUsers == nil {
+		for sub := range h.subs {
+			select {
+			case sub.ch <- frame:
+			default:
+			}
+		}
+		return
+	}
+	for uid, ok := range allowedUsers {
+		if !ok {
+			continue
+		}
+		for sub := range h.byUser[uid] {
+			select {
+			case sub.ch <- frame:
+			default:
+				// Slow consumer: drop rather than stall writers
+			}
+		}
+	}
 }
 
 // publishTo delivers v only to subscribers whose userID is in allowedUsers (or all subscribers when allowedUsers == nil).
@@ -88,47 +223,84 @@ func (h *eventHub) publishTo(v any, allowedUsers map[string]bool) {
 	if err != nil {
 		return
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.closed {
-		return
+	frame := make([]byte, 0, len(b)+8)
+	frame = append(frame, "data: "...)
+	frame = append(frame, b...)
+	frame = append(frame, '\n', '\n')
+	h.broadcastFrame(frame, allowedUsers)
+}
+
+func cloneBoolSet(src map[string]bool) map[string]bool {
+	if src == nil {
+		return nil
 	}
-	for sub := range h.subs {
-		if allowedUsers != nil && !allowedUsers[sub.userID] {
-			continue
-		}
-		select {
-		case sub.ch <- b:
-		default:
-			// Slow consumer: drop rather than stall writers
-		}
+	dst := make(map[string]bool, len(src))
+	for k, v := range src {
+		dst[k] = v
 	}
+	return dst
 }
 
 func (s *Server) allowedRepoEventUsers(repoID string) map[string]bool {
 	if s.db == nil || repoID == "" {
 		return nil
 	}
+	ro := s.roDB()
+	if s.events != nil {
+		s.events.aclMu.RLock()
+		if s.events.aclDB == ro {
+			if hit, ok := s.events.repoUsers[repoID]; ok {
+				cp := cloneBoolSet(hit)
+				s.events.aclMu.RUnlock()
+				return cp
+			}
+		}
+		s.events.aclMu.RUnlock()
+	}
+
 	out := map[string]bool{}
-	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+	_ = scanRows(ro, func(rows *sql.Rows) error {
 		var uid string
 		if err := rows.Scan(&uid); err == nil && uid != "" {
 			out[uid] = true
 		}
 		return nil
-	}, `SELECT owner_id FROM repos WHERE id = ?
+	}, `SELECT owner_id FROM repos WHERE id = ? AND deleted_at IS NULL
 UNION
 SELECT rm.user_id FROM repo_members rm JOIN repos r ON r.id = rm.repo_id WHERE rm.repo_id = ? AND r.deleted_at IS NULL`,
 		repoID, repoID)
+
+	if s.events != nil {
+		s.events.aclMu.Lock()
+		s.events.ensureACLDBLocked(ro)
+		s.events.repoUsers[repoID] = cloneBoolSet(out)
+		s.events.aclMu.Unlock()
+	}
 	return out
 }
 
 func (s *Server) allowedTreeEventUsers(repoID string) map[string]bool {
+	if s.db == nil || repoID == "" {
+		return nil
+	}
+	ro := s.roDB()
+	if s.events != nil {
+		s.events.aclMu.RLock()
+		if s.events.aclDB == ro {
+			if hit, ok := s.events.treeUsers[repoID]; ok {
+				cp := cloneBoolSet(hit)
+				s.events.aclMu.RUnlock()
+				return cp
+			}
+		}
+		s.events.aclMu.RUnlock()
+	}
+
 	out := s.allowedRepoEventUsers(repoID)
 	if out == nil {
 		return nil
 	}
-	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+	_ = scanRows(ro, func(rows *sql.Rows) error {
 		var uid string
 		if err := rows.Scan(&uid); err == nil && uid != "" {
 			out[uid] = true
@@ -139,15 +311,42 @@ FROM node_members nm
 JOIN nodes n ON n.id = nm.node_id
 JOIN repos r ON r.id = n.repo_id
 WHERE n.repo_id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, repoID)
+
+	if s.events != nil {
+		s.events.aclMu.Lock()
+		s.events.ensureACLDBLocked(ro)
+		s.events.treeUsers[repoID] = cloneBoolSet(out)
+		s.events.aclMu.Unlock()
+	}
 	return out
 }
 
 func (s *Server) allowedNodeEventUsers(nodeID, repoID string) map[string]bool {
-	out := s.allowedRepoEventUsers(repoID)
-	if out == nil || nodeID == "" {
-		return out
+	if s.db == nil || repoID == "" {
+		return nil
 	}
-	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+	if nodeID == "" {
+		return s.allowedRepoEventUsers(repoID)
+	}
+	ro := s.roDB()
+	cacheKey := repoID + "\x00" + nodeID
+	if s.events != nil {
+		s.events.aclMu.RLock()
+		if s.events.aclDB == ro {
+			if hit, ok := s.events.nodeUsers[cacheKey]; ok {
+				cp := cloneBoolSet(hit)
+				s.events.aclMu.RUnlock()
+				return cp
+			}
+		}
+		s.events.aclMu.RUnlock()
+	}
+
+	out := s.allowedRepoEventUsers(repoID)
+	if out == nil {
+		return nil
+	}
+	_ = scanRows(ro, func(rows *sql.Rows) error {
 		var uid string
 		if err := rows.Scan(&uid); err == nil && uid != "" {
 			out[uid] = true
@@ -164,6 +363,16 @@ SELECT DISTINCT nm.user_id
 FROM anc
 JOIN node_members nm ON nm.node_id = anc.id
 WHERE anc.depth = 0 OR nm.include_subtree = 1 OR (anc.depth = 1 AND anc.typ = 'record_doc')`, nodeID)
+
+	if s.events != nil {
+		s.events.aclMu.Lock()
+		s.events.ensureACLDBLocked(ro)
+		if len(s.events.nodeUsers) >= maxCachedNodeACLs {
+			clear(s.events.nodeUsers)
+		}
+		s.events.nodeUsers[cacheKey] = cloneBoolSet(out)
+		s.events.aclMu.Unlock()
+	}
 	return out
 }
 
@@ -205,6 +414,7 @@ type recordDocEvent struct {
 }
 
 func (s *Server) emitTreeChanged(repoID, clientID string) {
+	s.invalidateRepoCaches(repoID)
 	if s.events == nil || repoID == "" || !s.events.hasSubscribers() {
 		return
 	}
@@ -231,7 +441,32 @@ func (s *Server) emitDocUpdated(docID, repoID, title string, updatedAt, rev int6
 }
 
 func (s *Server) emitTableOps(tableID, repoID string, rev int64, batchID, clientID string, ops []tableOp, recDoc *recordDocEvent) {
-	if s.events == nil || tableID == "" {
+	if recDoc != nil {
+		s.invalidateRepoCaches(repoID)
+	} else {
+		for i := range ops {
+			if ops[i].Op == "record.delete" {
+				s.invalidateRepoCaches(repoID)
+				break
+			}
+		}
+	}
+	if s.events == nil || tableID == "" || !s.events.hasSubscribers() {
+		return
+	}
+	if len(ops) > maxTableInlineOps {
+		evt := map[string]any{
+			"type":      "table.resync",
+			"table_id":  tableID,
+			"repo_id":   repoID,
+			"rev":       rev,
+			"batch_id":  batchID,
+			"client_id": clientID,
+		}
+		if recDoc != nil {
+			evt["record_doc"] = recDoc
+		}
+		s.publishNodeEvent(tableID, repoID, evt)
 		return
 	}
 	if ops == nil {
@@ -282,25 +517,17 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ticker := time.NewTicker(ssePingInterval)
-	defer ticker.Stop()
-
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-s.stop:
 			return
-		case <-ticker.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
-			}
-			_ = rc.Flush()
-		case msg, open := <-sub.ch:
+		case frame, open := <-sub.ch:
 			if !open {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", msg); err != nil {
+			if _, err := w.Write(frame); err != nil {
 				return
 			}
 			_ = rc.Flush()

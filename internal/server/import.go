@@ -56,9 +56,21 @@ var mdExts = map[string]bool{".md": true, ".markdown": true, ".mdown": true, ".m
 func isMarkdownName(p string) bool { return mdExts[strings.ToLower(path.Ext(p))] }
 
 type importFile struct {
-	path string // slash-separated, relative, cleaned
-	md   string // markdown files: decoded content
-	open func() (io.ReadCloser, error)
+	path   string // slash-separated, relative, cleaned
+	md     string // markdown files: decoded content (when uploaded directly)
+	mdOpen func() (string, error)
+	open   func() (io.ReadCloser, error)
+}
+
+func (f *importFile) readMD() (string, error) {
+	if f.mdOpen != nil {
+		s, err := f.mdOpen()
+		f.mdOpen = nil
+		return s, err
+	}
+	md := f.md
+	f.md = ""
+	return md, nil
 }
 
 type importSet struct {
@@ -257,13 +269,33 @@ func (set *importSet) addZip(name string, limit int64) error {
 			continue
 		}
 		if isMarkdownName(p) {
-			rc, err := f.Open()
-			if err != nil {
-				return &importError{400, "zip 文件损坏：" + p}
+			if f.UncompressedSize64 > importMaxDocBytes {
+				return &importError{http.StatusRequestEntityTooLarge, fmt.Sprintf("「%s」超过 %dMB", p, importMaxDocBytes>>20)}
 			}
-			err = set.addMarkdown(p, rc)
-			rc.Close()
-			if err != nil {
+			set.mdBytes += int(f.UncompressedSize64)
+			if set.mdBytes > importMaxMDBytes {
+				return &importError{http.StatusRequestEntityTooLarge, fmt.Sprintf("Markdown 总量超过 %dMB", importMaxMDBytes>>20)}
+			}
+			zf := f
+			zp := p
+			if err := set.add(&importFile{
+				path: zp,
+				mdOpen: func() (string, error) {
+					rc, err := zf.Open()
+					if err != nil {
+						return "", &importError{400, "zip 文件损坏：" + zp}
+					}
+					data, rerr := io.ReadAll(io.LimitReader(rc, importMaxDocBytes+1))
+					rc.Close()
+					if rerr != nil {
+						return "", &importError{400, "zip 文件损坏：" + zp}
+					}
+					if len(data) > importMaxDocBytes {
+						return "", &importError{http.StatusRequestEntityTooLarge, fmt.Sprintf("「%s」超过 %dMB", zp, importMaxDocBytes>>20)}
+					}
+					return decodeText(data), nil
+				},
+			}); err != nil {
 				return err
 			}
 			continue
@@ -1324,7 +1356,12 @@ func (s *Server) importCairnArchive(
 		case "doc":
 			rawMD := ""
 			if f := rw.lookup(mn.Path); f != nil {
-				rawMD = stripFrontMatterOnly(f.md)
+				loadedMD, lerr := f.readMD()
+				if lerr != nil {
+					writeError(w, lerr, r)
+					return
+				}
+				rawMD = stripFrontMatterOnly(loadedMD)
 			}
 			rawMD = remapTableEmbedsInMarkdown(rawMD, nodeIDMap, viewIDMap)
 			fromPath := mn.Path
@@ -1401,6 +1438,7 @@ func (s *Server) importCairnArchive(
 			}
 
 			remappedRecords := make([]Record, 0, len(sc.Records))
+			recIdxByID := make(map[string]int, len(sc.Records))
 			for _, rec := range sc.Records {
 				var mappedDocID string
 				if rec.DocID != "" {
@@ -1470,6 +1508,7 @@ func (s *Server) importCairnArchive(
 				}
 				encData, _ := json.Marshal(newData)
 				nr.Data = encData
+				recIdxByID[nr.ID] = len(remappedRecords)
 				remappedRecords = append(remappedRecords, nr)
 			}
 
@@ -1492,11 +1531,9 @@ func (s *Server) importCairnArchive(
 					properties: rd.Properties,
 					md:         rdMD,
 				})
-				// Ensure corresponding record has DocID bound even if sidecar record lacked it
-				for i := range remappedRecords {
-					if remappedRecords[i].ID == newRecID && remappedRecords[i].DocID == "" {
-						remappedRecords[i].DocID = newDocID
-					}
+				// Ensure corresponding record has DocID bound in O(1) even if sidecar record lacked it
+				if idx, ok := recIdxByID[newRecID]; ok && remappedRecords[idx].DocID == "" {
+					remappedRecords[idx].DocID = newDocID
 				}
 			}
 
@@ -1507,38 +1544,52 @@ func (s *Server) importCairnArchive(
 				records:           remappedRecords,
 				recordDocs:        remappedRecDocs,
 			}
+			delete(set.cairnTables, mn.ID)
 		}
 	}
 
 	repoIconResolved := rw.resolveIconRef("", manifest.Icon)
 
-	// Order manifest nodes topologically so parents always exist before children (satisfying FK).
+	// Order manifest nodes topologically in O(N) via parent->children adjacency DFS so parents always exist before children.
 	ordered := make([]cairnManifestNode, 0, len(manifest.Nodes))
-	inManifest := map[string]bool{}
+	inManifest := make(map[string]bool, len(manifest.Nodes))
 	for _, mn := range manifest.Nodes {
 		inManifest[mn.ID] = true
 	}
-	placed := map[string]bool{}
-	for len(ordered) < len(manifest.Nodes) {
-		progressed := false
-		for _, mn := range manifest.Nodes {
-			if placed[mn.ID] {
-				continue
-			}
-			if mn.ParentID == nil || !inManifest[*mn.ParentID] || placed[*mn.ParentID] {
-				placed[mn.ID] = true
-				ordered = append(ordered, mn)
-				progressed = true
+	childrenByParent := make(map[string][]int, len(manifest.Nodes))
+	rootsIdx := make([]int, 0, len(manifest.Nodes))
+	for i, mn := range manifest.Nodes {
+		if mn.ParentID == nil || !inManifest[*mn.ParentID] {
+			rootsIdx = append(rootsIdx, i)
+		} else {
+			childrenByParent[*mn.ParentID] = append(childrenByParent[*mn.ParentID], i)
+		}
+	}
+	placed := make(map[string]bool, len(manifest.Nodes))
+	var visitIdx func(idx int, clearParent bool)
+	visitIdx = func(idx int, clearParent bool) {
+		mn := manifest.Nodes[idx]
+		if placed[mn.ID] {
+			return
+		}
+		placed[mn.ID] = true
+		if clearParent {
+			mn.ParentID = nil
+		}
+		ordered = append(ordered, mn)
+		for _, childIdx := range childrenByParent[mn.ID] {
+			if !placed[manifest.Nodes[childIdx].ID] {
+				visitIdx(childIdx, false)
 			}
 		}
-		if !progressed {
-			for _, mn := range manifest.Nodes {
-				if !placed[mn.ID] {
-					cp := mn
-					cp.ParentID = nil
-					placed[mn.ID] = true
-					ordered = append(ordered, cp)
-				}
+	}
+	for _, rIdx := range rootsIdx {
+		visitIdx(rIdx, false)
+	}
+	if len(ordered) < len(manifest.Nodes) {
+		for i, mn := range manifest.Nodes {
+			if !placed[mn.ID] {
+				visitIdx(i, true)
 			}
 		}
 	}
@@ -1564,6 +1615,57 @@ func (s *Server) importCairnArchive(
 		var minPinSort float64
 		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins WHERE user_id = ?`, userID).Scan(&minPinSort)
 		pinIdx := 0
+
+		stmtInsNode, err := tx.Prepare(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsNode.Close()
+
+		stmtInsDoc, err := tx.Prepare(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsDoc.Close()
+
+		stmtInsPin, err := tx.Prepare(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
+ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsPin.Close()
+
+		stmtInsField, err := tx.Prepare(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES(?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsField.Close()
+
+		stmtInsView, err := tx.Prepare(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES(?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsView.Close()
+
+		stmtInsRecDocNode, err := tx.Prepare(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, rev, created_at, updated_at)
+VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsRecDocNode.Close()
+
+		stmtInsRecDocContent, err := tx.Prepare(`INSERT INTO doc_contents(node_id, markdown, rev, updated_at) VALUES(?, ?, 1, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsRecDocContent.Close()
+
+		stmtInsRec, err := tx.Prepare(`INSERT INTO bt_records(id, table_node_id, doc_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsRec.Close()
 
 		for idx, mn := range ordered {
 			newNID := nodeIDMap[mn.ID]
@@ -1601,8 +1703,7 @@ func (s *Server) importCairnArchive(
 				CreatedAt: t,
 				UpdatedAt: t,
 			}
-			if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := stmtInsNode.Exec(
 				n.ID, n.RepoID, n.ParentID, n.Type, n.Title, n.Icon, propsJSON, n.Sort, n.CreatedAt, n.UpdatedAt); err != nil {
 				return err
 			}
@@ -1617,8 +1718,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 				if ps == 0 {
 					ps = minPinSort - float64(1000-pinIdx)
 				}
-				if _, err := tx.Exec(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
-ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID, ps, t); err != nil {
+				if _, err := stmtInsPin.Exec(userID, n.ID, ps, t); err != nil {
 					return err
 				}
 			}
@@ -1626,8 +1726,8 @@ ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID,
 			switch mn.Type {
 			case "doc":
 				pd := prepDocs[newNID]
-				if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`,
-					n.ID, pd.md, t); err != nil {
+				delete(prepDocs, newNID)
+				if _, err := stmtInsDoc.Exec(n.ID, pd.md, t); err != nil {
 					return err
 				}
 				if err := indexDoc(tx, n.ID, n.Title, pd.md, t); err != nil {
@@ -1641,6 +1741,7 @@ ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID,
 
 			case "table":
 				pt, hasSidecar := prepTables[newNID]
+				delete(prepTables, newNID)
 				if !hasSidecar {
 					if err := initTable(tx, n.ID, t); err != nil {
 						return err
@@ -1652,8 +1753,7 @@ ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID,
 						}
 					}
 					for _, f := range pt.fields {
-						if _, err := tx.Exec(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES(?,?,?,?,?,?)`,
-							f.ID, n.ID, f.Name, f.Type, string(f.Options), f.Sort); err != nil {
+						if _, err := stmtInsField.Exec(f.ID, n.ID, f.Name, f.Type, string(f.Options), f.Sort); err != nil {
 							return err
 						}
 					}
@@ -1661,8 +1761,7 @@ ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID,
 						if !viewTypes[v.Type] {
 							v.Type = "grid"
 						}
-						if _, err := tx.Exec(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES(?,?,?,?,?,?)`,
-							v.ID, n.ID, v.Name, v.Type, string(v.Config), v.Sort); err != nil {
+						if _, err := stmtInsView.Exec(v.ID, n.ID, v.Name, v.Type, string(v.Config), v.Sort); err != nil {
 							return err
 						}
 					}
@@ -1675,8 +1774,7 @@ ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, userID, n.ID,
 							}
 						}
 						parentTbl := n.ID
-						if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, rev, created_at, updated_at)
-VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`,
+						if _, err := stmtInsRecDocNode.Exec(
 							rd.newDocID, n.RepoID, &parentTbl, rd.title, rd.icon, rdPropsJSON, t, t); err != nil {
 							return err
 						}
@@ -1685,8 +1783,7 @@ VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`,
 								return err
 							}
 						}
-						if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, rev, updated_at) VALUES(?, ?, 1, ?)`,
-							rd.newDocID, rd.md, t); err != nil {
+						if _, err := stmtInsRecDocContent.Exec(rd.newDocID, rd.md, t); err != nil {
 							return err
 						}
 						if err := indexDoc(tx, rd.newDocID, rd.title, rd.md, t); err != nil {
@@ -1706,14 +1803,13 @@ VALUES(?, ?, ?, 'record_doc', ?, ?, ?, 0, 1, ?, ?)`,
 							cp := rec.DocID
 							docIDPtr = &cp
 						}
-						if _, err := tx.Exec(`INSERT INTO bt_records(id, table_node_id, doc_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+						if _, err := stmtInsRec.Exec(
 							rec.ID, n.ID, docIDPtr, rec.Seq, string(rec.Data), rec.Sort, ct, ut); err != nil {
 							return err
 						}
 					}
 				}
-				if _, err := tx.Exec(`INSERT INTO docs_fts(node_id, repo_id, title_seg, body_seg, body_raw) VALUES(?,?,?,'','')`,
-					n.ID, n.RepoID, tokenizeForFTS(n.Title)); err != nil {
+				if err := upsertDocFTS(tx, n.ID, tokenizeForFTS(n.Title), ""); err != nil {
 					return err
 				}
 				if err := indexTableRecords(tx, n.ID); err != nil {
@@ -1851,9 +1947,14 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 
 	// Rewrite first: attachments & vector SVG extractions are stored outside the transaction
 	rw := newImportRewriter(s, cur.ID, set, docs, repoID, limit)
-	contents := map[*importNode]string{}
+	contents := make(map[*importNode]string, len(docs))
 	for f, n := range docs {
-		fm, md, hasFM := parseFrontMatter(f.md)
+		rawMD, lerr := f.readMD()
+		if lerr != nil {
+			fail(lerr)
+			return
+		}
+		fm, md, hasFM := parseFrontMatter(rawMD)
 		if hasFM {
 			if fm.Title != "" {
 				n.title = fm.Title
@@ -1890,6 +1991,26 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 		_ = tx.QueryRow(`SELECT COALESCE(MIN(sort), 1) FROM pins WHERE user_id = ?`, cur.ID).Scan(&minPinSort)
 		pinSeq := 0
 
+		stmtInsNode, err := tx.Prepare(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsNode.Close()
+
+		stmtInsDoc, err := tx.Prepare(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsDoc.Close()
+
+		stmtInsPin, err := tx.Prepare(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
+ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`)
+		if err != nil {
+			return err
+		}
+		defer stmtInsPin.Close()
+
 		var insert func(parent *string, list []*importNode, base float64) error
 		insert = func(parent *string, list []*importNode, base float64) error {
 			for i, in := range list {
@@ -1911,8 +2032,7 @@ func (s *Server) importDocs(w http.ResponseWriter, r *http.Request) {
 					CreatedAt: t,
 					UpdatedAt: t,
 				}
-				if _, err := tx.Exec(`INSERT INTO nodes(id, repo_id, parent_id, type, title, icon, properties, sort, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				if _, err := stmtInsNode.Exec(
 					n.ID, n.RepoID, n.ParentID, n.Type, n.Title, n.Icon, propsJSON, n.Sort, n.CreatedAt, n.UpdatedAt); err != nil {
 					return err
 				}
@@ -1923,13 +2043,13 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 				}
 				if in.pinned {
 					pinSeq++
-					if _, err := tx.Exec(`INSERT INTO pins(user_id, node_id, sort, created_at) VALUES(?,?,?,?)
-ON CONFLICT(user_id, node_id) DO UPDATE SET sort = excluded.sort`, cur.ID, n.ID, minPinSort-float64(pinSeq), t); err != nil {
+					if _, err := stmtInsPin.Exec(cur.ID, n.ID, minPinSort-float64(pinSeq), t); err != nil {
 						return err
 					}
 				}
 				md := contents[in]
-				if _, err := tx.Exec(`INSERT INTO doc_contents(node_id, markdown, updated_at) VALUES(?,?,?)`, n.ID, md, t); err != nil {
+				delete(contents, in)
+				if _, err := stmtInsDoc.Exec(n.ID, md, t); err != nil {
 					return err
 				}
 				if err := indexDoc(tx, n.ID, n.Title, md, t); err != nil {

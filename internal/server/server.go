@@ -30,7 +30,7 @@ type Config struct {
 	// the draw.io webapp, which is then served from /drawio/.
 	DrawioURL string
 	DrawioDir string
-	// Excalidraw assets (fonts): either a CDN/base URL or a local directory served from /excalidraw-assets/.
+	// Excalidraw assets (fonts/CDN): either a CDN/base URL or a local directory served from /excalidraw-assets/.
 	ExcalidrawURL string
 	ExcalidrawDir string
 }
@@ -42,6 +42,7 @@ type Server struct {
 	readDB              *sql.DB      // concurrent read-only WAL pool (query_only=1)
 	filesDir            string
 	static              fs.FS
+	cachedCSP           string
 	authMu              sync.RWMutex
 	secret              []byte
 	defaultAdminUser    string
@@ -50,6 +51,9 @@ type Server struct {
 	pwFingerprint       []byte                 // kept for bare unit-test Server instances
 	storedHash          string                 // kept for bare unit-test Server instances
 	pwVerified          atomic.Pointer[[]byte] // kept for bare unit-test Server instances
+	sessionCache        shardedSessionCache
+	mcpGrantCache       shardedMCPGrantCache
+	treeCache           repoTreeCache
 	limiter             *loginLimiter
 	formLimiter         *formRateLimiter
 	challenges          *challengeStore
@@ -92,6 +96,7 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 		stop:        make(chan struct{}),
 		indexDone:   make(chan struct{}),
 	}
+	s.cachedCSP = s.buildPageCSP()
 	if err := s.initAuth(); err != nil {
 		closeBoth()
 		return nil, err
@@ -128,17 +133,45 @@ func New(cfg Config, static fs.FS) (*Server, error) {
 	return s, nil
 }
 
+func (s *Server) clearAllCaches() {
+	if s == nil {
+		return
+	}
+	s.sessionCache.clear()
+	s.mcpGrantCache.clear()
+	s.treeCache.clear()
+	if s.events != nil {
+		s.events.clearACLCache()
+	}
+}
+
+func (s *Server) invalidateRepoCaches(repoID string) {
+	if s == nil {
+		return
+	}
+	s.treeCache.invalidate(repoID)
+	if s.events != nil {
+		s.events.invalidateRepoACL(repoID)
+	}
+}
+
 func (s *Server) Close() error {
 	close(s.stop)
 	if s.events != nil {
 		s.events.closeAll()
 	}
 	s.workers.Wait()
+	if s.db != nil {
+		s.flushSessionTouches()
+		s.flushMCPTouches()
+		_, _ = s.db.Exec(`PRAGMA optimize`)
+	}
 	var err1, err2 error
 	if s.readDB != nil {
 		err1 = s.readDB.Close()
 	}
 	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 		err2 = s.db.Close()
 	}
 	return cmp.Or(err1, err2)
@@ -185,7 +218,7 @@ func (s *Server) requireSysAdminNoOuterDBLock(h http.HandlerFunc) http.Handler {
 func (s *Server) withDBReadLock(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/events", "/api/backup/run", "/api/backup/restore":
+		case "/api/events", "/api/backup/run", "/api/backup/restore", "/api/auth/login":
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -270,6 +303,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/tables", a(s.listTables))
 	mux.Handle("GET /api/tables/{id}", a(s.getTable))
+	mux.Handle("GET /api/tables/{id}/export", a(s.exportTable))
 	mux.Handle("POST /api/tables/{id}/ops", a(s.tableOps))
 	mux.Handle("POST /api/tables/{id}/query", a(s.queryTableHandler))
 	mux.Handle("GET /api/tables/{id}/records/{rid}/history", a(s.recordHistory))
@@ -408,32 +442,46 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	serveStaticFile(w, r, s.static, "index.html")
 }
 
-// pageCSP is the policy of the app page. Documents render user-written markdown, SVG and
-// diagrams, so this is the backstop should a sanitiser ever miss something: scripts only
-// from this origin (never inline; plus the Cloudflare Web Analytics beacon), no plugins,
-// no foreign frames except the draw.io editor.
-// Images and media may come from anywhere, since documents embed external pictures.
+// pageCSP returns the pre-computed Content-Security-Policy for the SPA & share/form HTML pages.
 func (s *Server) pageCSP() string {
+	if s.cachedCSP != "" {
+		return s.cachedCSP
+	}
+	return s.buildPageCSP()
+}
+
+func (s *Server) buildPageCSP() string {
 	frames := "'self' blob:"
 	if s.cfg.DrawioDir == "" {
 		drawio := s.cfg.DrawioURL
 		if drawio == "" {
 			drawio = "https://embed.diagrams.net/"
 		}
-		if u, err := url.Parse(drawio); err == nil && u.Host != "" {
+		if u, err := url.Parse(drawio); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
 			frames += " " + u.Scheme + "://" + u.Host
 		}
 	}
+
+	cdnOrigins := "https://esm.sh https://cdn.jsdelivr.net"
+	if s.cfg.ExcalidrawDir == "" && s.cfg.ExcalidrawURL != "" {
+		if u, err := url.Parse(s.cfg.ExcalidrawURL); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+			orig := u.Scheme + "://" + u.Host
+			if orig != "https://esm.sh" && orig != "https://cdn.jsdelivr.net" {
+				cdnOrigins += " " + orig
+			}
+		}
+	}
+
 	return strings.Join([]string{
 		"default-src 'self'",
-		// Cloudflare Web Analytics: injected by the proxy when the site sits behind Cloudflare
-		"script-src 'self' 'wasm-unsafe-eval' blob: https://static.cloudflareinsights.com",
-		"style-src 'self' 'unsafe-inline'",
+		// Cloudflare Web Analytics + on-demand Excalidraw ESM CDN modules
+		"script-src 'self' 'wasm-unsafe-eval' blob: https://static.cloudflareinsights.com " + cdnOrigins,
+		"style-src 'self' 'unsafe-inline' " + cdnOrigins,
 		"img-src 'self' data: blob: https: http:",
 		"media-src 'self' data: blob: https: http:",
-		// esm.sh & jsdelivr: Excalidraw assets and Chinese handwriting font chunks
-		"font-src 'self' data: https://esm.sh https://cdn.jsdelivr.net",
-		"connect-src 'self' data: blob: https://cloudflareinsights.com https://cdn.jsdelivr.net",
+		// esm.sh & jsdelivr (+ custom ExcalidrawURL): Excalidraw assets and handwriting font chunks
+		"font-src 'self' data: " + cdnOrigins,
+		"connect-src 'self' data: blob: https://cloudflareinsights.com " + cdnOrigins,
 		"worker-src 'self' blob:",
 		"frame-src " + frames,
 		"object-src 'none'",
@@ -468,29 +516,63 @@ func (s *Server) clientConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) runDBMaintenance() {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.db == nil {
+		return
+	}
+
+	s.flushSessionTouches()
+	s.flushMCPTouches()
+
+	if s.cfg.TrashDays > 0 {
+		n, err := s.purgeExpiredTrash(time.Duration(s.cfg.TrashDays) * 24 * time.Hour)
+		if err != nil {
+			log.Printf("trash cleanup: %v", err)
+		} else if n > 0 {
+			log.Printf("trash cleanup: purged %d items", n)
+		}
+	} else {
+		// Even when trash auto-purge is disabled (TrashDays == 0), bound bt_record_history growth.
+		historyCutoff := time.Now().Add(-30 * 24 * time.Hour).UnixMilli()
+		_ = s.withTx(func(tx *sql.Tx) error {
+			return purgeDeletedRecordHistory(tx, historyCutoff)
+		})
+	}
+
+	nowMs := now()
+	batchCutoff := time.Now().Add(-7 * 24 * time.Hour).UnixMilli()
+	auditCutoff := time.Now().Add(-90 * 24 * time.Hour).UnixMilli()
+	_ = s.withTx(func(tx *sql.Tx) error {
+		_, _ = tx.Exec(`DELETE FROM applied_batches WHERE created_at < ?`, batchCutoff)
+		_, _ = tx.Exec(`DELETE FROM audit_logs WHERE created_at < ?`, auditCutoff)
+		_, _ = tx.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowMs)
+		_, _ = tx.Exec(`DELETE FROM mcp_oauth_codes WHERE expires_at <= ?`, nowMs)
+		return nil
+	})
+	_, _ = s.db.Exec(`PRAGMA optimize`)
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+}
+
 func (s *Server) housekeeping() {
-	t := time.NewTicker(6 * time.Hour)
-	defer t.Stop()
+	maintTicker := time.NewTicker(6 * time.Hour)
+	touchTicker := time.NewTicker(60 * time.Second)
+	defer maintTicker.Stop()
+	defer touchTicker.Stop()
+
+	s.runDBMaintenance()
 	for {
 		select {
 		case <-s.stop:
 			return
-		default:
-		}
-		if s.cfg.TrashDays > 0 {
+		case <-touchTicker.C:
 			s.dbMu.RLock()
-			n, err := s.purgeExpiredTrash(time.Duration(s.cfg.TrashDays) * 24 * time.Hour)
+			s.flushSessionTouches()
+			s.flushMCPTouches()
 			s.dbMu.RUnlock()
-			if err != nil {
-				log.Printf("trash cleanup: %v", err)
-			} else if n > 0 {
-				log.Printf("trash cleanup: purged %d items", n)
-			}
-		}
-		select {
-		case <-s.stop:
-			return
-		case <-t.C:
+		case <-maintTicker.C:
+			s.runDBMaintenance()
 		}
 	}
 }

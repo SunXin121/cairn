@@ -6,6 +6,8 @@ services:
     container_name: cairn
     restart: unless-stopped
     environment:
+      GOMEMLIMIT: ${QINGJIAN_GOMEMLIMIT:-192MiB}
+      GOGC: ${QINGJIAN_GOGC:-75}
       QINGJIAN_ADMIN_PASSWORD: ${QINGJIAN_ADMIN_PASSWORD:?请在 .env 中设置 QINGJIAN_ADMIN_PASSWORD}
       QINGJIAN_MAX_UPLOAD_MB: ${QINGJIAN_MAX_UPLOAD_MB:-100}
       # 放在 Nginx / Caddy 等反向代理后面时设为 1；直接对外暴露时保持为空

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -116,7 +116,7 @@ func (s *Server) storeUploadForUser(src io.Reader, name, contentType string, lim
 	n, _ := io.ReadFull(src, head)
 	head = head[:n]
 	h.Write(head)
-	tmp.Write(head)
+	_, _ = tmp.Write(head)
 	size, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(src, limit-int64(n)+1))
 	size += int64(n)
 	if err != nil {
@@ -132,17 +132,6 @@ func (s *Server) storeUploadForUser(src io.Reader, name, contentType string, lim
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	dst := s.blobPath(sum)
-	// held until the attachment row exists so cleanup can't remove the blob in between
-	s.blobMu.Lock()
-	defer s.blobMu.Unlock()
-	if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmp.Name(), dst); err != nil {
-			return nil, err
-		}
-	}
 
 	name = sanitizeName(name)
 	mt := strings.TrimSpace(strings.Split(contentType, ";")[0])
@@ -159,10 +148,27 @@ func (s *Server) storeUploadForUser(src io.Reader, name, contentType string, lim
 		uid := strings.TrimSpace(uploaderID)
 		upPtr = &uid
 	}
-	if _, err := s.db.Exec(`INSERT INTO attachments(id, sha256, name, mime, size, uploader_id, created_at) VALUES(?,?,?,?,?,?,?)`,
-		att.ID, att.SHA256, att.Name, att.Mime, att.Size, upPtr, att.CreatedAt); err != nil {
-		return nil, err
+
+	// Hold blobMu strictly around blob placement + attachment row registration so orphan GC
+	// cannot unlink dst in between, while streaming upload & hashing run concurrency-free.
+	s.blobMu.Lock()
+	if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			s.blobMu.Unlock()
+			return nil, err
+		}
+		if err := os.Rename(tmp.Name(), dst); err != nil {
+			s.blobMu.Unlock()
+			return nil, err
+		}
 	}
+	_, dbErr := s.db.Exec(`INSERT INTO attachments(id, sha256, name, mime, size, uploader_id, created_at) VALUES(?,?,?,?,?,?,?)`,
+		att.ID, att.SHA256, att.Name, att.Mime, att.Size, upPtr, att.CreatedAt)
+	s.blobMu.Unlock()
+	if dbErr != nil {
+		return nil, dbErr
+	}
+
 	att.URL = fileURL(att.ID, att.Name)
 	return att, nil
 }
@@ -275,13 +281,15 @@ func (s *Server) resolveFileRequestUserID(r *http.Request) string {
 }
 
 // canUserAccessAttachment checks if attachment attID exists and whether userID uploaded it
-// or has viewer+ access to any repo/node/doc/version/record referencing attID.
+// or has viewer+ access to any repo/node/doc/version/record referencing attID using a
+// single SQL EXISTS query on roDB() (with deduplicated node fallback for page-level guests).
 func (s *Server) canUserAccessAttachment(userID, attID string) (exists bool, allowed bool) {
 	if userID == "" || attID == "" {
 		return false, false
 	}
+	ro := s.roDB()
 	var uploaderID sql.NullString
-	err := s.roDB().QueryRow(`SELECT uploader_id FROM attachments WHERE id = ?`, attID).Scan(&uploaderID)
+	err := ro.QueryRow(`SELECT uploader_id FROM attachments WHERE id = ?`, attID).Scan(&uploaderID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false
 	} else if err != nil {
@@ -292,46 +300,72 @@ func (s *Server) canUserAccessAttachment(userID, attID string) (exists bool, all
 	}
 
 	s.flushAttachmentRefsIfDirty()
-	rows, err := s.roDB().Query(`SELECT source_kind, source_id FROM attachment_refs WHERE att_id = ?`, attID)
+
+	// Single-query fast path covering repo owners (even on trashed repos/nodes) and active repo members
+	// across all 5 source kinds ('repo', 'node', 'doc', 'ver', 'rec') without N+1 loops.
+	var repoLevelAllowed int
+	err = ro.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM attachment_refs ar
+  LEFT JOIN repos r_direct ON ar.source_kind = 'repo' AND r_direct.id = ar.source_id
+  LEFT JOIN doc_versions dv ON ar.source_kind = 'ver' AND dv.id = CAST(ar.source_id AS INTEGER)
+  LEFT JOIN bt_records br ON ar.source_kind = 'rec' AND br.id = ar.source_id
+  LEFT JOIN nodes n ON n.id = CASE
+    WHEN ar.source_kind IN ('node', 'doc') THEN ar.source_id
+    WHEN ar.source_kind = 'ver' THEN dv.node_id
+    WHEN ar.source_kind = 'rec' THEN br.table_node_id
+    ELSE NULL
+  END
+  LEFT JOIN repos r_node ON r_node.id = n.repo_id
+  WHERE ar.att_id = ? AND (
+    (r_direct.id IS NOT NULL AND (
+      r_direct.owner_id = ? OR
+      (r_direct.deleted_at IS NULL AND EXISTS(SELECT 1 FROM repo_members rm WHERE rm.repo_id = r_direct.id AND rm.user_id = ?))
+    ))
+    OR
+    (r_node.id IS NOT NULL AND (
+      r_node.owner_id = ? OR
+      (n.deleted_at IS NULL AND r_node.deleted_at IS NULL AND EXISTS(SELECT 1 FROM repo_members rm WHERE rm.repo_id = r_node.id AND rm.user_id = ?))
+    ))
+  )
+)`, attID, userID, userID, userID, userID).Scan(&repoLevelAllowed)
+	if err == nil && repoLevelAllowed == 1 {
+		return true, true
+	}
+
+	// Page-level node_members fallback: only evaluate if userID has any node_members grant at all,
+	// and deduplicate across all 300+ 'ver' / 'rec' rows down to distinct alive node IDs.
+	var hasNodeGrants int
+	if ro.QueryRow(`SELECT EXISTS(SELECT 1 FROM node_members WHERE user_id = ?)`, userID).Scan(&hasNodeGrants) != nil || hasNodeGrants == 0 {
+		return true, false
+	}
+
+	rows, err := ro.Query(`SELECT DISTINCT n.id
+FROM attachment_refs ar
+LEFT JOIN doc_versions dv ON ar.source_kind = 'ver' AND dv.id = CAST(ar.source_id AS INTEGER)
+LEFT JOIN bt_records br ON ar.source_kind = 'rec' AND br.id = ar.source_id
+JOIN nodes n ON n.id = CASE
+  WHEN ar.source_kind IN ('node', 'doc') THEN ar.source_id
+  WHEN ar.source_kind = 'ver' THEN dv.node_id
+  WHEN ar.source_kind = 'rec' THEN br.table_node_id
+  ELSE NULL
+END
+JOIN repos r ON r.id = n.repo_id
+WHERE ar.att_id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, attID)
 	if err != nil {
 		return true, false
 	}
-	type refRow struct{ kind, id string }
-	var refs []refRow
+	var nodeIDs []string
 	for rows.Next() {
-		var rr refRow
-		if rows.Scan(&rr.kind, &rr.id) == nil {
-			refs = append(refs, rr)
+		var nid string
+		if rows.Scan(&nid) == nil && nid != "" {
+			nodeIDs = append(nodeIDs, nid)
 		}
 	}
 	rows.Close()
 
-	for _, rr := range refs {
-		switch rr.kind {
-		case "repo":
-			if s.repoRoleAny(s.roDB(), rr.id, userID).CanRead() {
-				return true, true
-			}
-		case "node", "doc":
-			if s.nodeRoleAny(s.roDB(), rr.id, userID).CanRead() {
-				return true, true
-			}
-		case "ver":
-			if vid, perr := strconv.ParseInt(rr.id, 10, 64); perr == nil {
-				var nodeID string
-				if s.roDB().QueryRow(`SELECT node_id FROM doc_versions WHERE id = ?`, vid).Scan(&nodeID) == nil && nodeID != "" {
-					if s.nodeRoleAny(s.roDB(), nodeID, userID).CanRead() {
-						return true, true
-					}
-				}
-			}
-		case "rec":
-			var tableID string
-			if s.roDB().QueryRow(`SELECT table_node_id FROM bt_records WHERE id = ?`, rr.id).Scan(&tableID) == nil && tableID != "" {
-				if s.nodeRoleAny(s.roDB(), tableID, userID).CanRead() {
-					return true, true
-				}
-			}
+	for _, nid := range nodeIDs {
+		if s.nodeRoleAlive(ro, nid, userID).CanRead() {
+			return true, true
 		}
 	}
 	return true, false
@@ -416,8 +450,170 @@ func collectShareCandidates(r *http.Request) []shareCandidate {
 	return out
 }
 
+// loadSingleRecordEvalTables populates ONLY the target record (and any transitively linked
+// target records across link fields) so restrictShareView can evaluate view filters, hidden
+// columns, formulas, lookups, and rollups in O(1) rows without hydrating 50k-row tables.
+func (s *Server) loadSingleRecordEvalTables(q querier, sh *Share, root *TableData, targetRec Record) (map[string]*TableData, error) {
+	hasLinkField := false
+	hasSelfLink := false
+	for _, f := range root.Fields {
+		if f.Type == "link" {
+			hasLinkField = true
+			if parseOpts(f.Options).Table == root.ID {
+				hasSelfLink = true
+			}
+		}
+	}
+	root.Records = []Record{targetRec}
+	if !hasLinkField {
+		return nil, nil
+	}
+
+	// Collect transitively linked record IDs starting from targetRec via bounded BFS.
+	schemas := map[string]*TableData{root.ID: root}
+	loadedRecs := map[string]map[string]Record{
+		root.ID: {targetRec.ID: targetRec},
+	}
+	type linkWork struct {
+		tableID string
+		rec     Record
+	}
+	queue := []linkWork{{tableID: root.ID, rec: targetRec}}
+	linkedOut := map[string]*TableData{}
+
+	for len(queue) > 0 && len(schemas) <= maxLinkedTables+1 {
+		// Group pending IDs to fetch per target table in this BFS wave.
+		pendingByTable := map[string][]string{}
+		seenPending := map[string]map[string]bool{}
+		for _, item := range queue {
+			tb := schemas[item.tableID]
+			if tb == nil {
+				continue
+			}
+			var rawMap map[string]json.RawMessage
+			if json.Unmarshal(item.rec.Data, &rawMap) != nil || len(rawMap) == 0 {
+				continue
+			}
+			for _, f := range tb.Fields {
+				if f.Type != "link" {
+					continue
+				}
+				dstTableID := parseOpts(f.Options).Table
+				if dstTableID == "" {
+					continue
+				}
+				if dstTableID != root.ID && schemas[dstTableID] == nil {
+					if len(linkedOut) >= maxLinkedTables {
+						continue
+					}
+					lt, err := s.loadTableSchema(q, dstTableID)
+					if err != nil {
+						continue
+					}
+					schemas[dstTableID] = lt
+					linkedOut[dstTableID] = lt
+					loadedRecs[dstTableID] = map[string]Record{}
+				}
+				rawLinks := rawMap[f.ID]
+				if len(rawLinks) == 0 {
+					continue
+				}
+				var ids []string
+				if json.Unmarshal(rawLinks, &ids) != nil {
+					continue
+				}
+				for _, rid := range ids {
+					if rid == "" || loadedRecs[dstTableID][rid].ID != "" {
+						continue
+					}
+					if seenPending[dstTableID] == nil {
+						seenPending[dstTableID] = map[string]bool{}
+					}
+					if !seenPending[dstTableID][rid] {
+						seenPending[dstTableID][rid] = true
+						pendingByTable[dstTableID] = append(pendingByTable[dstTableID], rid)
+					}
+				}
+			}
+		}
+		queue = queue[:0]
+
+		for dstTID, rids := range pendingByTable {
+			for start := 0; start < len(rids); start += 128 {
+				chunk := rids[start:min(start+128, len(rids))]
+				ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+				args := make([]any, 0, len(chunk)+1)
+				args = append(args, dstTID)
+				for _, id := range chunk {
+					args = append(args, id)
+				}
+				rows, err := q.Query(`SELECT id, COALESCE(doc_id, ''), seq, data, sort, created_at, updated_at
+FROM bt_records WHERE table_node_id = ? AND id IN (`+ph+`)`, args...)
+				if err != nil {
+					continue
+				}
+				for rows.Next() {
+					var r Record
+					var dStr string
+					if rows.Scan(&r.ID, &r.DocID, &r.Seq, &dStr, &r.Sort, &r.CreatedAt, &r.UpdatedAt) == nil {
+						r.Data = json.RawMessage(dStr)
+						loadedRecs[dstTID][r.ID] = r
+						queue = append(queue, linkWork{tableID: dstTID, rec: r})
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+
+	if hasSelfLink && len(loadedRecs[root.ID]) > 1 {
+		root.Records = make([]Record, 0, len(loadedRecs[root.ID]))
+		root.Records = append(root.Records, targetRec)
+		for rid, r := range loadedRecs[root.ID] {
+			if rid != targetRec.ID {
+				root.Records = append(root.Records, r)
+			}
+		}
+	}
+
+	// Enforce embedded-view restrictions on linked tables without calling full-table loadTableData.
+	for tid, lt := range linkedOut {
+		recs := make([]Record, 0, len(loadedRecs[tid]))
+		for _, r := range loadedRecs[tid] {
+			recs = append(recs, r)
+		}
+		lt.Records = recs
+		viewID, restricted, verr := s.sharedTableView(sh, lt, "")
+		if errors.Is(verr, sql.ErrNoRows) {
+			lt.Views = []View{}
+			continue
+		}
+		if verr != nil {
+			return nil, verr
+		}
+		if restricted {
+			// Attach any sub-linked tables already loaded in linkedOut for computed filters on lt.
+			subLinked := map[string]*TableData{}
+			for subID, subT := range linkedOut {
+				if subID != tid {
+					subLinked[subID] = subT
+				}
+			}
+			if len(subLinked) > 0 {
+				lt.Linked = subLinked
+			}
+			if err := restrictShareView(lt, viewID); err != nil {
+				return nil, err
+			}
+		}
+		lt.Views = []View{}
+	}
+	return linkedOut, nil
+}
+
 func (s *Server) attachmentAllowedByShare(attID string, sh *Share) bool {
-	rows, err := s.roDB().Query(`SELECT source_kind, source_id FROM attachment_refs
+	ro := s.roDB()
+	rows, err := ro.Query(`SELECT source_kind, source_id FROM attachment_refs
 WHERE att_id = ? AND source_kind IN ('repo', 'node', 'doc', 'rec')`, attID)
 	if err != nil {
 		return false
@@ -444,7 +640,7 @@ WHERE att_id = ? AND source_kind IN ('repo', 'node', 'doc', 'rec')`, attID)
 
 		case "node", "doc":
 			var nodeType string
-			err := s.roDB().QueryRow(`SELECT n.type FROM nodes n
+			err := ro.QueryRow(`SELECT n.type FROM nodes n
 JOIN repos r ON r.id = n.repo_id
 WHERE n.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).Scan(&nodeType)
 			if err != nil {
@@ -459,7 +655,8 @@ WHERE n.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).Scan(&
 				if s.shareCovers(sh, rr.id) {
 					return true
 				}
-				if t, terr := s.loadTableData(s.roDB(), rr.id); terr == nil {
+				// Schema-only load (0 records) suffices for sharedTableView check.
+				if t, terr := s.loadTableSchema(ro, rr.id); terr == nil {
 					if _, _, verr := s.sharedTableView(sh, t, ""); verr == nil {
 						return true
 					}
@@ -471,15 +668,21 @@ WHERE n.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).Scan(&
 			}
 
 		case "rec":
-			var tableID string
-			err := s.roDB().QueryRow(`SELECT br.table_node_id FROM bt_records br
+			// Single-row lookup instead of hydrating all 50k rows of the table via loadTableData.
+			var tableID, rawData string
+			var rec Record
+			err := ro.QueryRow(`SELECT br.table_node_id, br.id, COALESCE(br.doc_id, ''), br.seq, br.data, br.sort, br.created_at, br.updated_at
+FROM bt_records br
 JOIN nodes n ON n.id = br.table_node_id
 JOIN repos r ON r.id = n.repo_id
-WHERE br.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).Scan(&tableID)
-			if err != nil {
+WHERE br.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).
+				Scan(&tableID, &rec.ID, &rec.DocID, &rec.Seq, &rawData, &rec.Sort, &rec.CreatedAt, &rec.UpdatedAt)
+			if err != nil || !strings.Contains(rawData, attID) {
 				continue
 			}
-			t, err := s.loadTableData(s.roDB(), tableID)
+			rec.Data = json.RawMessage(rawData)
+
+			t, err := s.loadTableSchema(ro, tableID)
 			if err != nil {
 				continue
 			}
@@ -487,19 +690,37 @@ WHERE br.id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, rr.id).Scan(
 			if err != nil {
 				continue
 			}
-			if restricted {
-				if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
-					if s.restrictLinkedShare(sh, linked) != nil {
-						continue
-					}
-					t.Linked = linked
-				}
-				if restrictShareView(t, viewID) != nil {
-					continue
+			if !restricted {
+				return true
+			}
+
+			// Fast O(1) hidden-column check before filter evaluation: if attID only appears
+			// in hidden fields of viewID, it is never projected in the restricted view.
+			visible := t.visibleFields(viewID)
+			rawMap := recordData(&rec)
+			inVisibleField := false
+			for _, vf := range visible {
+				if rawVal, ok := rawMap[vf.ID]; ok && strings.Contains(string(rawVal), attID) {
+					inVisibleField = true
+					break
 				}
 			}
-			for _, rec := range t.Records {
-				if rec.ID == rr.id && strings.Contains(string(rec.Data), attID) {
+			if !inVisibleField {
+				continue
+			}
+
+			linked, lerr := s.loadSingleRecordEvalTables(ro, sh, t, rec)
+			if lerr != nil {
+				continue
+			}
+			if len(linked) > 0 {
+				t.Linked = linked
+			}
+			if restrictShareView(t, viewID) != nil {
+				continue
+			}
+			for _, kept := range t.Records {
+				if kept.ID == rec.ID && strings.Contains(string(kept.Data), attID) {
 					return true
 				}
 			}

@@ -1,6 +1,7 @@
 // Rendering of diagram code blocks into previews: Mermaid text diagrams and drawing blocks
-// (excalidraw / drawio). Heavy libraries load lazily on first use, and Mermaid hot-reloads
-// its theme in place on light/dark toggles without unmounting the editor!
+// (excalidraw / drawio). Heavy libraries load lazily on first use, Mermaid hot-reloads its
+// theme in place on light/dark toggles without unmounting the editor, and both raw + sanitized
+// SVGs are memoized in bounded LRU caches for 0ms flicker-free Split Preview updates.
 
 import { isDark, onThemeModeChange } from '../theme'
 import { imageSize, rememberImageSize } from './sizeMemo'
@@ -41,17 +42,21 @@ export const DIAGRAM_TEMPLATES: Record<'mermaid', string> = {
   mermaid: 'graph TD\n  A[开始] --> B{条件判断}\n  B -->|是| C[处理 A]\n  B -->|否| D[处理 B]\n  C --> E[结束]\n  D --> E',
 }
 
-// ---------- mermaid (with 0ms-transaction live theme hot-reload) ----------
+// ---------- mermaid (with 0ms-transaction live theme hot-reload & sanitized LRU cache) ----------
 type MermaidApi = typeof import('mermaid').default
 let mermaidP: Promise<MermaidApi> | null = null
 let mermaidInst: MermaidApi | null = null
+let lastConfiguredTheme: 'dark' | 'default' | null = null
 const mermaidThemeListeners = new Set<() => void>()
 
 function configureMermaid(m: MermaidApi) {
+  const nextTheme = prefersDark() ? 'dark' : 'default'
+  if (lastConfiguredTheme === nextTheme) return
+  lastConfiguredTheme = nextTheme
   m.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: prefersDark() ? 'dark' : 'default',
+    theme: nextTheme,
     fontFamily: 'inherit',
   })
 }
@@ -59,6 +64,7 @@ function configureMermaid(m: MermaidApi) {
 function getMermaid() {
   mermaidP ??= import('mermaid').then((m) => {
     mermaidInst = m.default
+    lastConfiguredTheme = null
     configureMermaid(mermaidInst)
     return mermaidInst
   })
@@ -71,6 +77,8 @@ function ensureMermaidThemeSubscription() {
   themeSubscribed = true
   onThemeModeChange(() => {
     cache.clear()
+    sanitizedCache.clear()
+    lastConfiguredTheme = null
     if (mermaidInst) configureMermaid(mermaidInst)
     for (const fn of mermaidThemeListeners) fn()
   })
@@ -86,10 +94,17 @@ export function onMermaidThemeRefresh(fn: () => void): () => void {
 }
 
 let seq = 0
+const MAX_DIAGRAM_CACHE = 200
 const cache = new Map<string, string>()
-function remember(key: string, value: string) {
-  cache.set(key, value)
-  if (cache.size > 200) cache.delete(cache.keys().next().value!)
+const sanitizedCache = new Map<string, string>()
+
+function rememberMap(map: Map<string, string>, key: string, value: string): string {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  if (map.size > MAX_DIAGRAM_CACHE) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
   return value
 }
 
@@ -99,6 +114,10 @@ export type TextDiagramLang = 'mermaid'
 export function textDiagramLang(language: string | null | undefined): TextDiagramLang | null {
   const l = (language || '').toLowerCase()
   return l === 'mermaid' ? 'mermaid' : null
+}
+
+function diagramCacheKey(lang: TextDiagramLang, code: string): string {
+  return lang + ':' + (prefersDark() ? 'dark:' : 'light:') + code.trim()
 }
 
 async function renderMermaid(code: string): Promise<string> {
@@ -112,7 +131,6 @@ async function renderMermaid(code: string): Promise<string> {
   } catch (e: any) {
     throw new Error(String(e?.message ?? e), { cause: e })
   } finally {
-    // mermaid leaves its scratch element behind when parsing fails
     document.getElementById(id)?.remove()
     document.getElementById('d' + id)?.remove()
   }
@@ -123,12 +141,33 @@ export function warmTextDiagram(lang: TextDiagramLang) {
   if (lang === 'mermaid') getMermaid().catch(() => {})
 }
 
+/** Synchronous lookup of an already-rendered & sanitized diagram SVG (0ms, zero flicker). */
+export function getCachedSanitizedDiagram(lang: TextDiagramLang, code: string): string | null {
+  return sanitizedCache.get(diagramCacheKey(lang, code)) ?? null
+}
+
 /** Render a Mermaid text diagram to (unsanitised) HTML; rejects with the syntax error. */
 export async function renderTextDiagram(lang: TextDiagramLang, code: string): Promise<string> {
-  const key = lang + ':' + (prefersDark() ? 'dark:' : 'light:') + code
-  if (cache.has(key)) return cache.get(key)!
-  const html = await renderMermaid(code)
-  return remember(key, html)
+  const trimmed = code.trim()
+  const key = diagramCacheKey(lang, trimmed)
+  const hit = cache.get(key)
+  if (hit !== undefined) return hit
+  const html = await renderMermaid(trimmed)
+  return rememberMap(cache, key, html)
+}
+
+/** Render and memoize DOMPurify-sanitized diagram SVG HTML so repeat renders skip sanitization completely. */
+export async function renderSanitizedTextDiagram(
+  lang: TextDiagramLang,
+  code: string,
+  sanitize: (rawHtml: string) => string,
+): Promise<string> {
+  const trimmed = code.trim()
+  const key = diagramCacheKey(lang, trimmed)
+  const hit = sanitizedCache.get(key)
+  if (hit !== undefined) return hit
+  const rawHtml = await renderTextDiagram(lang, trimmed)
+  return rememberMap(sanitizedCache, key, sanitize(rawHtml))
 }
 
 // ---------- excalidraw & draw.io ----------

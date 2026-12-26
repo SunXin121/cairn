@@ -2,6 +2,8 @@ package server
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +17,8 @@ import (
 // Icon sets ship with the frontend as icons/<prefix>.json (or pre-compressed .json.gz):
 // {"width":24,"height":24,"icons":{"name":"<svg body>" | ["<body>",w,h,left,top]}}.
 // Instead of unmarshalling entire multi-MB icon dictionaries (~6,000+ entries) into permanent
-// Go heap maps, we stream tokens on demand and cache only the tiny (~300 B) rendered SVGs.
+// Go heap maps, we stream tokens on demand and retain hot rendered SVGs in a bounded
+// two-generation (cur/prev) cache without full-map cache-cliff wipes.
 
 var reIconPart = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
@@ -23,7 +26,18 @@ const maxCachedIconSVGs = 256
 
 type iconSets struct {
 	mu   sync.RWMutex
-	svgs map[string]string // "prefix:name" -> rendered <svg>
+	cur  map[string]string // active generation ("prefix:name" -> rendered <svg>)
+	prev map[string]string // previous generation (promoted on hit, evicted on next rotation)
+}
+
+func (c *iconSets) putLocked(key, val string) {
+	if c.cur == nil {
+		c.cur = make(map[string]string, 32)
+	} else if len(c.cur) >= maxCachedIconSVGs {
+		c.prev = c.cur
+		c.cur = make(map[string]string, 32)
+	}
+	c.cur[key] = val
 }
 
 func (c *iconSets) svg(static fs.FS, prefix, name string) string {
@@ -32,8 +46,20 @@ func (c *iconSets) svg(static fs.FS, prefix, name string) string {
 	}
 	key := prefix + ":" + name
 	c.mu.RLock()
-	if hit, ok := c.svgs[key]; ok {
+	if hit, ok := c.cur[key]; ok {
 		c.mu.RUnlock()
+		return hit
+	}
+	if hit, ok := c.prev[key]; ok {
+		c.mu.RUnlock()
+		c.mu.Lock()
+		if curHit, ok2 := c.cur[key]; ok2 {
+			c.mu.Unlock()
+			return curHit
+		}
+		delete(c.prev, key)
+		c.putLocked(key, hit)
+		c.mu.Unlock()
 		return hit
 	}
 	c.mu.RUnlock()
@@ -44,10 +70,7 @@ func (c *iconSets) svg(static fs.FS, prefix, name string) string {
 	}
 
 	c.mu.Lock()
-	if c.svgs == nil || len(c.svgs) >= maxCachedIconSVGs {
-		c.svgs = make(map[string]string, 32)
-	}
-	c.svgs[key] = rendered
+	c.putLocked(key, rendered)
 	c.mu.Unlock()
 	return rendered
 }
@@ -208,8 +231,13 @@ func (s *Server) serveIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hd := w.Header()
-	hd.Set("Content-Type", "image/svg+xml")
 	hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	hd.Set("Cache-Control", "public, max-age=604800")
-	w.Write([]byte(svg))
+	sum := sha256.Sum256([]byte(svg))
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	if checkStaticNotModified(w, r, etag) {
+		return
+	}
+	hd.Set("Content-Type", "image/svg+xml")
+	_, _ = w.Write([]byte(svg))
 }

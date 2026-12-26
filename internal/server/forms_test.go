@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -343,5 +344,40 @@ func TestPublicFormLifecycleSecurityAndWriteOnlyInvariant(t *testing.T) {
 	staticSrv.Handler().ServeHTTP(recW, reqHTML)
 	if recW.Code != 200 || !strings.Contains(recW.Body.String(), `noindex, nofollow`) || recW.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
 		t.Fatalf("GET /f/{token} HTML response missing noindex: %d %v %s", recW.Code, recW.Header(), recW.Body.String())
+	}
+}
+
+func TestFormRateLimiterBoundedO1LRU(t *testing.T) {
+	lim := newFormRateLimiter()
+	baseNow := int64(1_700_000_000_000)
+
+	// Hot key hits twice under limit=2, 3rd must be blocked
+	if !lim.allowAt("hot-key", 2, baseNow) || !lim.allowAt("hot-key", 2, baseNow+100) {
+		t.Fatal("expected first two hits on hot-key to be allowed")
+	}
+	if lim.allowAt("hot-key", 2, baseNow+200) {
+		t.Fatal("expected 3rd hit within 60s on hot-key to be rate-limited")
+	}
+
+	// Flood 25,000 unique spoofed keys while touching hot-key periodically so hot-key stays MRU
+	for i := 0; i < 25000; i++ {
+		if i%4000 == 0 {
+			_ = lim.allowAt("hot-key", 2, baseNow+300)
+		}
+		if !lim.allowAt(fmt.Sprintf("spoof-ip-%d", i), 5, baseNow+300) {
+			t.Fatalf("first hit for spoof-ip-%d should succeed", i)
+		}
+	}
+
+	if got := lim.len(); got != maxFormRateEntries {
+		t.Fatalf("expected formRateLimiter strictly capped at %d slots, got %d", maxFormRateEntries, got)
+	}
+	// hot-key remained MRU and must still be rate-limited within the 60s window
+	if lim.allowAt("hot-key", 2, baseNow+500) {
+		t.Fatal("expected hot-key to remain active in LRU and rate-limited within 60s")
+	}
+	// After 60s window expires, hot-key is allowed again
+	if !lim.allowAt("hot-key", 2, baseNow+61_000) {
+		t.Fatal("expected hot-key to be allowed after 60s sliding window")
 	}
 }

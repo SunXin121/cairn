@@ -182,6 +182,9 @@ func (s *Server) saveDoc(w http.ResponseWriter, r *http.Request) {
 		treeTouched  bool
 	)
 	contentOrTitleSave := in.Markdown != nil || in.Delta != nil || in.Title != nil || in.Snapshot
+	// Skip pulling potentially multi-MB doc_contents.markdown overflow pages when full markdown
+	// is supplied (`in.Markdown != nil`) or on metadata-only saves (`!contentOrTitleSave`).
+	needExistingMD := contentOrTitleSave && in.Markdown == nil
 
 	err := s.withTx(func(tx *sql.Tx) error {
 		var rawProps string
@@ -198,8 +201,14 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 
 		var md string
 		var contentUpdated, curRev int64
-		if err := tx.QueryRow(`SELECT markdown, rev, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&md, &curRev, &contentUpdated); err != nil {
-			return err
+		if needExistingMD {
+			if err := tx.QueryRow(`SELECT markdown, rev, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&md, &curRev, &contentUpdated); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.QueryRow(`SELECT rev, updated_at FROM doc_contents WHERE node_id = ?`, id).Scan(&curRev, &contentUpdated); err != nil {
+				return err
+			}
 		}
 		if in.BaseUpdatedAt != nil && *in.BaseUpdatedAt != contentUpdated && !in.Force {
 			conflictAt = contentUpdated
@@ -210,6 +219,8 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		if in.Icon != nil {
 			finalIcon = strings.TrimSpace(*in.Icon)
 		}
+		iconChanged := finalIcon != n.Icon
+
 		propsJSON := rawProps
 		if hasPropsUpdate {
 			propsJSON = nextPropsJSON
@@ -235,12 +246,22 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		if !contentOrTitleSave {
 			// Metadata-only update (icon, tags, properties): keep doc_contents.updated_at intact
 			// so an active editor autosave timer does not falsely conflict with itself.
-			if finalIcon != n.Icon && n.Type == "doc" {
+			if iconChanged && n.Type == "doc" {
 				treeTouched = true
 			}
-			if _, err := tx.Exec(`UPDATE nodes SET icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
-				finalIcon, propsJSON, nowTS, id); err != nil {
-				return err
+			if iconChanged {
+				if _, err := tx.Exec(`UPDATE nodes SET icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+					finalIcon, propsJSON, nowTS, id); err != nil {
+					return err
+				}
+				if err := syncSourceAttachmentRefsTx(tx, "node", id, finalIcon); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(`UPDATE nodes SET properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+					propsJSON, nowTS, id); err != nil {
+					return err
+				}
 			}
 			if err := touchRepo(tx, n.RepoID, nowTS); err != nil {
 				return err
@@ -260,11 +281,14 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 		if in.Title != nil {
 			n.Title = strings.TrimSpace(*in.Title)
 		}
-		if (n.Title != oldTitle || finalIcon != n.Icon) && n.Type == "doc" {
+		if (n.Title != oldTitle || iconChanged) && n.Type == "doc" {
 			treeTouched = true
 		}
+
+		mdMutated := false
 		if in.Markdown != nil {
 			md = *in.Markdown
+			mdMutated = true
 		} else if in.Delta != nil {
 			if in.BaseUpdatedAt == nil || *in.BaseUpdatedAt != contentUpdated || (in.DeltaBaseLen != nil && *in.DeltaBaseLen != len(md)) {
 				return errStatus(http.StatusPreconditionFailed, "增量基准不匹配")
@@ -274,25 +298,47 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 				return errStatus(http.StatusPreconditionFailed, "增量校验失败")
 			}
 			md = patched
+			mdMutated = true
 		}
 		if err := renameLinks(tx, id, n.Type, oldTitle, n.Title); err != nil {
 			return err
 		}
 		n.UpdatedAt = t
-		if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
-			n.Title, finalIcon, propsJSON, t, id); err != nil {
-			return err
+		if iconChanged {
+			if _, err := tx.Exec(`UPDATE nodes SET title = ?, icon = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+				n.Title, finalIcon, propsJSON, t, id); err != nil {
+				return err
+			}
+			if err := syncSourceAttachmentRefsTx(tx, "node", id, finalIcon); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE nodes SET title = ?, properties = ?, rev = rev + 1, updated_at = ? WHERE id = ?`,
+				n.Title, propsJSON, t, id); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, md, t, id); err != nil {
-			return err
+
+		if mdMutated {
+			if _, err := tx.Exec(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ?`, md, t, id); err != nil {
+				return err
+			}
+			if err := syncSourceAttachmentRefsTx(tx, "doc", id, md); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE doc_contents SET rev = rev + 1, updated_at = ? WHERE node_id = ?`, t, id); err != nil {
+				return err
+			}
 		}
+
 		if err := indexDoc(tx, id, n.Title, md, t); err != nil {
 			return err
 		}
 		if err := touchRepo(tx, n.RepoID, t); err != nil {
 			return err
 		}
-		// snapshot: only rebuild / compare content when one is due
+		// snapshot: only compare / add reverse delta when one is due (0 delta replays!)
 		_, lastAt, _, verr := latestVersion(tx, id)
 		if verr != nil && !errors.Is(verr, sql.ErrNoRows) {
 			return verr
@@ -434,6 +480,9 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.QueryRow(`UPDATE doc_contents SET markdown = ?, rev = rev + 1, updated_at = ? WHERE node_id = ? RETURNING rev`, v.Markdown, t, d.ID).Scan(&newRev); err != nil {
+			return err
+		}
+		if err := syncSourceAttachmentRefsTx(tx, "doc", d.ID, v.Markdown); err != nil {
 			return err
 		}
 		if err := indexDoc(tx, d.ID, v.Title, v.Markdown, t); err != nil {

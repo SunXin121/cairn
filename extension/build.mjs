@@ -18,6 +18,15 @@ if (!loaded) throw new Error('Unable to load upstream extension build')
 const config = mergeConfig(loaded.config, {
   configFile: false,
   build: { outDir: out },
+  resolve: {
+    alias: {
+      'react-dom/client': join(here, 'node_modules/preact/compat/client.mjs'),
+      'react-dom': join(here, 'node_modules/preact/compat/dist/compat.module.js'),
+      'react/jsx-runtime': join(here, 'node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js'),
+      'react/jsx-dev-runtime': join(here, 'node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js'),
+      'react': join(here, 'node_modules/preact/compat/dist/compat.module.js'),
+    },
+  },
   plugins: [{
     name: 'qingjian-links-and-runtime-optimizations',
     enforce: 'pre',
@@ -98,7 +107,5 @@ for (const [name, license] of [['@mozilla/readability', 'LICENSE.md'], ['turndow
   await cp(join(here, 'node_modules', name, license), join(out, 'licenses', `${name.replaceAll('/', '-')}.txt`))
 }
 await cp(join(here, 'vendor/edgeever/LICENSE'), join(out, 'LICENSE.txt'))
-await cp(join(here, 'vendor/edgeever/UPSTREAM.json'), join(out, 'UPSTREAM.json'))
-await cp(join(here, 'MODIFICATIONS.md'), join(out, 'MODIFICATIONS.md'))
 await cp(join(here, 'privacy.html'), join(out, 'privacy.html'))
 console.log(`Cairn 完整剪藏扩展已构建：${out}`)

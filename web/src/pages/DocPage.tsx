@@ -38,6 +38,7 @@ import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
 import { openShareDialog } from '../components/ShareDialog'
 import ShareMarkdownView from '../components/ShareMarkdownView'
 import { Badge, Button, cn, EmptyState, IconButton, Loading, Segmented } from '../components/ui'
+import { useWindowed } from '../components/useWindowed'
 import VersionsPanel from '../components/VersionsPanel'
 import { makeLineDelta, utf8ByteLength } from '../delta'
 import Editor, { type EditorHandle } from '../editor/Editor'
@@ -48,7 +49,7 @@ import {
 } from '../editor/lineSync'
 import SourceEditor, { type SourceEditorHandle } from '../editor/SourceEditor'
 import { setPageMeta } from '../seo'
-import { childrenMap, nodeTitle, useStore } from '../store'
+import { nodeTitle, useStore } from '../store'
 import { merge3 } from '../sync/diff3'
 import { onDocUpdated } from '../sync/realtime'
 import { toggleFullWidth, useFullWidth } from '../theme'
@@ -56,6 +57,7 @@ import { emitAppEvent } from '../events'
 import { usePaneContext, useWorkspace } from '../workspace/WorkspaceContext'
 
 const DiffView = lazy(() => import('../components/DiffView'))
+const EMPTY_KIDS = new Map<string | null, TreeNode[]>()
 
 type Status = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
 type EditMode = 'wysiwyg' | 'split' | 'source'
@@ -84,7 +86,7 @@ function DocPageInstance({
   docId: string
   isSecondaryPane?: boolean
 }) {
-  const { patchNode, repos, loadSharedNodes, tree, treeRepoId, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
+  const { patchNode, repos, loadSharedNodes, treeRepoId, treeById, treeChildrenMap, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
   const ws = useWorkspace()
   const { scrollContainerRef } = usePaneContext()
@@ -144,7 +146,7 @@ function DocPageInstance({
     if (treeRepoId !== repoId) loadTree(repoId).catch(() => {})
   }, [repoId, treeRepoId, loadTree])
 
-  const kids = useMemo(() => (treeRepoId === repoId ? childrenMap(tree) : new Map<string | null, TreeNode[]>()), [tree, treeRepoId, repoId])
+  const kids = treeRepoId === repoId ? treeChildrenMap : EMPTY_KIDS
   const childNodes = useMemo(() => kids.get(docId) ?? [], [kids, docId])
   const hasChildren = childNodes.length > 0
   const isEmptyDoc = !stats.trim()
@@ -155,10 +157,7 @@ function DocPageInstance({
   const isViewer = effectiveRole === 'viewer'
   const isRepoAccessible = doc ? Boolean(doc.repo_accessible ?? repo) : Boolean(repo)
   const canRepoEdit = Boolean(repo && repo.role !== 'viewer')
-  const parentTreeNode = useMemo(
-    () => (doc?.parent_id && treeRepoId === repoId ? tree.find((n) => n.id === doc.parent_id) : undefined),
-    [doc?.parent_id, tree, treeRepoId, repoId],
-  )
+  const parentTreeNode = doc?.parent_id && treeRepoId === repoId ? treeById.get(doc.parent_id) : undefined
   const canStructureEdit = canRepoEdit || Boolean(parentTreeNode?.can_edit_subtree)
   const isHomeDoc = Boolean(repo && repo.home_doc_id === docId)
   const showEmptyTemplateBar = Boolean(!isViewer && isRepoAccessible && doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
@@ -359,7 +358,7 @@ function DocPageInstance({
   const schedule = useCallback(() => {
     dirty.current = true
     if (statusRef.current === 'conflict') return
-    setStatus('dirty')
+    if (statusRef.current !== 'dirty') setStatus('dirty')
     clearTimeout(timer.current)
     const delay = md.current.length > 200_000 ? 3000 : 1000
     timer.current = window.setTimeout(() => {
@@ -567,8 +566,11 @@ function DocPageInstance({
   const onWysiwygChange = useCallback(
     (get: () => string) => {
       getMd.current = get
-      const next = get()
-      if (isEmptyDoc && next.trim()) setStats(next)
+      if (isEmptyDoc) {
+        const handle = editorHandleRef.current
+        const nonEmpty = handle?.isEmpty ? !handle.isEmpty() : Boolean(get().trim())
+        if (nonEmpty) setStats('·')
+      }
       schedule()
     },
     [schedule, isEmptyDoc],
@@ -577,8 +579,11 @@ function DocPageInstance({
   const onSourceChange = useCallback(
     (get: () => string) => {
       getMd.current = get
-      const next = get()
-      if (isEmptyDoc && next.trim()) setStats(next)
+      if (isEmptyDoc) {
+        const handle = sourceHandleRef.current
+        const nonEmpty = handle?.isEmpty ? !handle.isEmpty() : Boolean(get().trim())
+        if (nonEmpty) setStats('·')
+      }
       schedule()
       if (editMode === 'split') {
         clearTimeout(previewTimer.current)
@@ -1189,6 +1194,44 @@ function SubpagesSection({
   onNewDoc: () => void
   onNewTable: () => void
 }) {
+  const useVirtual = items.length > 60
+  const pairCount = useVirtual ? Math.ceil(items.length / 2) : 0
+  const win = useWindowed<HTMLDivElement>(pairCount, 76, 6)
+
+  const renderCard = (child: TreeNode) => {
+    const subCount = (kids.get(child.id) ?? []).length
+    const pinned = pinnedIds.has(child.id)
+    return (
+      <Link
+        key={child.id}
+        to={nodePath(child)}
+        onClick={(e) => {
+          if (e.altKey) {
+            e.preventDefault()
+            emitAppEvent('qj-split-open', nodePath(child))
+          }
+        }}
+        className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
+      >
+        <RowIcon accent={child.type === 'table'}>
+          <NodeIcon icon={child.icon} type={child.type} />
+        </RowIcon>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</span>
+            {pinned && <IconStar width={11} height={11} fill="currentColor" className="shrink-0 text-warning opacity-85" />}
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
+            {child.type === 'table' && <Badge tone="accent">表格</Badge>}
+            {subCount > 0 && <span className="tabular">{subCount} 个子项</span>}
+            <span className="tabular">{formatTime(child.updated_at)}</span>
+          </div>
+        </div>
+        <IconForward width={13} height={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-80" />
+      </Link>
+    )
+  }
+
   return (
     <section
       aria-label="子页面目录"
@@ -1213,41 +1256,25 @@ function SubpagesSection({
           </>
         )}
       </div>
-      <div className="grid gap-2.5 @xl:grid-cols-2">
-        {items.map((child) => {
-          const subCount = (kids.get(child.id) ?? []).length
-          const pinned = pinnedIds.has(child.id)
-          return (
-            <Link
-              key={child.id}
-              to={nodePath(child)}
-              onClick={(e) => {
-                if (e.altKey) {
-                  e.preventDefault()
-                  emitAppEvent('qj-split-open', nodePath(child))
-                }
-              }}
-              className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface px-3.5 py-3 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-hover hover:shadow-card"
-            >
-              <RowIcon accent={child.type === 'table'}>
-                <NodeIcon icon={child.icon} type={child.type} />
-              </RowIcon>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</span>
-                  {pinned && <IconStar width={11} height={11} fill="currentColor" className="shrink-0 text-warning opacity-85" />}
-                </div>
-                <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
-                  {child.type === 'table' && <Badge tone="accent">表格</Badge>}
-                  {subCount > 0 && <span className="tabular">{subCount} 个子项</span>}
-                  <span className="tabular">{formatTime(child.updated_at)}</span>
-                </div>
+      {useVirtual ? (
+        <div ref={win.listRef}>
+          <div style={{ height: win.before }} />
+          {Array.from({ length: win.end - win.start }, (_, offset) => {
+            const rowIdx = win.start + offset
+            const first = items[rowIdx * 2]
+            const second = items[rowIdx * 2 + 1]
+            return (
+              <div key={first.id} data-row className="mb-2.5 grid gap-2.5 @xl:grid-cols-2 last:mb-0">
+                {renderCard(first)}
+                {second && renderCard(second)}
               </div>
-              <IconForward width={13} height={13} className="shrink-0 text-ink-4 opacity-0 transition-opacity group-hover:opacity-80" />
-            </Link>
-          )
-        })}
-      </div>
+            )
+          })}
+          <div style={{ height: win.after }} />
+        </div>
+      ) : (
+        <div className="grid gap-2.5 @xl:grid-cols-2">{items.map(renderCard)}</div>
+      )}
     </section>
   )
 }
@@ -1263,16 +1290,127 @@ function SaveState({ status, label }: { status: Status; label: string }) {
   )
 }
 
+function isAsciiAlnum(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+function isLatinWordCode(c: number): boolean {
+  return isAsciiAlnum(c) || (c >= 0x00c0 && c <= 0x024f)
+}
+
+function isCjkCode(c: number): boolean {
+  return (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff)
+}
+
+function isSpaceOrMdSyntax(c: number): boolean {
+  if (c <= 32) return c === 32 || (c >= 9 && c <= 13)
+  if (
+    c === 35 || // #
+    c === 42 || // *
+    c === 45 || // -
+    c === 62 || // >
+    c === 91 || // [
+    c === 93 || // ]
+    c === 95 || // _
+    c === 96 || // `
+    c === 124 || // |
+    c === 126 // ~
+  ) {
+    return true
+  }
+  return c === 160 || c === 0x3000 || c === 0xfeff || (c >= 0x2000 && c <= 0x200a)
+}
+
+/**
+ * Zero-allocation `O(N)` `charCodeAt` word/character counter.
+ * Avoids 7 intermediate full-document `String.replace` copies and 240k+ `.match()` array allocations on 1 MB docs.
+ */
 function countWords(md: string) {
-  const text = md
-    .replace(/```(excalidraw|drawio)\n[\s\S]*?\n```/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\]\([^)]*\)/g, ']')
-    .replace(/<[^>]+>/g, '')
-    .replace(/[#>*_`~|[\]-]/g, ' ')
-  const cjk = text.match(/[\u3400-\u9fff\uf900-\ufaff]/g)?.length ?? 0
-  const latin = text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, ' ').match(/[A-Za-z0-9\u00C0-\u024F]+(?:['’.-][A-Za-z0-9]+)*/g)?.length ?? 0
-  const chars = text.replace(/\s/g, '').length
+  const len = md.length
+  let cjk = 0
+  let latin = 0
+  let chars = 0
+  let inLatin = false
+
+  for (let i = 0; i < len; i++) {
+    const c = md.charCodeAt(i)
+
+    // Skip ```excalidraw\n...\n``` and ```drawio\n...\n``` drawing payload fences
+    if (c === 96 && md.charCodeAt(i + 1) === 96 && md.charCodeAt(i + 2) === 96) {
+      let fenceBodyStart = -1
+      if (md.startsWith('excalidraw\n', i + 3)) fenceBodyStart = i + 14
+      else if (md.startsWith('excalidraw\r\n', i + 3)) fenceBodyStart = i + 15
+      else if (md.startsWith('drawio\n', i + 3)) fenceBodyStart = i + 10
+      else if (md.startsWith('drawio\r\n', i + 3)) fenceBodyStart = i + 11
+      if (fenceBodyStart !== -1) {
+        const closeIdx = md.indexOf('\n```', fenceBodyStart - 1)
+        if (closeIdx !== -1) {
+          i = closeIdx + 3
+          inLatin = false
+          continue
+        }
+      }
+    }
+
+    // Skip `![alt](url)` image embeds
+    if (c === 33 && md.charCodeAt(i + 1) === 91) {
+      const closeBracket = md.indexOf(']', i + 2)
+      if (closeBracket !== -1 && md.charCodeAt(closeBracket + 1) === 40) {
+        const closeParen = md.indexOf(')', closeBracket + 2)
+        if (closeParen !== -1) {
+          i = closeParen
+          continue
+        }
+      }
+    }
+
+    // Skip `](url)` link target while treating `]` as markdown delimiter whitespace
+    if (c === 93 && md.charCodeAt(i + 1) === 40) {
+      const closeParen = md.indexOf(')', i + 2)
+      if (closeParen !== -1) {
+        inLatin = false
+        i = closeParen
+        continue
+      }
+    }
+
+    // Skip `<tag...>` inline HTML tags
+    if (c === 60) {
+      const closeAngle = md.indexOf('>', i + 1)
+      if (closeAngle > i + 1) {
+        i = closeAngle
+        continue
+      }
+    }
+
+    if (isSpaceOrMdSyntax(c)) {
+      inLatin = false
+      continue
+    }
+
+    chars++
+
+    if (isCjkCode(c)) {
+      cjk++
+      inLatin = false
+      continue
+    }
+
+    if (isLatinWordCode(c)) {
+      if (!inLatin) {
+        latin++
+        inLatin = true
+      }
+      continue
+    }
+
+    if (inLatin && (c === 39 || c === 0x2019 || c === 46) && i + 1 < len && isAsciiAlnum(md.charCodeAt(i + 1))) {
+      continue
+    }
+
+    inLatin = false
+  }
+
   return { words: cjk + latin, chars }
 }
 

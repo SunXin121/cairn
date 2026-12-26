@@ -1,11 +1,17 @@
-// 0ms CSS-variable syntax highlighting shared across all CodeMirror 6 blocks, SourceEditor,
-// and read-only ShareMarkdownView code blocks. Toggling light <-> dark updates `--syn-*` on
-// `:root` in tokens.css with ZERO JS re-mount, ZERO ProseMirror transactions, and ZERO flicker.
+// 0ms CSS-variable syntax highlighting & CodeMirror 6 chrome shared across SourceEditor and
+// codeBlockView. Pure static Lezer highlighting & curated language descriptors live in
+// `codeHighlight.ts` so read-only pages never pull in `@codemirror/view`.
 
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
-import { highlightTree, tagHighlighter, tags as t } from '@lezer/highlight'
+import { tags as t } from '@lezer/highlight'
+
+export {
+  codeLanguages,
+  findLanguageDescription,
+  getCachedHighlightHtml,
+  highlightCodeToHtml,
+} from './codeHighlight'
 
 export const cairnHighlightStyle = HighlightStyle.define([
   { tag: t.meta, color: 'var(--syn-comment)' },
@@ -57,53 +63,3 @@ export const cairnEditorChrome = EditorView.theme({
     backgroundColor: 'var(--c-hover)',
   },
 })
-
-export { languages as codeLanguages }
-
-export function findLanguageDescription(name: string): LanguageDescription | null {
-  const q = name.trim().toLowerCase()
-  if (!q) return null
-  return LanguageDescription.matchLanguageName(languages, q, true)
-}
-
-const staticHighlighter = tagHighlighter([
-  { tag: [t.keyword, t.operatorKeyword, t.modifier, t.controlKeyword], class: 'syn-kw' },
-  { tag: [t.atom, t.bool, t.url, t.contentSeparator, t.labelName], class: 'syn-atom' },
-  { tag: [t.number, t.integer, t.float, t.literal, t.inserted], class: 'syn-num' },
-  { tag: [t.string, t.deleted, t.character], class: 'syn-str' },
-  { tag: [t.regexp, t.escape, t.special(t.string)], class: 'syn-rx' },
-  { tag: [t.definition(t.variableName), t.function(t.variableName), t.local(t.variableName)], class: 'syn-var' },
-  { tag: [t.typeName, t.namespace, t.className, t.tagName, t.special(t.variableName), t.macroName], class: 'syn-type' },
-  { tag: [t.propertyName, t.attributeName, t.definition(t.propertyName)], class: 'syn-prop' },
-  { tag: [t.comment, t.meta], class: 'syn-cmt' },
-  { tag: t.heading, class: 'syn-hd' },
-  { tag: t.invalid, class: 'syn-err' },
-])
-
-const escHtml = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-
-/**
- * Highlights a static code block using CodeMirror 6's Lezer parser into `.syn-*` spans backed
- * by `--syn-*` CSS variables (0ms light/dark hot-switch). Falls back to escaped plain text.
- */
-export async function highlightCodeToHtml(code: string, langName?: string): Promise<string> {
-  if (!langName || code.length > 80_000) return escHtml(code)
-  const desc = findLanguageDescription(langName)
-  if (!desc) return escHtml(code)
-  try {
-    const support = desc.support ?? (await desc.load())
-    const tree = support.language.parser.parse(code)
-    let out = ''
-    let pos = 0
-    highlightTree(tree, staticHighlighter, (from, to, classes) => {
-      if (from > pos) out += escHtml(code.slice(pos, from))
-      out += `<span class="${classes}">${escHtml(code.slice(from, to))}</span>`
-      pos = to
-    })
-    if (pos < code.length) out += escHtml(code.slice(pos))
-    return out
-  } catch {
-    return escHtml(code)
-  }
-}

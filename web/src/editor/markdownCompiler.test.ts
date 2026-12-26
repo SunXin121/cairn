@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileMarkdownToHtml, slugifyHeading } from './markdownCompiler'
+import { compileMarkdownBlocks, compileMarkdownToHtml, slugifyHeading } from './markdownCompiler'
 
 describe('Unified read-only Markdown compiler (parity with Editor v2)', () => {
   it('generates deterministic heading slugs for CJK and Latin headings with collision suffixes', () => {
@@ -85,5 +85,45 @@ describe('Unified read-only Markdown compiler (parity with Editor v2)', () => {
     expect(res.html).toContain('data-qj-pdf-toggle')
     expect(res.html).toContain('qj-att-file')
     expect(res.html).toContain('/files/0123456789abcdefghij/drawing.svg')
+  })
+
+  it('compiles top-level blocks incrementally with FNV-1a cache reuse and duplicate heading slug parity', () => {
+    const docA = [
+      '## 概述',
+      '',
+      '第一段保持不变。',
+      '',
+      '```mermaid',
+      'graph TD; A-->B;',
+      '```',
+      '',
+      '## 概述',
+    ].join('\n')
+
+    const blocksA = compileMarkdownBlocks(docA)
+    expect(blocksA.length).toBe(4)
+    expect(blocksA[0].headings[0].id).toBe('概述')
+    expect(blocksA[3].headings[0].id).toBe('概述-2')
+
+    const docB = [
+      '## 概述',
+      '',
+      '第一段只改了这里一个词！',
+      '',
+      '```mermaid',
+      'graph TD; A-->B;',
+      '```',
+      '',
+      '## 概述',
+    ].join('\n')
+
+    const blocksB = compileMarkdownBlocks(docB)
+    expect(blocksB.length).toBe(4)
+    // Unchanged blocks (including the Mermaid block and first heading) hit the LRU cache identically
+    expect(blocksB[0]).toBe(blocksA[0])
+    expect(blocksB[2]).toBe(blocksA[2])
+    expect(blocksB[1].key).not.toBe(blocksA[1].key)
+    expect(blocksB[1].html).toContain('第一段只改了这里一个词！')
+    expect(blocksB[3].headings[0].id).toBe('概述-2')
   })
 })

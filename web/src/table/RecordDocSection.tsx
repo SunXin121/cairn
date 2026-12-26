@@ -6,23 +6,26 @@
 // - Line-Delta autosave + live `/api/events` SSE `doc.updated` 3-way `merge3` auto-merge
 // - Backlinks section & read-only Public Share (`shareToken`) rendering
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, formatTime, shareApi, type Doc } from '../api'
-import Backlinks from '../components/Backlinks'
 import { toast } from '../components/dialog'
 import { IconDoc, IconDocPlus } from '../components/icons'
-import ShareMarkdownView from '../components/ShareMarkdownView'
 import { Button, cn, Segmented, Spinner } from '../components/ui'
 import { makeLineDelta, utf8ByteLength } from '../delta'
-import Editor, { type EditorHandle } from '../editor/Editor'
+import type { EditorHandle } from '../editor/Editor'
 import {
   blockIndexForSourceLine,
   extractBlockLineOffsets,
   sourceLineForBlockIndex,
 } from '../editor/lineSync'
-import SourceEditor, { type SourceEditorHandle } from '../editor/SourceEditor'
+import type { SourceEditorHandle } from '../editor/SourceEditor'
 import { merge3 } from '../sync/diff3'
 import { onDocUpdated } from '../sync/realtime'
+
+const Editor = lazy(() => import('../editor/Editor'))
+const SourceEditor = lazy(() => import('../editor/SourceEditor'))
+const ShareMarkdownView = lazy(() => import('../components/ShareMarkdownView'))
+const Backlinks = lazy(() => import('../components/Backlinks'))
 
 type DocSyncStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
 
@@ -424,42 +427,48 @@ export default function RecordDocSection({
         <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2.5 text-[12.5px] text-danger">{error}</div>
       ) : !doc ? null : readOnly || shareToken ? (
         <div className="bt-record-doc-surface">
-          <ShareMarkdownView key={doc.id + ':' + mountKey} markdown={doc.markdown} shareToken={shareToken} />
+          <Suspense fallback={<div className="flex items-center gap-2 py-6 text-[12.5px] text-ink-3"><Spinner size={15} /> 加载预览中…</div>}>
+            <ShareMarkdownView key={doc.id + ':' + mountKey} markdown={doc.markdown} shareToken={shareToken} />
+          </Suspense>
         </div>
       ) : mode === 'wysiwyg' ? (
         <div className="bt-record-doc-surface">
-          <Editor
-            key={doc.id + ':wysiwyg:' + mountKey}
-            value={mdRef.current}
-            initialBlockIndex={syncBlockIdx}
-            compact
-            onChange={(get) => {
-              getMdRef.current = get
-              scheduleSave()
-            }}
-            onReady={(h) => {
-              editorRef.current = h
-              getMdRef.current = h.getMarkdown
-            }}
-          />
-          {repoId && <Backlinks nodeId={doc.id} repoId={repoId} />}
+          <Suspense fallback={<div className="flex items-center gap-2 py-6 text-[12.5px] text-ink-3"><Spinner size={15} /> 加载编辑器中…</div>}>
+            <Editor
+              key={doc.id + ':wysiwyg:' + mountKey}
+              value={mdRef.current}
+              initialBlockIndex={syncBlockIdx}
+              compact
+              onChange={(get) => {
+                getMdRef.current = get
+                scheduleSave()
+              }}
+              onReady={(h) => {
+                editorRef.current = h
+                getMdRef.current = h.getMarkdown
+              }}
+            />
+            {repoId && <Backlinks nodeId={doc.id} repoId={repoId} />}
+          </Suspense>
         </div>
       ) : (
         <div className="bt-record-doc-surface">
-          <SourceEditor
-            key={doc.id + ':source:' + mountKey}
-            value={mdRef.current}
-            initialLine={syncLine}
-            onChange={(get) => {
-              getMdRef.current = get
-              scheduleSave()
-            }}
-            onReady={(h) => {
-              sourceRef.current = h
-              getMdRef.current = h.getMarkdown
-            }}
-          />
-          {repoId && <Backlinks nodeId={doc.id} repoId={repoId} />}
+          <Suspense fallback={<div className="flex items-center gap-2 py-6 text-[12.5px] text-ink-3"><Spinner size={15} /> 加载源码编辑器中…</div>}>
+            <SourceEditor
+              key={doc.id + ':source:' + mountKey}
+              value={mdRef.current}
+              initialLine={syncLine}
+              onChange={(get) => {
+                getMdRef.current = get
+                scheduleSave()
+              }}
+              onReady={(h) => {
+                sourceRef.current = h
+                getMdRef.current = h.getMarkdown
+              }}
+            />
+            {repoId && <Backlinks nodeId={doc.id} repoId={repoId} />}
+          </Suspense>
         </div>
       )}
     </section>

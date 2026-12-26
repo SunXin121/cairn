@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -96,7 +97,7 @@ func TestBitableFormulaConformanceSuite(t *testing.T) {
 		if er == nil {
 			t.Fatalf("missing record %s", rc.RecordID)
 		}
-		got := er.data[rc.FieldID]
+		got := rawEvalCellValue(er, dt.ctx.byID[rc.FieldID])
 		if !approxEqualVal(got, rc.Expected) {
 			t.Errorf("rollup case (%s, %s): got %#v, want %#v", rc.RecordID, rc.FieldID, got, rc.Expected)
 		}
@@ -229,5 +230,191 @@ func TestServerFormulaExportAndTableQueryEndpoint(t *testing.T) {
 	comp := qRes["computed"].(map[string]any)["recsale02"].(map[string]any)
 	if comp["fldtotal1"] != float64(2400) {
 		t.Fatalf("expected computed fldtotal1=2400, got %v", comp)
+	}
+}
+
+func TestColumnarSnapshotSQLitePushdownAndMCPParity(t *testing.T) {
+	e := newEnv(t)
+	_, deptID := e.newTable("部门表")
+	_, deptTB := e.table("/api/tables/" + deptID)
+	dName := deptTB.Fields[0].ID
+	e.ops(deptID,
+		map[string]any{"op": "record.update", "id": deptTB.Records[0].ID, "data": map[string]any{dName: "研发平台部"}},
+		map[string]any{"op": "record.update", "id": deptTB.Records[1].ID, "data": map[string]any{dName: "架构基础设施"}},
+	)
+
+	// Create a non-derived table to test cold SQLite pushdown vs warm columnar snapshot parity
+	_, plainID := e.newTable("纯基础列表")
+	_, plainTB := e.table("/api/tables/" + plainID)
+	pName, pStatus := plainTB.Fields[0].ID, plainTB.Fields[1].ID
+	var sOpts struct {
+		Choices []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"choices"`
+	}
+	_ = json.Unmarshal(plainTB.Fields[1].Options, &sOpts)
+	cDone := sOpts.Choices[2].ID
+
+	var setupOps []map[string]any
+	for _, r := range plainTB.Records {
+		setupOps = append(setupOps, map[string]any{"op": "record.delete", "id": r.ID})
+	}
+	setupOps = append(setupOps,
+		map[string]any{"op": "field.create", "id": "fldscore1", "name": "分数", "type": "number", "sort": 10},
+		map[string]any{"op": "field.create", "id": "flddept01", "name": "部门", "type": "link", "sort": 11, "options": map[string]any{"table": deptID, "multiple": false}},
+		map[string]any{"op": "record.create", "id": "recpln001", "sort": 1, "data": map[string]any{pName: "条目1", pStatus: cDone, "fldscore1": 90, "flddept01": []string{deptTB.Records[0].ID}}},
+		map[string]any{"op": "record.create", "id": "recpln002", "sort": 2, "data": map[string]any{pName: "条目2", pStatus: cDone, "fldscore1": 60, "flddept01": []string{deptTB.Records[1].ID}}},
+		map[string]any{"op": "record.create", "id": "recpln003", "sort": 3, "data": map[string]any{pName: "条目3", pStatus: sOpts.Choices[0].ID, "fldscore1": 95}},
+	)
+	if c, r := e.ops(plainID, setupOps...); c != 200 {
+		t.Fatalf("setup plain table: %d %v", c, r)
+	}
+	invalidateTableCache(e.srv.roDB(), plainID, deptID)
+	if e.srv.isTableSnapshotWarm(e.srv.roDB(), plainID) {
+		t.Fatal("expected plainID snapshot to start cold")
+	}
+
+	// 1. Cold SQLite Query Pushdown on POST /api/tables/{id}/query
+	filterPayload := map[string]any{
+		"filter": map[string]any{
+			"conj": "and",
+			"conds": []map[string]any{
+				{"field": pStatus, "op": "is", "value": cDone},
+				{"field": "fldscore1", "op": "gte", "value": 70},
+			},
+		},
+		"offset": 0,
+		"limit":  10,
+	}
+	code, coldRes := e.do(e.admin, "POST", "/api/tables/"+plainID+"/query", filterPayload)
+	if code != 200 || int(coldRes["total"].(float64)) != 1 {
+		t.Fatalf("cold pushdown query failed: %d %v", code, coldRes)
+	}
+	if e.srv.isTableSnapshotWarm(e.srv.roDB(), plainID) {
+		t.Fatal("expected SQLite pushdown not to hydrate full in-memory table snapshot")
+	}
+
+	// 2. Cold MCP query_table_records pushdown resolves page link titles without warming full table
+	var adminUID string
+	_ = e.srv.roDB().QueryRow(`SELECT id FROM users ORDER BY created_at LIMIT 1`).Scan(&adminUID)
+	grant := &MCPGrant{UserID: adminUID, Name: "perf-test", Scopes: []string{ScopeMCPRead, ScopeMCPWrite}}
+	mcpReq, _ := json.Marshal(map[string]any{"table_id": plainID, "limit": 2, "offset": 0})
+	mcpOut, handled := e.srv.executeMCPTableTool(nil, grant, "query_table_records", mcpReq)
+	if !handled || mcpOut["isError"] == true {
+		t.Fatalf("MCP cold pushdown query failed: %v", mcpOut)
+	}
+	if e.srv.isTableSnapshotWarm(e.srv.roDB(), plainID) {
+		t.Fatal("expected MCP page pushdown not to hydrate full table snapshot")
+	}
+	txt := mcpOut["content"].([]map[string]any)[0]["text"].(string)
+	if !strings.Contains(txt, "研发平台部") || !strings.Contains(txt, `"total": 3`) {
+		t.Fatalf("MCP cold pushdown missing link title or total: %s", txt)
+	}
+
+	// 3. MCP create_table_records resolves link by human-readable title via targeted SQL without loading linked table
+	invalidateTableCache(e.srv.roDB(), plainID, deptID)
+	createArgs, _ := json.Marshal(map[string]any{
+		"table_id": plainID,
+		"records": []map[string]any{
+			{"fields": map[string]any{"名称": "条目4", "分数": 88, "部门": "架构基础设施"}},
+		},
+	})
+	cOut, _ := e.srv.executeMCPTableTool(nil, grant, "create_table_records", createArgs)
+	if cOut["isError"] == true {
+		t.Fatalf("MCP create_table_records failed: %v", cOut)
+	}
+	if e.srv.isTableSnapshotWarm(e.srv.roDB(), plainID) || e.srv.isTableSnapshotWarm(e.srv.roDB(), deptID) {
+		t.Fatal("expected O(1) MCP create_table_records not to hydrate base or linked table snapshots")
+	}
+
+	// 4. Warm columnar snapshot via where_expr and verify cache invalidation on mutation
+	code, warmRes := e.do(e.admin, "POST", "/api/tables/"+plainID+"/query", map[string]any{
+		"where_expr": "{分数} >= 85",
+	})
+	if code != 200 || int(warmRes["total"].(float64)) != 3 {
+		t.Fatalf("warm where_expr query failed: %d %v", code, warmRes)
+	}
+	if !e.srv.isTableSnapshotWarm(e.srv.roDB(), plainID) {
+		t.Fatal("expected where_expr query to populate rev-keyed columnar snapshot")
+	}
+
+	// Mutate recpln001 score from 90 -> 40; next query must immediately reflect total=2!
+	e.ops(plainID, map[string]any{"op": "record.update", "id": "recpln001", "data": map[string]any{"fldscore1": 40}})
+	code, afterMut := e.do(e.admin, "POST", "/api/tables/"+plainID+"/query", map[string]any{
+		"where_expr": "{分数} >= 85",
+	})
+	if code != 200 || int(afterMut["total"].(float64)) != 2 {
+		t.Fatalf("expected rev-invalidated query total=2 after update, got %d %v", code, afterMut)
+	}
+}
+
+func BenchmarkBitableRevCachedDerivedQuery10k(b *testing.B) {
+	srv, err := New(Config{DataDir: b.TempDir(), AdminPassword: "pw", MaxUploadMB: 10}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer srv.Close()
+
+	var adminUID string
+	if err := srv.roDB().QueryRow(`SELECT id FROM users LIMIT 1`).Scan(&adminUID); err != nil {
+		b.Fatal(err)
+	}
+	ts := now()
+	repoID := newID()
+	tableID := newID()
+	if _, err := srv.db.Exec(`INSERT INTO repos(id, owner_id, name, sort, created_at, updated_at) VALUES(?,?,?,1,?,?)`, repoID, adminUID, "Bench", ts, ts); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := srv.db.Exec(`INSERT INTO nodes(id, repo_id, type, title, sort, rev, created_at, updated_at) VALUES(?,?,'table','Bench10k',1,1,?,?)`, tableID, repoID, ts, ts); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := srv.db.Exec(`INSERT INTO bt_fields(id, table_node_id, name, type, options, sort) VALUES
+		('fldname01', ?, '名称', 'text', '{}', 1),
+		('fldprice1', ?, '单价', 'number', '{}', 2),
+		('fldqty001', ?, '数量', 'number', '{}', 3),
+		('flddate01', ?, '日期', 'date', '{}', 4),
+		('fldtotal1', ?, '总额', 'formula', '{"expr":"{#fldprice1} * {#fldqty001}"}', 5)`,
+		tableID, tableID, tableID, tableID, tableID); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := srv.db.Exec(`INSERT INTO bt_views(id, table_node_id, name, type, config, sort) VALUES('viwgrid01', ?, '默认', 'grid', '{}', 1)`, tableID); err != nil {
+		b.Fatal(err)
+	}
+
+	tx, err := srv.db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer tx.Rollback()
+	st, err := tx.Prepare(`INSERT INTO bt_records(id, table_node_id, seq, data, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 1; i <= 10000; i++ {
+		rid := fmt.Sprintf("recbench%06d", i)
+		payload := fmt.Sprintf(`{"fldname01":"Item-%d","fldprice1":%d,"fldqty001":%d,"flddate01":"2026-05-20"}`, i, (i%50)+10, (i%9)+1)
+		if _, err := st.Exec(rid, tableID, i, payload, float64(i), ts, ts); err != nil {
+			st.Close()
+			b.Fatal(err)
+		}
+	}
+	st.Close()
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	// Warm rev-keyed derived snapshot once
+	if _, err := srv.loadDerivedTableCached(srv.roDB(), tableID, adminUID); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dt, err := srv.loadDerivedTableCached(srv.roDB(), tableID, adminUID)
+		if err != nil || len(dt.ctx.records) != 10000 {
+			b.Fatalf("unexpected cache load: %v", err)
+		}
 	}
 }

@@ -32,6 +32,10 @@ const (
 	pbkdf2Iter             = 600_000
 	maxLoginFails          = 5
 	loginLockout           = 10 * time.Minute
+
+	sessionCacheShards   = 16
+	sessionCachePerShard = 1024
+	loginLimiterMaxItems = 16384
 )
 
 var reUsername = regexp.MustCompile(`^[a-zA-Z0-9_.-]{2,32}$`)
@@ -69,6 +73,230 @@ const (
 	ctxKeySessionID
 	ctxKeyClipUserID
 )
+
+// ---------- Sharded In-Memory Session LRU + Async Touch Buffer ----------
+
+type sessionCacheNode struct {
+	sid       string
+	rawToken  string
+	user      User
+	lastSeen  int64
+	expiresAt int64
+	prev      *sessionCacheNode
+	next      *sessionCacheNode
+}
+
+type sessionCacheShard struct {
+	mu    sync.Mutex
+	dbPtr *sql.DB
+	items map[string]*sessionCacheNode
+	head  *sessionCacheNode
+	tail  *sessionCacheNode
+}
+
+type shardedSessionCache struct {
+	shards  [sessionCacheShards]sessionCacheShard
+	touchMu sync.Mutex
+	touches map[string]int64
+}
+
+func fnvShard(s string, mask uint32) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h & mask
+}
+
+func (sh *sessionCacheShard) removeNodeLocked(n *sessionCacheNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		sh.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		sh.tail = n.prev
+	}
+	n.prev, n.next = nil, nil
+}
+
+func (sh *sessionCacheShard) pushFrontLocked(n *sessionCacheNode) {
+	n.prev = nil
+	n.next = sh.head
+	if sh.head != nil {
+		sh.head.prev = n
+	} else {
+		sh.tail = n
+	}
+	sh.head = n
+}
+
+func (c *shardedSessionCache) get(db *sql.DB, sid, token string, nowMs int64) (*User, int64, bool) {
+	sh := &c.shards[fnvShard(sid, sessionCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.dbPtr != db || sh.items == nil {
+		return nil, 0, false
+	}
+	n, ok := sh.items[sid]
+	if !ok {
+		return nil, 0, false
+	}
+	if n.expiresAt <= nowMs {
+		sh.removeNodeLocked(n)
+		delete(sh.items, sid)
+		return nil, 0, false
+	}
+	if subtle.ConstantTimeCompare([]byte(n.rawToken), []byte(token)) != 1 {
+		return nil, 0, false
+	}
+	if sh.head != n {
+		sh.removeNodeLocked(n)
+		sh.pushFrontLocked(n)
+	}
+	uCopy := n.user
+	return &uCopy, n.lastSeen, true
+}
+
+func (c *shardedSessionCache) put(db *sql.DB, sid, rawToken string, u User, lastSeen, expiresAt int64) {
+	sh := &c.shards[fnvShard(sid, sessionCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.dbPtr != db || sh.items == nil {
+		sh.dbPtr = db
+		sh.items = make(map[string]*sessionCacheNode, 32)
+		sh.head, sh.tail = nil, nil
+	}
+	if existing, ok := sh.items[sid]; ok {
+		existing.rawToken = rawToken
+		existing.user = u
+		existing.lastSeen = lastSeen
+		existing.expiresAt = expiresAt
+		if sh.head != existing {
+			sh.removeNodeLocked(existing)
+			sh.pushFrontLocked(existing)
+		}
+		return
+	}
+	for len(sh.items) >= sessionCachePerShard && sh.tail != nil {
+		victim := sh.tail
+		sh.removeNodeLocked(victim)
+		delete(sh.items, victim.sid)
+	}
+	n := &sessionCacheNode{
+		sid:       sid,
+		rawToken:  rawToken,
+		user:      u,
+		lastSeen:  lastSeen,
+		expiresAt: expiresAt,
+	}
+	sh.items[sid] = n
+	sh.pushFrontLocked(n)
+}
+
+func (c *shardedSessionCache) markTouched(sid string, nowMs int64) {
+	sh := &c.shards[fnvShard(sid, sessionCacheShards-1)]
+	sh.mu.Lock()
+	if sh.items != nil {
+		if n, ok := sh.items[sid]; ok {
+			n.lastSeen = nowMs
+		}
+	}
+	sh.mu.Unlock()
+
+	c.touchMu.Lock()
+	if c.touches == nil {
+		c.touches = map[string]int64{}
+	}
+	c.touches[sid] = nowMs
+	c.touchMu.Unlock()
+}
+
+func (c *shardedSessionCache) deleteSession(sid string) {
+	sh := &c.shards[fnvShard(sid, sessionCacheShards-1)]
+	sh.mu.Lock()
+	if sh.items != nil {
+		if n, ok := sh.items[sid]; ok {
+			sh.removeNodeLocked(n)
+			delete(sh.items, sid)
+		}
+	}
+	sh.mu.Unlock()
+
+	c.touchMu.Lock()
+	delete(c.touches, sid)
+	c.touchMu.Unlock()
+}
+
+func (c *shardedSessionCache) deleteUserSessions(userID string, exceptSID string) {
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		for sid, n := range sh.items {
+			if n.user.ID == userID && sid != exceptSID {
+				sh.removeNodeLocked(n)
+				delete(sh.items, sid)
+			}
+		}
+		sh.mu.Unlock()
+	}
+}
+
+func (c *shardedSessionCache) clear() {
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		sh.dbPtr = nil
+		clear(sh.items)
+		sh.head, sh.tail = nil, nil
+		sh.mu.Unlock()
+	}
+	c.touchMu.Lock()
+	clear(c.touches)
+	c.touchMu.Unlock()
+}
+
+func (s *Server) flushSessionTouches() {
+	if s == nil || s.db == nil {
+		return
+	}
+	s.sessionCache.touchMu.Lock()
+	if len(s.sessionCache.touches) == 0 {
+		s.sessionCache.touchMu.Unlock()
+		return
+	}
+	pending := s.sessionCache.touches
+	s.sessionCache.touches = map[string]int64{}
+	s.sessionCache.touchMu.Unlock()
+
+	_ = s.withTx(func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare(`UPDATE sessions SET last_seen = ? WHERE id = ? AND last_seen < ?`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for sid, ts := range pending {
+			_, _ = stmt.Exec(ts, sid, ts)
+		}
+		return nil
+	})
+}
+
+func sleepWithContext(r *http.Request, d time.Duration) {
+	if r == nil {
+		time.Sleep(d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-r.Context().Done():
+	}
+}
 
 func (s *Server) withAuthContext(r *http.Request, u *User, sid string) *http.Request {
 	ctx := context.WithValue(r.Context(), ctxKeyUser, u)
@@ -138,8 +366,11 @@ FROM users u WHERE u.id = ?`, id).
 	return &u, nil
 }
 
-// initAuth prepares the session secret and bootstraps the initial admin user.
+// initAuth prepares the session secret, clears in-memory caches (including after hot-restore),
+// and bootstraps the initial admin user.
 func (s *Server) initAuth() error {
+	s.clearAllCaches()
+
 	adminUser := strings.TrimSpace(s.cfg.AdminUser)
 	if adminUser == "" {
 		adminUser = "admin"
@@ -407,14 +638,35 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, use
 }
 
 func (s *Server) currentUserFromToken(token string, touch bool) (string, *User, bool) {
-	parts := strings.Split(token, ".")
-	switch len(parts) {
-	case 3:
-		sid, expStr, sig := parts[0], parts[1], parts[2]
+	d1 := strings.IndexByte(token, '.')
+	if d1 < 0 {
+		return "", nil, false
+	}
+	d2Rel := strings.IndexByte(token[d1+1:], '.')
+	if d2Rel >= 0 {
+		d2 := d1 + 1 + d2Rel
+		if strings.IndexByte(token[d2+1:], '.') >= 0 {
+			return "", nil, false
+		}
+		sid := token[:d1]
+		expStr := token[d1+1 : d2]
+		sig := token[d2+1:]
 		if sid == "" {
 			return "", nil, false
 		}
-		payload := sid + "." + expStr
+
+		if s.db != nil {
+			nowMs := now()
+			ro := s.roDB()
+			if cachedUser, lastSeen, hit := s.sessionCache.get(ro, sid, token, nowMs); hit {
+				if touch && nowMs-lastSeen >= sessionTouchThrottleMs {
+					s.sessionCache.markTouched(sid, nowMs)
+				}
+				return sid, cachedUser, true
+			}
+		}
+
+		payload := token[:d2]
 		if !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
 			return "", nil, false
 		}
@@ -426,13 +678,15 @@ func (s *Server) currentUserFromToken(token string, touch bool) (string, *User, 
 			adm := s.defaultAdminUsername()
 			return sid, &User{ID: "admin", Username: adm, DisplayName: adm, Role: "admin"}, true
 		}
+
+		ro := s.roDB()
 		var (
 			storedHash          string
 			lastSeen, expiresAt int64
 			u                   User
 			disabledInt         int
 		)
-		err = s.roDB().QueryRow(`SELECT s.token_hash, s.last_seen, s.expires_at,
+		err = ro.QueryRow(`SELECT s.token_hash, s.last_seen, s.expires_at,
   u.id, u.username, u.display_name, u.avatar, u.role, u.disabled, u.created_at, u.last_login_at
 FROM sessions s
 JOIN users u ON u.id = s.user_id
@@ -450,28 +704,27 @@ WHERE s.id = ? AND u.disabled = 0`, sid).
 		if expiresAt <= nowMs {
 			return "", nil, false
 		}
+		s.sessionCache.put(ro, sid, token, u, lastSeen, expiresAt)
 		if touch && nowMs-lastSeen >= sessionTouchThrottleMs {
-			_, _ = s.db.Exec(`UPDATE sessions SET last_seen = ? WHERE id = ?`, nowMs, sid)
+			s.sessionCache.markTouched(sid, nowMs)
 		}
 		return sid, &u, true
+	}
 
-	case 2:
-		if s.db != nil {
-			return "", nil, false
-		}
-		payload, sig := parts[0], parts[1]
-		if !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
-			return "", nil, false
-		}
-		expUnix, err := strconv.ParseInt(payload, 10, 64)
-		if err != nil || time.Now().Unix() >= expUnix {
-			return "", nil, false
-		}
-		adm := s.defaultAdminUsername()
-		return "legacy", &User{ID: "admin", Username: adm, DisplayName: adm, Role: "admin"}, true
-	default:
+	// Legacy 2-part token (supported only when s.db == nil in bare unit tests)
+	if s.db != nil {
 		return "", nil, false
 	}
+	payload, sig := token[:d1], token[d1+1:]
+	if !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
+		return "", nil, false
+	}
+	expUnix, err := strconv.ParseInt(payload, 10, 64)
+	if err != nil || time.Now().Unix() >= expUnix {
+		return "", nil, false
+	}
+	adm := s.defaultAdminUsername()
+	return "legacy", &User{ID: "admin", Username: adm, DisplayName: adm, Role: "admin"}, true
 }
 
 func (s *Server) currentUserFromSession(r *http.Request, touch bool) (string, *User, bool) {
@@ -681,22 +934,57 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ---- login rate limiting ----
+// ---- login rate limiting (fixed 16,384-slot O(1) doubly-linked LRU) ----
 
 type loginLimiter struct {
 	mu    sync.Mutex
 	fails map[string]*failRecord
+	head  *failRecord
+	tail  *failRecord
 }
 
 type failRecord struct {
+	ip    string
 	count int
 	until time.Time
 	last  time.Time
+	prev  *failRecord
+	next  *failRecord
 }
 
-func newLoginLimiter() *loginLimiter { return &loginLimiter{fails: map[string]*failRecord{}} }
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{fails: make(map[string]*failRecord, 64)}
+}
+
+func (l *loginLimiter) unlinkLocked(rec *failRecord) {
+	if rec.prev != nil {
+		rec.prev.next = rec.next
+	} else {
+		l.head = rec.next
+	}
+	if rec.next != nil {
+		rec.next.prev = rec.prev
+	} else {
+		l.tail = rec.prev
+	}
+	rec.prev, rec.next = nil, nil
+}
+
+func (l *loginLimiter) pushFrontLocked(rec *failRecord) {
+	rec.prev = nil
+	rec.next = l.head
+	if l.head != nil {
+		l.head.prev = rec
+	} else {
+		l.tail = rec
+	}
+	l.head = rec
+}
 
 func (l *loginLimiter) blocked(ip string) (bool, time.Duration) {
+	if l == nil {
+		return false, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.fails[ip]
@@ -704,37 +992,62 @@ func (l *loginLimiter) blocked(ip string) (bool, time.Duration) {
 		return false, 0
 	}
 	if d := time.Until(rec.until); d > 0 {
+		if l.head != rec {
+			l.unlinkLocked(rec)
+			l.pushFrontLocked(rec)
+		}
 		return true, d
 	}
 	return false, 0
 }
 
 func (l *loginLimiter) fail(ip string) {
+	if l == nil {
+		return
+	}
+	nowT := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.fails == nil {
+		l.fails = make(map[string]*failRecord, 64)
+	}
 	rec := l.fails[ip]
-	if rec == nil || time.Since(rec.last) > loginLockout {
-		rec = &failRecord{}
+	if rec != nil {
+		if nowT.Sub(rec.last) > loginLockout {
+			rec.count = 0
+			rec.until = time.Time{}
+		}
+		if l.head != rec {
+			l.unlinkLocked(rec)
+			l.pushFrontLocked(rec)
+		}
+	} else {
+		for len(l.fails) >= loginLimiterMaxItems && l.tail != nil {
+			victim := l.tail
+			l.unlinkLocked(victim)
+			delete(l.fails, victim.ip)
+		}
+		rec = &failRecord{ip: ip}
 		l.fails[ip] = rec
+		l.pushFrontLocked(rec)
 	}
 	rec.count++
-	rec.last = time.Now()
+	rec.last = nowT
 	if rec.count >= maxLoginFails {
-		rec.until = time.Now().Add(loginLockout)
+		rec.until = nowT.Add(loginLockout)
 		rec.count = 0
-	}
-	if len(l.fails) > 10000 {
-		for k, v := range l.fails {
-			if time.Since(v.last) > loginLockout {
-				delete(l.fails, k)
-			}
-		}
 	}
 }
 
 func (l *loginLimiter) reset(ip string) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
-	delete(l.fails, ip)
+	if rec := l.fails[ip]; rec != nil {
+		l.unlinkLocked(rec)
+		delete(l.fails, ip)
+	}
 	l.mu.Unlock()
 }
 
@@ -749,7 +1062,7 @@ type SessionView struct {
 	Current   bool   `json:"current"`
 }
 
-// POST /api/auth/login
+// POST /api/auth/login (runs outside outer withDBReadLock so failed login sleep never holds dbMu.RLock)
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(r) {
 		httpError(w, http.StatusForbidden, "跨站请求被拒绝")
@@ -769,6 +1082,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
+
+	s.dbMu.RLock()
 	username := strings.TrimSpace(body.Username)
 	if username == "" {
 		username = s.defaultAdminUsername()
@@ -778,11 +1093,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !s.verifyUserPassword(ur, body.Password) {
 		s.limiter.fail(ip)
 		s.audit("anonymous", "auth.login.fail", username, ip, map[string]any{"reason": "bad_password"})
-		time.Sleep(400 * time.Millisecond)
+		s.dbMu.RUnlock()
+		sleepWithContext(r, 400*time.Millisecond)
 		httpError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
 	if ur.Disabled {
+		s.dbMu.RUnlock()
 		httpError(w, http.StatusForbidden, "该账号已被禁用")
 		return
 	}
@@ -792,6 +1109,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if totpActive {
 		code := strings.TrimSpace(body.TOTPCode)
 		if code == "" {
+			s.dbMu.RUnlock()
 			writeJSON(w, http.StatusAccepted, map[string]any{"totp_required": true})
 			return
 		}
@@ -800,7 +1118,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if !validTOTP {
 			s.limiter.fail(ip)
 			s.audit(ur.Username, "auth.totp.fail", ur.ID, ip, nil)
-			time.Sleep(400 * time.Millisecond)
+			s.dbMu.RUnlock()
+			sleepWithContext(r, 400*time.Millisecond)
 			httpError(w, http.StatusUnauthorized, "两步验证码或恢复码无效")
 			return
 		}
@@ -809,6 +1128,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.limiter.reset(ip)
 	loginAt := now()
 	if _, err := s.db.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, loginAt, ur.ID); err != nil {
+		s.dbMu.RUnlock()
 		serverError(w, r, err)
 		return
 	}
@@ -816,6 +1136,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	sid, err := s.issueSessionForUser(w, r, ur.ID)
 	if err != nil {
+		s.dbMu.RUnlock()
 		serverError(w, r, err)
 		return
 	}
@@ -823,6 +1144,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.audit(ur.Username, "auth.totp.recovery_used", sid, ip, nil)
 	}
 	s.audit(ur.Username, "auth.login", sid, ip, map[string]any{"totp": totpActive})
+	s.dbMu.RUnlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"user": ur.User,
@@ -869,6 +1192,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if runes := []rune(displayName); len(runes) > 64 {
 		displayName = string(runes[:64])
+	}
+
+	// Fast duplicate username check before expensive 600k-iteration PBKDF2
+	if s.db != nil {
+		var exists int
+		if err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE username = ?)`, username).Scan(&exists); err == nil && exists == 1 {
+			httpError(w, http.StatusConflict, "该用户名已被占用")
+			return
+		}
 	}
 
 	pwHash, err := hashPassword(body.Password)
@@ -949,6 +1281,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.sessionCache.deleteUserSessions(cur.ID, "")
 	updated, err := s.loadUserByID(s.roDB(), cur.ID)
 	if err != nil {
 		serverError(w, r, err)
@@ -965,6 +1298,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if s.db != nil {
 		if c, err := r.Cookie(sessionCookie); err == nil {
 			if sid, u, valid := s.currentUserFromToken(c.Value, false); valid {
+				s.sessionCache.deleteSession(sid)
 				_, _ = s.db.Exec(`DELETE FROM sessions WHERE id = ?`, sid)
 				actor := "user"
 				if u != nil {
@@ -1015,8 +1349,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // GET /api/auth/sessions (requireAuth)
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
+	s.flushSessionTouches()
 	nowMs := now()
-	_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowMs)
 	curID, _ := s.currentSessionID(r)
 
 	rows, err := s.roDB().Query(`SELECT id, ip, user_agent, created_at, last_seen
@@ -1057,6 +1391,7 @@ func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "会话不存在")
 		return
 	}
+	s.sessionCache.deleteSession(id)
 	s.audit(cur.Username, "auth.session.revoke", id, s.clientIP(r), nil)
 	if id == curID {
 		http.SetCookie(w, &http.Cookie{
@@ -1081,6 +1416,7 @@ func (s *Server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	s.sessionCache.deleteUserSessions(cur.ID, curID)
 	revoked, _ := res.RowsAffected()
 	s.audit(cur.Username, "auth.session.revoke_others", curID, s.clientIP(r), map[string]any{"revoked": revoked})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": revoked})
@@ -1143,6 +1479,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.pwCache.Delete(cur.ID)
+	s.sessionCache.deleteUserSessions(cur.ID, "")
 
 	sid, err := s.issueSessionForUser(w, r, cur.ID)
 	if err != nil {
@@ -1268,6 +1605,14 @@ func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if runes := []rune(displayName); len(runes) > 64 {
 		displayName = string(runes[:64])
+	}
+
+	if s.db != nil {
+		var exists int
+		if err := s.roDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE username = ?)`, username).Scan(&exists); err == nil && exists == 1 {
+			httpError(w, http.StatusConflict, "该用户名已被占用")
+			return
+		}
 	}
 
 	pwHash, err := hashPassword(in.Password)
@@ -1427,8 +1772,12 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err, r)
 		return
 	}
+	s.sessionCache.deleteUserSessions(targetID, "")
 	if nextDisabled || hasPasswordReset {
 		s.pwCache.Delete(targetID)
+	}
+	if nextDisabled {
+		s.mcpGrantCache.deleteUserGrants(targetID)
 	}
 
 	updated, err := s.loadUserWithRepoCount(s.roDB(), targetID)
@@ -1476,7 +1825,8 @@ func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Clean up virtual FTS tables, fts_pending, and non-FK shares for all repos owned by targetID
+		// Clean up fts_pending and non-FK shares for all repos owned by targetID.
+		// Cascading delete on users -> repos -> nodes -> bt_records automatically removes docs_fts & records_fts via triggers.
 		var ownedRepoIDs []string
 		if err := scanRows(tx, func(rows *sql.Rows) error {
 			var rid string
@@ -1489,12 +1839,6 @@ func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, rid := range ownedRepoIDs {
-			if _, err := tx.Exec(`DELETE FROM docs_fts WHERE node_id IN (SELECT id FROM nodes WHERE repo_id = ?) OR repo_id = ?`, rid, rid); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM records_fts WHERE repo_id = ?`, rid); err != nil {
-				return err
-			}
 			if _, err := tx.Exec(`DELETE FROM fts_pending WHERE node_id IN (SELECT id FROM nodes WHERE repo_id = ?)`, rid); err != nil {
 				return err
 			}
@@ -1514,6 +1858,9 @@ func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.pwCache.Delete(targetID)
+	s.sessionCache.deleteUserSessions(targetID, "")
+	s.mcpGrantCache.deleteUserGrants(targetID)
+	s.invalidateRepoCaches("")
 	s.audit(cur.Username, "admin.user.delete", targetID, s.clientIP(r), map[string]any{"username": deletedUsername})
 	ok(w)
 }

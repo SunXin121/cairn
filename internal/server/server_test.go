@@ -499,12 +499,12 @@ func TestDualPoolWALAndBaselineSchema(t *testing.T) {
 	if _, err := e.srv.readDB.Exec(`INSERT INTO settings(key, value) VALUES('ro_test', '1')`); err == nil {
 		t.Fatal("readDB permitted a write query despite query_only(1)")
 	}
-	// Verify all required v2 foundation tables exist
+	// Verify all required foundation tables exist
 	for _, tbl := range []string{
 		"settings", "sessions", "passkey_credentials", "totp_config", "audit_logs",
 		"repos", "repo_members", "nodes", "node_members", "node_tags", "pins", "doc_contents", "doc_versions", "doc_links",
-		"bt_fields", "bt_views", "bt_records", "bt_record_history", "bt_forms", "bt_record_search",
-		"applied_batches", "docs_fts", "fts_pending", "attachments", "attachment_refs", "attachment_dirty",
+		"bt_fields", "bt_views", "bt_records", "bt_record_history", "bt_forms", "bt_record_dirty",
+		"applied_batches", "docs_fts", "records_fts", "fts_pending", "attachments", "attachment_refs", "attachment_dirty",
 		"shares", "templates", "mcp_grants", "mcp_oauth_clients", "mcp_oauth_codes", "backup_runs",
 	} {
 		var cnt int
@@ -513,7 +513,7 @@ func TestDualPoolWALAndBaselineSchema(t *testing.T) {
 		}
 	}
 	// Verify pruned legacy tables do NOT exist
-	for _, gone := range []string{"clipper_memos", "clipper_resources", "clipper_edit_sessions", "imgbed_uploads", "backup_blobs"} {
+	for _, gone := range []string{"clipper_memos", "clipper_resources", "clipper_edit_sessions", "imgbed_uploads", "backup_blobs", "bt_record_search"} {
 		var cnt int
 		if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, gone).Scan(&cnt); err != nil || cnt != 0 {
 			t.Fatalf("legacy table %q still present", gone)
@@ -529,5 +529,64 @@ func TestDualPoolWALAndBaselineSchema(t *testing.T) {
 		if _, exists := cfg[removedKey]; exists {
 			t.Fatalf("removed key %q still in /api/config: %v", removedKey, cfg)
 		}
+	}
+	if csp := e.srv.pageCSP(); !strings.Contains(csp, "https://esm.sh") || !strings.Contains(csp, "https://cdn.jsdelivr.net") {
+		t.Fatalf("expected pageCSP to allow external Excalidraw CDN origins, got: %s", csp)
+	}
+}
+
+func TestSSEResyncTreeCacheAndExcalidrawConfig(t *testing.T) {
+	e := newEnv(t, func(cfg *Config) {
+		cfg.ExcalidrawURL = "https://cdn.example-excalidraw.test/v1/"
+	})
+	if csp := e.srv.pageCSP(); !strings.Contains(csp, "https://cdn.example-excalidraw.test") {
+		t.Fatalf("custom ExcalidrawURL origin missing from pageCSP: %s", csp)
+	}
+	code, cfg := e.do(e.admin, "GET", "/api/config", nil)
+	if code != 200 || cfg["excalidraw_url"] != "https://cdn.example-excalidraw.test/v1/" {
+		t.Fatalf("expected excalidraw_url in /api/config, got: %d %v", code, cfg)
+	}
+
+	// Verify repoTreeCache hit + immediate trigger-backed invalidation on tag update
+	repoID, docID := e.repoWithDoc("hello tree cache")
+	code, raw1 := e.raw(e.admin, "GET", "/api/repos/"+repoID+"/tree", nil)
+	if code != 200 || strings.Contains(string(raw1), "perf-tag") {
+		t.Fatalf("initial tree: %d %s", code, raw1)
+	}
+	code, _ = e.do(e.admin, "PUT", "/api/docs/"+docID, map[string]any{
+		"title":    "D",
+		"markdown": "hello tree cache",
+		"tags":     []string{"perf-tag"},
+	})
+	if code != 200 {
+		t.Fatalf("PUT doc tags: %d", code)
+	}
+	code, raw2 := e.raw(e.admin, "GET", "/api/repos/"+repoID+"/tree", nil)
+	if code != 200 || !strings.Contains(string(raw2), "perf-tag") {
+		t.Fatalf("tree cache stale after tag-only doc update: %d %s", code, raw2)
+	}
+
+	// Verify SSE user-indexed hub delivers table.resync when batch exceeds 100 ops
+	var adminUID string
+	_ = e.srv.roDB().QueryRow(`SELECT id FROM users WHERE username = 'admin'`).Scan(&adminUID)
+	sub, ok := e.srv.events.subscribe(adminUID)
+	if !ok {
+		t.Fatal("events.subscribe failed")
+	}
+	defer e.srv.events.unsubscribe(sub)
+
+	bigOps := make([]tableOp, 101)
+	for i := range bigOps {
+		bigOps[i] = tableOp{Op: "record.update", ID: "r"}
+	}
+	e.srv.emitTableOps("tbl1", repoID, 42, "b1", "c1", bigOps, nil)
+	select {
+	case frame := <-sub.ch:
+		s := string(frame)
+		if !strings.Contains(s, `"type":"table.resync"`) || !strings.Contains(s, `"rev":42`) {
+			t.Fatalf("expected table.resync SSE frame, got: %s", s)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for table.resync SSE frame")
 	}
 }

@@ -1,9 +1,28 @@
 import { useLayoutEffect, useMemo, useState, type DragEvent } from 'react'
 import { openPopover } from '../components/dialog'
 import { IconChevron, IconPlus } from '../components/icons'
-import { cellMatches, cellValue, choiceOf, fmtDateTime, searchNeedle, titleReader, viewRecords, visibleFields } from './engine'
+import {
+  addDays,
+  calendarEndField,
+  calendarField,
+  calendarFieldOk,
+  cellMatches,
+  cellValue,
+  choiceOf,
+  dayOf,
+  dayStr,
+  diffDays,
+  parseDay,
+  searchNeedle,
+  titleReader,
+  viewRecords,
+  visibleFields,
+} from './engine'
 import type { TableModel } from './model'
-import { baseField, type Field, type Rec, type TableData, type View } from './types'
+import { useVirtualList } from './virtual'
+import type { Field, Rec, TableData, View } from './types'
+
+export { addDays, calendarEndField, calendarField, calendarFieldOk, dayOf, dayStr, diffDays, parseDay }
 
 interface Props {
   model: TableModel
@@ -15,38 +34,9 @@ interface Props {
   onSearchCount?: (n: number) => void
 }
 
-export const calendarFieldOk = (f: Field) => baseField(f).type === 'date' || f.type === 'created_time' || f.type === 'modified_time'
-
-export function calendarField(t: TableData, v: View): Field | undefined {
-  return t.fields.find((f) => f.id === v.config.dateField && calendarFieldOk(f)) ?? t.fields.find((f) => f.type === 'date') ?? t.fields.find(calendarFieldOk)
-}
-
-export function calendarEndField(t: TableData, v: View): Field | undefined {
-  return t.fields.find((f) => f.id === v.config.endField && calendarFieldOk(f))
-}
-
-const DAY = 86_400_000
 const WEEK = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 const MAX_CHIPS = 3
 const MAX_SPAN = 62
-
-export function dayOf(v: any): string | undefined {
-  if (typeof v === 'number') return fmtDateTime(v, false)
-  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10)
-  return undefined
-}
-
-export const parseDay = (s: string) => {
-  const [y, m, d] = s.split('-').map(Number)
-  return new Date(y, m - 1, d)
-}
-export const dayStr = (d: Date) => fmtDateTime(d.getTime(), false)
-export const addDays = (s: string, n: number) => {
-  const d = parseDay(s)
-  d.setDate(d.getDate() + n)
-  return dayStr(d)
-}
-export const diffDays = (a: string, b: string) => Math.round((parseDay(a).getTime() - parseDay(b).getTime()) / DAY)
 
 export default function CalendarView({ model, table, view, readOnly, onOpenRecord, search = '', onSearchCount }: Props) {
   const field = calendarField(table, view)
@@ -56,13 +46,15 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
     [table.fields, view.config.colorField],
   )
   const needle = searchNeedle(search)
+  const visFields = useMemo(() => visibleFields(table, view), [table, view])
   const records = useMemo(() => {
     const list = viewRecords(table, view, model.sticky)
     if (!needle) return list
-    const fields = visibleFields(table, view)
-    return list.filter((r) => fields.some((f) => cellMatches(f, r, needle)))
-  }, [table, view, model, needle])
+    return list.filter((r) => visFields.some((f) => cellMatches(f, r, needle)))
+  }, [table, view, model, needle, visFields])
   useLayoutEffect(() => onSearchCount?.(records.length), [records.length, onSearchCount])
+
+  const ids = useMemo(() => records.map((r) => r.id), [records])
   const today = dayStr(new Date())
   const [month, setMonth] = useState(() => today.slice(0, 7))
   const [drag, setDrag] = useState<{ id: string; from: string } | null>(null)
@@ -108,6 +100,8 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
     return { byDay, unscheduled }
   }, [records, field, end, days])
 
+  const readTitle = useMemo(() => titleReader(table, view), [table, view])
+
   if (!field)
     return (
       <div className="bt-kanban-empty">
@@ -115,12 +109,10 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
       </div>
     )
 
-  const ids = records.map((r) => r.id)
-  const readTitle = titleReader(table, view)
   const title = (r: Rec) => readTitle(r) || '未命名记录'
   const chipColorCls = (r: Rec) => {
     if (!colorField) return ''
-    const c = choiceOf(colorField, r.data[colorField.id])
+    const c = choiceOf(colorField, cellValue(r, colorField))
     return c ? ` c${c.color % 10}` : ''
   }
   const shift = (n: number) => {
@@ -157,21 +149,16 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
     openPopover(
       el,
       (close) => (
-        <div className="bt-cal-pop">
-          <div className="bt-panel-title">{heading}</div>
-          {list.map((r) => (
-            <button
-              key={r.id}
-              className={'bt-cal-chip' + chipColorCls(r)}
-              onClick={() => {
-                close()
-                onOpenRecord(r.id, list.map((x) => x.id))
-              }}
-            >
-              <span className="ellipsis">{title(r)}</span>
-            </button>
-          ))}
-        </div>
+        <CalendarRecordList
+          list={list}
+          heading={heading}
+          colorField={colorField}
+          readTitle={readTitle}
+          onPick={(recId, listIds) => {
+            close()
+            onOpenRecord(recId, listIds)
+          }}
+        />
       ),
       { width: 268 },
     )
@@ -231,6 +218,7 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
               </div>
               {shown.map((r) => {
                 const s = dayOf(cellValue(r, field))
+                const t = title(r)
                 return (
                   <button
                     key={r.id}
@@ -246,9 +234,9 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
                       setOver(null)
                     }}
                     onClick={() => onOpenRecord(r.id, ids)}
-                    title={title(r)}
+                    title={t}
                   >
-                    <span className="ellipsis">{title(r)}</span>
+                    <span className="ellipsis">{t}</span>
                   </button>
                 )
               })}
@@ -258,6 +246,53 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
                 </button>
               )}
             </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function CalendarRecordList({
+  list,
+  heading,
+  colorField,
+  readTitle,
+  onPick,
+}: {
+  list: Rec[]
+  heading: string
+  colorField: Field | undefined
+  readTitle: (r: Rec) => string
+  onPick: (recId: string, listIds: string[]) => void
+}) {
+  const vList = useVirtualList<HTMLDivElement>(list.length, 27, 10)
+  const listIds = useMemo(() => list.map((r) => r.id), [list])
+  return (
+    <div className="bt-cal-pop">
+      <div className="bt-panel-title">{heading}</div>
+      <div
+        ref={vList.containerRef}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          paddingTop: vList.before,
+          paddingBottom: vList.after,
+        }}
+      >
+        {list.slice(vList.start, vList.end).map((r) => {
+          const c = colorField ? choiceOf(colorField, cellValue(r, colorField)) : undefined
+          const cls = c ? ` c${c.color % 10}` : ''
+          return (
+            <button
+              key={r.id}
+              data-vrow
+              className={'bt-cal-chip' + cls}
+              onClick={() => onPick(r.id, listIds)}
+            >
+              <span className="ellipsis">{readTitle(r) || '未命名记录'}</span>
+            </button>
           )
         })}
       </div>

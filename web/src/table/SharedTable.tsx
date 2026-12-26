@@ -9,19 +9,49 @@ import { TableModel } from './model'
 import TableView from './TableView'
 import './table.css'
 
+const shareViewTypesKey = (token: string, tableId: string) => `qj.shareViewTypes.${token}.${tableId}`
+
 /** Read-only table for share links; view settings (filters etc.) change only locally. */
 export default function SharedTable({ token, tableId, header }: { token: string; tableId: string; header: (extra: ReactNode) => ReactNode }) {
   const [model, setModel] = useState<TableModel | null>(null)
   const [error, setError] = useState('')
   const [params, setParams] = useSearchParams()
+  const initialViewParam = params.get('view') ?? undefined
+  const hasRecordParam = params.has('record')
 
   useEffect(() => {
     setModel(null)
     setError('')
+    let wantSchemaOnly = false
+    if (!hasRecordParam) {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(shareViewTypesKey(token, tableId)) ?? 'null') as Record<string, string> | null
+        if (cached) {
+          const targetId = initialViewParam ?? cached.__default
+          if (targetId && cached[targetId] === 'form') wantSchemaOnly = true
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     shareApi
-      .table(token, tableId)
+      .table(token, tableId, undefined, wantSchemaOnly ? { records: 0 } : undefined)
       .then((t) => {
-        setModel(new TableModel(t, { readOnly: true }))
+        try {
+          const map: Record<string, string> = {}
+          if (t.views[0]) map.__default = t.views[0].id
+          for (const v of t.views) map[v.id] = v.type
+          sessionStorage.setItem(shareViewTypesKey(token, tableId), JSON.stringify(map))
+        } catch {
+          /* ignore */
+        }
+        setModel(
+          new TableModel(t, {
+            readOnly: true,
+            schemaOnly: wantSchemaOnly && t.records.length === 0,
+            fetchTable: () => shareApi.table(token, tableId),
+          }),
+        )
         const name = t.title.trim() || '未命名表格'
         setPageMeta({
           title: `${name} - Cairn`,
@@ -31,6 +61,7 @@ export default function SharedTable({ token, tableId, header }: { token: string;
         })
       })
       .catch((e) => setError(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, tableId])
 
   const title = model?.state.title.trim() || (model ? '未命名表格' : '')

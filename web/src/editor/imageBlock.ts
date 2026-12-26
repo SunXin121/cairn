@@ -20,49 +20,13 @@ import { uploadFile } from '../api'
 import { toast } from '../components/dialog'
 import { collectDocumentMedia, openMediaLightbox } from '../components/MediaLightbox'
 import { classifyAttachmentUrl, handlePdfToggleClick, renderAttachmentCardHtml } from './attachmentUtils'
-import { isImageRatio } from './imageRatio'
+import { convertStandaloneImages, isImageRatio, type ImageMdNode } from './imageAst'
 import { imageSize, rememberImageSize } from './sizeMemo'
 
-interface MdNode {
-  type: string
-  url?: string
-  alt?: string | null
-  title?: string | null
-  value?: string
-  children?: MdNode[]
-  [key: string]: unknown
-}
-
-const BLOCK_PARENTS = new Set(['root', 'listItem', 'blockquote', 'footnoteDefinition', 'details', 'htmlAlign'])
-
-export function convertStandaloneImages(node: MdNode) {
-  const kids = node.children
-  if (!kids) return
-  if (BLOCK_PARENTS.has(node.type)) {
-    for (let i = 0; i < kids.length; i++) {
-      const child = kids[i]
-      if (child.type === 'paragraph' && child.children?.length) {
-        const nonEmpty = child.children.filter((c) => !(c.type === 'text' && !String(c.value ?? '').trim()))
-        if (nonEmpty.length === 1 && nonEmpty[0].type === 'image' && typeof nonEmpty[0].url === 'string') {
-          const img = nonEmpty[0]
-          kids[i] = {
-            type: 'image-block',
-            url: img.url,
-            alt: img.alt ?? '',
-            title: img.title ?? '',
-          }
-          continue
-        }
-      }
-      convertStandaloneImages(child)
-    }
-  } else {
-    for (const child of kids) convertStandaloneImages(child)
-  }
-}
+export { convertStandaloneImages }
 
 export const remarkImageBlockPlugin = $remark('qj-image-block-remark', () => () => (tree) => {
-  convertStandaloneImages(tree as MdNode)
+  convertStandaloneImages(tree as ImageMdNode)
 })
 
 function parseAltAndRatio(alt: string | null | undefined, title: string | null | undefined): { ratio: number; caption: string } {
@@ -450,9 +414,10 @@ function standaloneAttachmentLink(para: PMNode): ReturnType<typeof classifyAttac
   return parsed
 }
 
-function buildAttachmentDecorations(doc: PMNode): DecorationSet {
+function attachmentDecorationsInRange(doc: PMNode, from: number, to: number): Decoration[] {
   const decos: Decoration[] = []
-  doc.descendants((node, pos) => {
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === 'code_block') return false
     if (node.type.name === 'paragraph') {
       const att = standaloneAttachmentLink(node)
       if (att) {
@@ -488,7 +453,13 @@ function buildAttachmentDecorations(doc: PMNode): DecorationSet {
     }
     return true
   })
-  return DecorationSet.create(doc, decos)
+  return decos
+}
+
+function topLevelAttachmentSpan(doc: PMNode, from: number, to: number): [number, number] {
+  const a = doc.resolve(Math.max(0, Math.min(from, doc.content.size)))
+  const b = doc.resolve(Math.max(0, Math.min(to, doc.content.size)))
+  return [a.depth > 0 ? a.before(1) : a.pos, b.depth > 0 ? b.after(1) : b.pos]
 }
 
 export const attachmentCardPlugin = $prose(
@@ -496,10 +467,30 @@ export const attachmentCardPlugin = $prose(
     new Plugin<DecorationSet>({
       key: attachmentDecoKey,
       state: {
-        init: (_, state) => buildAttachmentDecorations(state.doc),
+        init: (_, state) =>
+          DecorationSet.create(state.doc, attachmentDecorationsInRange(state.doc, 0, state.doc.content.size)),
         apply(tr, prev, _oldState, newState) {
           if (!tr.docChanged) return prev
-          return buildAttachmentDecorations(newState.doc)
+          const doc = newState.doc
+          const ranges: [number, number][] = []
+          tr.mapping.maps.forEach((map, i) => {
+            const rest = tr.mapping.slice(i + 1)
+            map.forEach((_os, _oe, ns, ne) => ranges.push([rest.map(ns, -1), rest.map(ne, 1)]))
+          })
+          if (ranges.length === 0) return prev.map(tr.mapping, doc)
+
+          let decos = prev.map(tr.mapping, doc)
+          const spans = ranges
+            .map(([a, b]) => topLevelAttachmentSpan(doc, Math.min(a, b), Math.max(a, b)))
+            .sort((x, y) => x[0] - y[0])
+          for (let i = 0; i < spans.length; i++) {
+            const from = spans[i][0]
+            let to = spans[i][1]
+            while (i + 1 < spans.length && spans[i + 1][0] <= to) to = Math.max(to, spans[++i][1])
+            const stale = decos.find(from, to).filter((d) => d.from >= from && d.to <= to)
+            decos = decos.remove(stale).add(doc, attachmentDecorationsInRange(doc, from, to))
+          }
+          return decos
         },
       },
       props: {

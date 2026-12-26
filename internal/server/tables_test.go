@@ -1,7 +1,11 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -223,5 +227,165 @@ func TestRecordHistory(t *testing.T) {
 	e.srv.db.QueryRow(`SELECT COUNT(*) FROM bt_record_history WHERE record_id = 'newrec0001'`).Scan(&n)
 	if n != 0 || len(history()) != 3 {
 		t.Fatalf("purge: %d left, %d for live record", n, len(history()))
+	}
+}
+
+func TestTableSchemaOnlyWindowedAndStreamingExport(t *testing.T) {
+	e := newEnv(t)
+	_, targetID := e.newTable("关联项目表")
+	_, targetTB := e.table("/api/tables/" + targetID)
+	tName := targetTB.Fields[0].ID
+	e.ops(targetID,
+		map[string]any{"op": "record.update", "id": targetTB.Records[0].ID, "data": map[string]any{tName: "核心底座"}},
+		map[string]any{"op": "record.update", "id": targetTB.Records[1].ID, "data": map[string]any{tName: "边缘网关"}},
+	)
+
+	_, tblID := e.newTable("导出与分页测试")
+	_, tb := e.table("/api/tables/" + tblID)
+	fName, fStatus, fDate := tb.Fields[0].ID, tb.Fields[1].ID, tb.Fields[2].ID
+	var opts struct {
+		Choices []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"choices"`
+	}
+	_ = json.Unmarshal(tb.Fields[1].Options, &opts)
+	cDoing := opts.Choices[1].ID // 进行中
+
+	code, res := e.ops(tblID,
+		map[string]any{"op": "field.create", "id": "fldamt001", "name": "金额", "type": "number", "sort": 10},
+		map[string]any{"op": "field.create", "id": "fldtax001", "name": "含税额", "type": "formula", "sort": 11, "options": map[string]any{"expr": "{#fldamt001} * 1.5"}},
+		map[string]any{"op": "field.create", "id": "fldlnk001", "name": "所属项目", "type": "link", "sort": 12, "options": map[string]any{"table": targetID, "multiple": false}},
+		map[string]any{"op": "record.update", "id": tb.Records[0].ID, "data": map[string]any{
+			fName: "订单A", fStatus: cDoing, fDate: "2026-05-20", "fldamt001": 200, "fldlnk001": []string{targetTB.Records[0].ID},
+		}},
+		map[string]any{"op": "record.update", "id": tb.Records[1].ID, "data": map[string]any{
+			fName: "订单B", fStatus: cDoing, fDate: "2026-05-21", "fldamt001": 400, "fldlnk001": []string{targetTB.Records[1].ID},
+		}},
+		map[string]any{"op": "record.create", "id": "recpage04", "sort": 4, "data": map[string]any{
+			fName: "订单D", "fldamt001": 800,
+		}},
+	)
+	if code != 200 {
+		t.Fatalf("setup ops failed: %d %v", code, res)
+	}
+
+	// 1. ?records=0 returns schema + views + total_records + schema-only linked without hydrating rows
+	code, raw0 := e.raw(e.admin, "GET", "/api/tables/"+tblID+"?records=0", nil)
+	if code != 200 {
+		t.Fatalf("GET ?records=0 failed: %d %s", code, raw0)
+	}
+	var resp0 struct {
+		Fields       []Field              `json:"fields"`
+		Views        []View               `json:"views"`
+		Records      []Record             `json:"records"`
+		TotalRecords *int                 `json:"total_records"`
+		Linked       map[string]tableResp `json:"linked"`
+	}
+	if err := json.Unmarshal(raw0, &resp0); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp0.Records) != 0 || resp0.TotalRecords == nil || *resp0.TotalRecords != 4 || len(resp0.Fields) != 6 || len(resp0.Views) != 1 {
+		t.Fatalf("unexpected ?records=0 payload: %s", raw0)
+	}
+	if len(resp0.Linked[targetID].Fields) == 0 || len(resp0.Linked[targetID].Records) != 0 {
+		t.Fatalf("expected schema-only linked table on ?records=0, got %+v", resp0.Linked[targetID])
+	}
+
+	// 2. ?limit=2&offset=1 returns exact 2-row page and trims linked records to that page
+	code, rawPage := e.raw(e.admin, "GET", "/api/tables/"+tblID+"?limit=2&offset=1", nil)
+	if code != 200 {
+		t.Fatalf("GET ?limit=2&offset=1 failed: %d %s", code, rawPage)
+	}
+	var respPage struct {
+		Records      []Record             `json:"records"`
+		TotalRecords *int                 `json:"total_records"`
+		Linked       map[string]tableResp `json:"linked"`
+	}
+	if err := json.Unmarshal(rawPage, &respPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(respPage.Records) != 2 || respPage.Records[0].ID != tb.Records[1].ID || respPage.TotalRecords == nil || *respPage.TotalRecords != 4 {
+		t.Fatalf("unexpected ?limit=2&offset=1 payload: %s", rawPage)
+	}
+	if len(respPage.Linked[targetID].Records) != 1 || respPage.Linked[targetID].Records[0].ID != targetTB.Records[1].ID {
+		t.Fatalf("expected trimmed linked records for page, got %+v", respPage.Linked[targetID].Records)
+	}
+
+	// 3. Streaming ?format=csv export includes choice label, formula value (300, 600, 1200), and linked title
+	code, csvBytes := e.raw(e.admin, "GET", "/api/tables/"+tblID+"?format=csv", nil)
+	if code != 200 {
+		t.Fatalf("GET ?format=csv failed: %d %s", code, csvBytes)
+	}
+	csvStr := string(csvBytes)
+	if !strings.HasPrefix(csvStr, "\uFEFF名称,状态,日期,金额,含税额,所属项目\r\n") ||
+		!strings.Contains(csvStr, "订单A,进行中,2026-05-20,200,300,核心底座\r\n") ||
+		!strings.Contains(csvStr, "订单B,进行中,2026-05-21,400,600,边缘网关\r\n") {
+		t.Fatalf("unexpected streaming CSV output:\n%s", csvStr)
+	}
+
+	// 4. Streaming ?format=xlsx export produces valid OOXML zip with sharedStrings + numeric formula values + Excel serial dates
+	code, xlsxBytes := e.raw(e.admin, "GET", "/api/tables/"+tblID+"?format=xlsx", nil)
+	if code != 200 {
+		t.Fatalf("GET ?format=xlsx failed: %d", code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(xlsxBytes), int64(len(xlsxBytes)))
+	if err != nil {
+		t.Fatalf("invalid xlsx zip archive: %v", err)
+	}
+	xlsxFiles := map[string]string{}
+	for _, zf := range zr.File {
+		rc, err := zf.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		xlsxFiles[zf.Name] = string(b)
+	}
+	sst := xlsxFiles["xl/sharedStrings.xml"]
+	sheet := xlsxFiles["xl/worksheets/sheet1.xml"]
+	if !strings.Contains(sst, "订单A") || !strings.Contains(sst, "进行中") || !strings.Contains(sst, "核心底座") {
+		t.Fatalf("xl/sharedStrings.xml missing expected cell strings:\n%s", sst)
+	}
+	// Formula results 300, 600, 1200 and Excel serial date 46162 (2026-05-20)
+	if !strings.Contains(sheet, "<v>300</v>") || !strings.Contains(sheet, "<v>600</v>") || !strings.Contains(sheet, "<v>1200</v>") || !strings.Contains(sheet, "<v>46162</v>") {
+		t.Fatalf("xl/worksheets/sheet1.xml missing numeric/date values:\n%s", sheet)
+	}
+}
+
+func TestRecordHistoryIncrementalLiveCap(t *testing.T) {
+	e := newEnv(t)
+	_, tblID := e.newTable("历史上限测试")
+	_, tb := e.table("/api/tables/" + tblID)
+	f1 := tb.Fields[0].ID
+	code, res := e.ops(tblID, map[string]any{"op": "field.create", "id": "fldhist02", "name": "备注", "type": "text", "sort": 10})
+	if code != 200 {
+		t.Fatalf("create field: %d %v", code, res)
+	}
+	recID := tb.Records[0].ID
+
+	// Alternate edits across two distinct fields 215 times so entries do not merge within historyMergeWindow.
+	for i := 1; i <= 215; i++ {
+		fid := f1
+		if i%2 == 0 {
+			fid = "fldhist02"
+		}
+		c, r := e.ops(tblID, map[string]any{
+			"op":   "record.update",
+			"id":   recID,
+			"data": map[string]any{fid: fmt.Sprintf("v-%d", i)},
+		})
+		if c != 200 {
+			t.Fatalf("iter %d failed: %d %v", i, c, r)
+		}
+	}
+
+	var count int
+	if err := e.srv.roDB().QueryRow(`SELECT COUNT(*) FROM bt_record_history WHERE table_node_id = ? AND record_id = ?`, tblID, recID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != maxLiveRecordHistory {
+		t.Fatalf("expected bt_record_history incrementally capped at %d, got %d", maxLiveRecordHistory, count)
 	}
 }

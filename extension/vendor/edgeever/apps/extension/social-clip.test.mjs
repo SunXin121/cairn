@@ -4,7 +4,7 @@ import {createDocument} from '@mixmark-io/domino';
 import {readFileSync} from 'node:fs';
 import {platformTarget, socialPlatform} from './src/platform-clip.ts';
 import {readSocial,socialPostCard} from './src/social-clip.ts';
-import {docToText,markdownToDoc} from '../../packages/shared/src/content.ts';
+import {docToText,markdownToDoc} from '../../../../tests/markdown-to-doc.mjs';
 export const socialSamples={
  bluesky:{url:'https://bsky.app/profile/bsky.app/post/3mhgg5ja5gc2w',title:'v1.119 is live!',author:'Bluesky',images:1,text:"what's a bot and what's not."},
  facebook:{url:'https://www.facebook.com/NASA/posts/pfbid0dPToN66CzcAHGMoaNe3jszH4FfBKvqkE5gogCNJkTxXDPsSGYrGvcVwsLgByyMQQl',author:'NASA - National Aeronautics and Space Administration',images:1,text:'in the red cloud'},

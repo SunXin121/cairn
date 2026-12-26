@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	_ "time/tzdata"
 
 	"qingjian/internal/server"
 	"qingjian/web"
@@ -59,25 +58,36 @@ func runHealthcheck(addr string) int {
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 2*time.Second)
 	if err != nil {
 		return 1
 	}
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte("GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")); err != nil {
+		return 1
+	}
+	var buf [64]byte
+	n, _ := conn.Read(buf[:])
+	if n >= 12 && strings.HasPrefix(string(buf[:n]), "HTTP/1.") && string(buf[9:12]) == "200" {
 		return 0
 	}
 	return 1
 }
 
 func main() {
-	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz and exit (for scratch container HEALTHCHECK)")
+	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz and exit")
 	flag.Parse()
 
 	addr := env("QINGJIAN_ADDR", ":8080")
 	if *healthcheck {
 		os.Exit(runHealthcheck(addr))
+	}
+
+	tlsCert := strings.TrimSpace(os.Getenv("QINGJIAN_TLS_CERT"))
+	tlsKey := strings.TrimSpace(os.Getenv("QINGJIAN_TLS_KEY"))
+	if (tlsCert == "") != (tlsKey == "") {
+		log.Fatal("both QINGJIAN_TLS_CERT and QINGJIAN_TLS_KEY must be set to enable TLS")
 	}
 
 	adminUser := strings.TrimSpace(os.Getenv("QINGJIAN_ADMIN_USER"))
@@ -116,16 +126,29 @@ func main() {
 	}
 	defer srv.Close()
 
+	var protos http.Protocols
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(true)
+	protos.SetUnencryptedHTTP2(true)
+
 	hs := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
+		Protocols:         &protos,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 	go func() {
 		log.Printf("Cairn %s listening on %s (data: %s)", version, cfg.Addr, cfg.DataDir)
-		if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+		var serveErr error
+		if tlsCert != "" {
+			serveErr = hs.ListenAndServeTLS(tlsCert, tlsKey)
+		} else {
+			serveErr = hs.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			log.Fatal(serveErr)
 		}
 	}()
 

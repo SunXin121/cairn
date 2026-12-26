@@ -2,22 +2,19 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { api, authEvents, type UserInfo } from './api'
 import ErrorBoundary from './components/ErrorBoundary'
-import SearchDialog from './components/SearchDialog'
-import { openShortcutsDialog } from './components/ShortcutsDialog'
 import Sidebar from './components/Sidebar'
 import { cn, Loading } from './components/ui'
 import { onAppEvent } from './events'
-import Home from './pages/Home'
-import Login from './pages/Login'
-import RepoHome from './pages/RepoHome'
-import Trash from './pages/Trash'
 import { setPageMeta } from './seo'
-import { setCurrentUserSnapshot, StoreProvider, useStore, useStoreUI } from './store'
+import { setCurrentUserSnapshot, StoreProvider, useStoreActions, useStoreUI } from './store'
 import { startRealtimeStream, stopRealtimeStream } from './sync/realtime'
-import SplitWorkspace from './workspace/SplitWorkspace'
-import { WorkspaceProvider } from './workspace/WorkspaceContext'
+import { useWorkspace, WorkspaceProvider } from './workspace/WorkspaceContext'
 import { readSplitFromSearch, withSplitSearchParam } from './workspace/workspaceState'
 
+const Home = lazy(() => import('./pages/Home'))
+const Login = lazy(() => import('./pages/Login'))
+const RepoHome = lazy(() => import('./pages/RepoHome'))
+const Trash = lazy(() => import('./pages/Trash'))
 const DocPage = lazy(() => import('./pages/DocPage'))
 const TablePage = lazy(() => import('./pages/TablePage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
@@ -26,15 +23,32 @@ const Shares = lazy(() => import('./pages/Shares'))
 const SharedWithMe = lazy(() => import('./pages/SharedWithMe'))
 const Settings = lazy(() => import('./pages/Settings'))
 const OAuthConsent = lazy(() => import('./pages/OAuthConsent'))
+const SplitWorkspace = lazy(() => import('./workspace/SplitWorkspace'))
+const SearchDialog = lazy(() => import('./components/SearchDialog'))
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   return Boolean(target.closest('input, textarea, select, [contenteditable="true"], .cm-editor, .ProseMirror'))
 }
 
+function SearchDialogHost() {
+  const { searchOpen } = useStoreUI()
+  const [everOpened, setEverOpened] = useState(searchOpen)
+  useEffect(() => {
+    if (searchOpen && !everOpened) setEverOpened(true)
+  }, [searchOpen, everOpened])
+  if (!everOpened && !searchOpen) return null
+  return (
+    <Suspense fallback={null}>
+      <SearchDialog />
+    </Suspense>
+  )
+}
+
 function Shell() {
-  const { setSidebarOpen, toggleSidebarCollapsed, loadTree, treeRepoId } = useStore()
+  const { setSidebarOpen, toggleSidebarCollapsed, setSearchOpen, reloadTreeIfActive } = useStoreActions()
   const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
+  const ws = useWorkspace()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -51,6 +65,11 @@ function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
+        return
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
         e.preventDefault()
         if (window.matchMedia('(min-width: 768px)').matches) toggleSidebarCollapsed()
@@ -60,12 +79,12 @@ function Shell() {
       if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (isEditableTarget(e.target) || document.querySelector('[data-modal], .ink-board-modal')) return
         e.preventDefault()
-        openShortcutsDialog()
+        void import('./components/ShortcutsDialog').then((m) => m.openShortcutsDialog())
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [toggleSidebarCollapsed, setSidebarOpen, sidebarOpen])
+  }, [toggleSidebarCollapsed, setSidebarOpen, setSearchOpen, sidebarOpen])
 
   useEffect(() => {
     return onAppEvent('qj-nav', (path) => {
@@ -83,9 +102,9 @@ function Shell() {
 
   useEffect(() => {
     return onAppEvent('qj-tree-changed', (repo) => {
-      if (repo === treeRepoId) loadTree(repo)
+      reloadTreeIfActive(repo)
     })
-  }, [loadTree, treeRepoId])
+  }, [reloadTreeIfActive])
 
   return (
     <div className="flex min-h-dvh bg-editor">
@@ -106,13 +125,17 @@ function Shell() {
       >
         <ErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<Loading />}>
-            <SplitWorkspace>
+            {ws?.splitPath ? (
+              <SplitWorkspace>
+                <Outlet />
+              </SplitWorkspace>
+            ) : (
               <Outlet />
-            </SplitWorkspace>
+            )}
           </Suspense>
         </ErrorBoundary>
       </div>
-      <SearchDialog />
+      <SearchDialogHost />
     </div>
   )
 }
@@ -167,20 +190,22 @@ function AuthGate() {
     return state === 'in' ? (
       <Navigate to={nextUrl} replace />
     ) : (
-      <Login
-        initialAllowRegister={allowRegister}
-        onLogin={(user) => {
-          if (user) {
-            setCurrentUser(user)
-            setCurrentUserSnapshot(user)
-            setAdminFlag(user.role === 'admin')
-          } else {
-            void refreshMe()
-          }
-          setState('in')
-          navigate(nextUrl, { replace: true })
-        }}
-      />
+      <Suspense fallback={<Loading className="min-h-dvh" />}>
+        <Login
+          initialAllowRegister={allowRegister}
+          onLogin={(user) => {
+            if (user) {
+              setCurrentUser(user)
+              setCurrentUserSnapshot(user)
+              setAdminFlag(user.role === 'admin')
+            } else {
+              void refreshMe()
+            }
+            setState('in')
+            navigate(nextUrl, { replace: true })
+          }}
+        />
+      </Suspense>
     )
   }
   if (state === 'out') return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />

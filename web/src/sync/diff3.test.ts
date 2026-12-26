@@ -95,4 +95,26 @@ describe('3-way line-level merge (merge3)', () => {
     expect(res.conflict).toBe(false)
     expect(res.merged).toBe('第一行（改）\n第二行\n第三行（改）')
   })
+
+  it('merges 30,000-line documents with prefix/suffix trimming and >4,000-edit linear anchor fallback quickly', () => {
+    const baseArr = Array.from({ length: 30_000 }, (_, i) => `paragraph-line-${i}`)
+    const localArr = baseArr.slice()
+    const remoteArr = baseArr.slice()
+    localArr[10] = 'paragraph-line-10-local'
+    remoteArr[29_990] = 'paragraph-line-29990-remote'
+    const fastRes = merge3(baseArr.join('\n'), localArr.join('\n'), remoteArr.join('\n'))
+    expect(fastRes.conflict).toBe(false)
+    expect(fastRes.merged).toContain('paragraph-line-10-local')
+    expect(fastRes.merged).toContain('paragraph-line-29990-remote')
+
+    // Exceeds MAX_MYERS_EDIT_LENGTH (3,500) on one side while preserving unique anchors
+    const bigBase = Array.from({ length: 6_000 }, (_, i) => `anchor-${i}`)
+    const bigLocal = bigBase.map((line, i) => (i >= 500 && i < 4_800 ? `rewritten-${i}` : line))
+    const bigRemote = bigBase.slice()
+    bigRemote[5_900] = 'remote-tail-edit'
+    const fallbackRes = merge3(bigBase.join('\n'), bigLocal.join('\n'), bigRemote.join('\n'))
+    expect(fallbackRes.conflict).toBe(false)
+    expect(fallbackRes.merged).toContain('rewritten-2500')
+    expect(fallbackRes.merged).toContain('remote-tail-edit')
+  })
 })

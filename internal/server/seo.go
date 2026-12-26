@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -51,7 +52,6 @@ func prefersMarkdown(r *http.Request) bool {
 	if accept == "" || !strings.Contains(accept, "text/markdown") {
 		return false
 	}
-	// Compare quality weights if both text/html and text/markdown are listed.
 	mdQ, htmlQ := acceptQuality(accept, "text/markdown"), acceptQuality(accept, "text/html")
 	return mdQ > 0 && mdQ >= htmlQ
 }
@@ -80,7 +80,7 @@ func acceptQuality(accept, media string) float64 {
 	return best
 }
 
-func writeMarkdown(w http.ResponseWriter, sh *Share, md string) {
+func setShareMarkdownHeaders(w http.ResponseWriter, sh *Share) {
 	if sh != nil && sh.publicIndexable() {
 		w.Header().Set("X-Robots-Tag", "index, follow")
 	} else {
@@ -89,6 +89,10 @@ func writeMarkdown(w http.ResponseWriter, sh *Share, md string) {
 	w.Header().Set("Vary", "Accept")
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+}
+
+func writeMarkdown(w http.ResponseWriter, sh *Share, md string) {
+	setShareMarkdownHeaders(w, sh)
 	// Rough token estimate (~2.5 chars/token mixed CJK & English) for LLM context budgeting
 	tokens := max(1, (utf8.RuneCountInString(md)*2+4)/5)
 	w.Header().Set("X-Markdown-Tokens", strconv.Itoa(tokens))
@@ -137,46 +141,48 @@ func attachLinkedContext(t *TableData, linked map[string]*TableData) {
 // strictly enforcing the share's scope and view restrictions on embedded tables and internal links.
 func (s *Server) sharePortableMarkdown(sh *Share, md string, linkSuffix string) string {
 	md = stripEmptyParagraphs(md)
-	md = reTableEmbed.ReplaceAllStringFunc(md, func(block string) string {
-		m := reTableEmbed.FindStringSubmatch(block)
-		var e tableEmbed
-		if json.Unmarshal([]byte(strings.TrimSpace(m[1])), &e) != nil || e.Table == "" {
-			return ""
-		}
-		t, err := s.loadTableData(s.roDB(), e.Table)
-		if err != nil {
-			return ""
-		}
-		viewID, restricted, err := s.sharedTableView(sh, t, e.View)
-		if err != nil {
-			return ""
-		}
-		if restricted && restrictShareView(t, viewID) != nil {
-			return ""
-		}
-		if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
-			if s.restrictLinkedShare(sh, linked) != nil {
+	if strings.Contains(md, "```") {
+		md = reTableEmbed.ReplaceAllStringFunc(md, func(block string) string {
+			m := reTableEmbed.FindStringSubmatch(block)
+			var e tableEmbed
+			if json.Unmarshal([]byte(strings.TrimSpace(m[1])), &e) != nil || e.Table == "" {
 				return ""
 			}
-			trimLinked(t, linked)
-			attachLinkedContext(t, linked)
-		}
-		title := nonEmpty(t.Title, "未命名表格")
-		return "**" + title + "**\n\n" + t.markdown(viewID)
-	})
-	md = reDrawing.ReplaceAllStringFunc(md, func(block string) string {
-		m := reDrawing.FindStringSubmatch(block)
-		var ref drawingRef
-		if json.Unmarshal([]byte(strings.TrimSpace(m[2])), &ref) != nil || ref.SVG == "" {
-			return ""
-		}
-		a, err := s.loadAttachment(ref.SVG)
-		if err != nil {
-			return ""
-		}
-		return "![" + drawingAlt[m[1]] + "](" + a.URL + ")"
-	})
-	if sh.TargetType == "repo" || s.shareHasChildren(sh) {
+			t, err := s.loadTableData(s.roDB(), e.Table)
+			if err != nil {
+				return ""
+			}
+			viewID, restricted, err := s.sharedTableView(sh, t, e.View)
+			if err != nil {
+				return ""
+			}
+			if restricted && restrictShareView(t, viewID) != nil {
+				return ""
+			}
+			if linked := s.linkedTables(s.roDB(), t); len(linked) > 0 {
+				if s.restrictLinkedShare(sh, linked) != nil {
+					return ""
+				}
+				trimLinked(t, linked)
+				attachLinkedContext(t, linked)
+			}
+			title := nonEmpty(t.Title, "未命名表格")
+			return "**" + title + "**\n\n" + t.markdown(viewID)
+		})
+		md = reDrawing.ReplaceAllStringFunc(md, func(block string) string {
+			m := reDrawing.FindStringSubmatch(block)
+			var ref drawingRef
+			if json.Unmarshal([]byte(strings.TrimSpace(m[2])), &ref) != nil || ref.SVG == "" {
+				return ""
+			}
+			a, err := s.loadAttachment(ref.SVG)
+			if err != nil {
+				return ""
+			}
+			return "![" + drawingAlt[m[1]] + "](" + a.URL + ")"
+		})
+	}
+	if strings.Contains(md, "/r/") && (sh.TargetType == "repo" || s.shareHasChildren(sh)) {
 		key := sh.publicKey()
 		md = reNodeLink.ReplaceAllStringFunc(md, func(link string) string {
 			id := reNodeLink.FindStringSubmatch(link)[1]
@@ -431,7 +437,8 @@ func (s *Server) shareLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	writeMarkdown(w, sh, b.String())
 }
 
-// shareLLMsFullTxt concatenates every document and table in the share into one LLM-ready Markdown stream.
+// shareLLMsFullTxt streams every document and table in the share directly to w using
+// bounded 128-doc SQL batches on doc_contents instead of N+1 loadDoc queries or full-repo RAM builders.
 func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 	sh := s.activeShare(w, r, true)
 	if sh == nil {
@@ -461,19 +468,25 @@ func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 	} else {
 		name = shareNodeDisplayTitle(sh.NodeType, sh.Title)
 	}
-	var b strings.Builder
-	b.WriteString("# " + name + "（完整上下文）\n\n")
-	b.WriteString("> 来源：" + shareBase + "\n\n")
 
+	type streamEntry struct {
+		id      string
+		typ     string
+		heading string
+		url     string
+		isRoot  bool
+	}
+	var ordered []streamEntry
+	var docIDs []string
 	if sh.TargetType == "node" && sh.NodeType == "doc" {
-		if d, err := s.loadDoc(sh.TargetID); err == nil {
-			if body := s.sharePortableMarkdown(sh, d.Markdown, ".md"); body != "" {
-				b.WriteString("\n---\n\n")
-				b.WriteString("## " + name + "\n\n")
-				b.WriteString("URL: " + shareBase + "\n\n")
-				b.WriteString(body + "\n")
-			}
-		}
+		ordered = append(ordered, streamEntry{
+			id:      sh.TargetID,
+			typ:     "doc",
+			heading: name,
+			url:     shareBase,
+			isRoot:  true,
+		})
+		docIDs = append(docIDs, sh.TargetID)
 	}
 
 	kids := map[string][]publicNode{}
@@ -489,34 +502,87 @@ func (s *Server) shareLLMsFullTxt(w http.ResponseWriter, r *http.Request) {
 		for _, n := range kids[parent] {
 			title := shareNodeDisplayTitle(n.Type, n.Title)
 			curPath := append(append([]string{}, pathPrefix...), title)
-			if n.Type == "doc" {
-				if d, err := s.loadDoc(n.ID); err == nil {
-					b.WriteString("\n---\n\n")
-					b.WriteString("## " + strings.Join(curPath, " / ") + "\n\n")
-					b.WriteString("URL: " + shareBase + "/" + n.ID + "\n\n")
-					body := s.sharePortableMarkdown(sh, d.Markdown, ".md")
-					if body != "" {
-						b.WriteString(body + "\n")
-					}
-				}
-			} else if n.Type == "table" {
-				if _, _, tblMd, err := s.renderSharedTableMarkdown(sh, n.ID, ""); err == nil {
-					b.WriteString("\n---\n\n")
-					b.WriteString("## " + strings.Join(curPath, " / ") + "（多维表格）\n\n")
-					b.WriteString("URL: " + shareBase + "/" + n.ID + "\n\n")
-					b.WriteString(tblMd + "\n")
-				}
+			switch n.Type {
+			case "doc":
+				ordered = append(ordered, streamEntry{
+					id:      n.ID,
+					typ:     "doc",
+					heading: strings.Join(curPath, " / "),
+					url:     shareBase + "/" + n.ID,
+				})
+				docIDs = append(docIDs, n.ID)
+			case "table":
+				ordered = append(ordered, streamEntry{
+					id:      n.ID,
+					typ:     "table",
+					heading: strings.Join(curPath, " / ") + "（多维表格）",
+					url:     shareBase + "/" + n.ID,
+				})
 			}
 			walk(n.ID, curPath)
 		}
 	}
 	walk("", nil)
-	writeMarkdown(w, sh, b.String())
+
+	setShareMarkdownHeaders(w, sh)
+	bw := bufio.NewWriterSize(w, 32*1024)
+	defer bw.Flush()
+
+	_, _ = bw.WriteString("# " + name + "（完整上下文）\n\n")
+	_, _ = bw.WriteString("> 来源：" + shareBase + "\n\n")
+
+	const docBatchSize = 128
+	batchPos := 0
+	var curBatch map[string]string
+	nextDocBody := func(docID string) (string, bool) {
+		if curBatch != nil {
+			if md, ok := curBatch[docID]; ok {
+				delete(curBatch, docID)
+				return md, true
+			}
+		}
+		if batchPos >= len(docIDs) {
+			return "", false
+		}
+		end := min(batchPos+docBatchSize, len(docIDs))
+		curBatch = s.loadDocContentsBatch(docIDs[batchPos:end])
+		batchPos = end
+		md, ok := curBatch[docID]
+		delete(curBatch, docID)
+		return md, ok
+	}
+
+	for _, e := range ordered {
+		switch e.typ {
+		case "doc":
+			rawMD, ok := nextDocBody(e.id)
+			if !ok {
+				continue
+			}
+			body := s.sharePortableMarkdown(sh, rawMD, ".md")
+			if e.isRoot && body == "" {
+				continue
+			}
+			_, _ = bw.WriteString("\n---\n\n")
+			_, _ = bw.WriteString("## " + e.heading + "\n\n")
+			_, _ = bw.WriteString("URL: " + e.url + "\n\n")
+			if body != "" {
+				_, _ = bw.WriteString(body)
+				_ = bw.WriteByte('\n')
+			}
+		case "table":
+			if _, _, tblMd, err := s.renderSharedTableMarkdown(sh, e.id, ""); err == nil {
+				_, _ = bw.WriteString("\n---\n\n")
+				_, _ = bw.WriteString("## " + e.heading + "\n\n")
+				_, _ = bw.WriteString("URL: " + e.url + "\n\n")
+				_, _ = bw.WriteString(tblMd)
+				_ = bw.WriteByte('\n')
+			}
+		}
+	}
 }
 
 // serveShareRoute handles /s/{token}, /s/{token}.md, /s/{token}/{id}, and /s/{token}/{id}.md.
-// For Agents (Accept: text/markdown, ?format=md, or .md suffix) it serves clean Markdown;
-// for browsers and crawlers it serves index.html enriched with dynamic SEO / Open Graph / JSON-LD metadata.
 func (s *Server) serveShareRoute(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(r.PathValue("rest"), "/")
 	if rest == "" {
