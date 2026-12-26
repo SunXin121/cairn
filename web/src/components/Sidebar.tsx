@@ -9,6 +9,7 @@ import { parseSplitRoute } from '../workspace/workspaceState'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast, type MenuItem } from './dialog'
 import { canPickFolder, droppedEntries, isFileDrag, pickImport, runImport } from './ImportDialog'
 import { editRepoDialog, repoMenu } from './RepoDialog'
+import { openNodeMembersDialog } from './NodeMembersDialog'
 import { repoCollabBadge } from './RepoMembersDialog'
 import { openShareDialog } from './ShareDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
@@ -48,6 +49,7 @@ import {
   IconTrash,
   IconUp,
   IconUpload,
+  IconUsers,
   Logo,
   NodeIcon,
   RepoMark,
@@ -64,7 +66,7 @@ function loadExpanded(): Set<string> {
 }
 
 export default function Sidebar() {
-  const { currentUser, repos, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
+  const { currentUser, repos, sharedNodes, pins, togglePin, loadRepos, setSidebarOpen, setSidebarCollapsed, setSidebarWidth, setSearchOpen } = useStore()
   const { sidebarOpen, sidebarCollapsed, sidebarResizing } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
   const repoId = repoMatch?.params.repoId
@@ -167,6 +169,9 @@ export default function Sidebar() {
           <nav aria-label="全局页面" className="flex flex-col gap-0.5 px-2">
             <SideLink to="/" end icon={<IconHome />}>
               首页
+            </SideLink>
+            <SideLink to="/shared" icon={<IconUsers />} count={sharedNodes.length || undefined}>
+              与我共享
             </SideLink>
             <SideLink to="/shares" icon={<IconShare />}>
               分享管理
@@ -277,16 +282,6 @@ export default function Sidebar() {
             {currentUser ? currentUser.display_name || currentUser.username : '设置'}
           </span>
         </NavLink>
-        {repoId && (
-          <>
-            <IconButton label="分享管理" size="sm" onClick={() => navigate('/shares')}>
-              <IconShare width={15} height={15} />
-            </IconButton>
-            <IconButton label="回收站" size="sm" onClick={() => navigate('/trash')}>
-              <IconTrash width={15} height={15} />
-            </IconButton>
-          </>
-        )}
         <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" onClick={toggleTheme}>
           {dark ? <IconSun width={15} height={15} /> : <IconMoon width={15} height={15} />}
         </IconButton>
@@ -401,7 +396,7 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string; ro
 }
 
 const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string; onNewRepo: () => void }) {
-  const { repos, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
+  const { repos, sharedNodes, loadSharedNodes, pins, pinnedIds, togglePin, loadPins, tree, treeRepoId, loadTree, patchNode, loadRepos, setSidebarOpen } = useStore()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const docMatch = useMatch('/r/:repoId/d/:docId')
@@ -422,7 +417,8 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   const [fileDrop, setFileDrop] = useState<string | null | false>(false)
   const treeScrollRef = useRef<HTMLDivElement>(null)
   const repo = repos.find((r) => r.id === repoId)
-  const isViewer = repo?.role === 'viewer'
+  const isNodeOnlyScope = !repo
+  const isViewer = repo ? repo.role === 'viewer' : false
   const repoCollab = repoCollabBadge(repo)
   const writableRepos = useMemo(() => repos.filter((r) => r.role !== 'viewer'), [repos])
   const canMoveToOtherRepo = useMemo(
@@ -636,8 +632,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     openMenu(
       el,
       [
-        { label: '知识库目录主页', icon: repo ? <RepoMark repo={repo} size={16} /> : <IconFolder />, onClick: () => navigate(`/r/${repoId}`) },
+        ...(repo
+          ? [{ label: '知识库目录主页', icon: <RepoMark repo={repo} size={16} />, onClick: () => navigate(`/r/${repoId}`) }]
+          : [{ label: '前往「与我共享」列表', icon: <IconUsers />, onClick: () => navigate('/shared') }]),
         { label: '返回首页', icon: <IconHome />, divider: true, onClick: () => navigate('/') },
+        { label: sharedNodes.length > 0 ? `与我共享 (${sharedNodes.length})` : '与我共享', icon: <IconUsers />, onClick: () => navigate('/shared') },
         { label: '分享管理', icon: <IconShare />, onClick: () => navigate('/shares') },
         { label: '回收站', icon: <IconTrash />, onClick: () => navigate('/trash') },
         ...repos.map((r, idx) => {
@@ -661,8 +660,28 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const i = siblings.findIndex((s) => s.id === n.id)
     const parent = n.parent_id ? byId.get(n.parent_id) : undefined
     const pinned = pinnedIds.has(n.id)
-    const isHomeDoc = n.type === 'doc' && repo?.home_doc_id === n.id
-    if (isViewer) {
+    const isHomeDoc = Boolean(repo && n.type === 'doc' && repo.home_doc_id === n.id)
+    const nodeIsViewer = (n.role ?? repo?.role) === 'viewer'
+    const canCreateSub = repo ? !nodeIsViewer && (n.can_edit_subtree ?? true) : Boolean(n.can_edit_subtree)
+    const canStructureEdit = Boolean(repo && repo.role !== 'viewer') || Boolean(parent?.can_edit_subtree)
+    const canRepoLevelAction = Boolean(repo && repo.role !== 'viewer')
+    const openCollab = () =>
+      openNodeMembersDialog(
+        { id: n.id, repo_id: repoId, type: n.type, title: n.title, repo_accessible: Boolean(repo) },
+        {
+          onChanged: () => {
+            loadTree(repoId).catch(() => {})
+            loadSharedNodes().catch(() => {})
+          },
+          onLeft: () => {
+            loadSharedNodes().catch(() => {})
+            if (!repo) navigate('/shared')
+            else loadTree(repoId).catch(() => {})
+          },
+        },
+      )
+
+    if (nodeIsViewer) {
       openMenu(
         anchor,
         [
@@ -683,6 +702,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
               toast(on ? '已加入收藏置顶' : '已取消收藏置顶')
             },
           },
+          {
+            label: '协作成员',
+            icon: <IconUsers />,
+            onClick: openCollab,
+          },
         ],
         { align: 'left', width: 184 },
       )
@@ -699,14 +723,15 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             setSidebarOpen(false)
           },
         },
-        { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => create(n.id, 'doc') },
-        { label: '新建子多维表格', icon: <IconTable />, onClick: () => create(n.id, 'table') },
+        { label: '新建子文档', icon: <IconDocPlus />, divider: true, hidden: !canCreateSub, onClick: () => create(n.id, 'doc') },
+        { label: '新建子多维表格', icon: <IconTable />, hidden: !canCreateSub, onClick: () => create(n.id, 'table') },
         {
           label: '从模板新建子页面…',
           icon: <IconSparkles />,
-          onClick: () => openTemplateDialog({ repoId, parentId: n.id, repos: writableRepos }),
+          hidden: !canCreateSub,
+          onClick: () => openTemplateDialog({ repoId, parentId: n.id, repos: repo ? writableRepos : [] }),
         },
-        ...importItems(n.id),
+        ...(canRepoLevelAction ? importItems(n.id) : []),
         {
           label: pinned ? '取消收藏置顶' : '收藏置顶',
           icon: <IconStar fill={pinned ? 'currentColor' : 'none'} />,
@@ -719,7 +744,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {
           label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
           icon: <IconHome />,
-          hidden: n.type !== 'doc',
+          hidden: !canRepoLevelAction || n.type !== 'doc',
           onClick: async () => {
             await api.updateRepo(repoId, { home_doc_id: isHomeDoc ? '' : n.id })
             await loadRepos()
@@ -734,28 +759,36 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         {
           label: '创建副本',
           icon: <IconCopyPlus />,
+          hidden: !canStructureEdit,
           onClick: () => duplicate(n),
         },
         {
           label: '移动到其他知识库…',
           icon: <IconFolderInput />,
-          hidden: !canMoveToOtherRepo,
+          hidden: !canRepoLevelAction || !canMoveToOtherRepo,
           onClick: () => moveToRepo(n),
+        },
+        {
+          label: n.member_count && n.member_count > 0 ? `协作成员 (${n.member_count})` : '协作成员',
+          icon: <IconUsers />,
+          onClick: openCollab,
         },
         {
           label: n.type === 'table' ? '分享表格' : '分享文档',
           icon: <IconShare />,
+          hidden: !canRepoLevelAction,
           onClick: () => openShareDialog({ target_type: 'node', target_id: n.id, node_type: n.type, title: nodeTitle(n) }),
         },
-        { label: '上移', icon: <IconUp />, divider: true, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'before')) },
-        { label: '下移', icon: <IconDown />, hidden: i >= siblings.length - 1, onClick: () => move(n, ...placement(siblings[i + 1], 'after')) },
-        { label: '移入上一项', icon: <IconIndent />, hidden: i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'inside')) },
-        { label: '移出到上一级', icon: <IconOutdent />, hidden: !parent, onClick: () => parent && move(n, ...placement(parent, 'after')) },
+        { label: '上移', icon: <IconUp />, divider: true, hidden: !canStructureEdit || i <= 0, onClick: () => move(n, ...placement(siblings[i - 1], 'before')) },
+        { label: '下移', icon: <IconDown />, hidden: !canStructureEdit || i >= siblings.length - 1, onClick: () => move(n, ...placement(siblings[i + 1], 'after')) },
+        { label: '移入上一项', icon: <IconIndent />, hidden: !canStructureEdit || i <= 0 || !(siblings[i - 1]?.can_edit_subtree ?? Boolean(repo)), onClick: () => move(n, ...placement(siblings[i - 1], 'inside')) },
+        { label: '移出到上一级', icon: <IconOutdent />, hidden: !canStructureEdit || !parent || (!repo && !parent.parent_id), onClick: () => parent && move(n, ...placement(parent, 'after')) },
         {
           label: '删除',
           icon: <IconTrash />,
           danger: true,
           divider: true,
+          hidden: !canStructureEdit,
           onClick: () => removeNode(n),
         },
       ],
@@ -841,6 +874,9 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const inSplit = n.id === secondaryActiveId
     const isRenaming = renamingId === n.id
     const isPinned = pinnedIds.has(n.id)
+    const rowIsViewer = (n.role ?? repo?.role) === 'viewer'
+    const rowCanCreateSub = repo ? !rowIsViewer && (n.can_edit_subtree ?? true) : Boolean(n.can_edit_subtree)
+    const rowCanDrag = Boolean(repo && repo.role !== 'viewer') || Boolean(n.parent_id && byId.get(n.parent_id)?.can_edit_subtree)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
     const label = nodeTitle(n)
     const activate = (altSplit = false) => {
@@ -879,19 +915,19 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           drag?.over === n.id && drag.pos === 'after' && 'after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent',
         )}
         style={{ paddingLeft: 6 + depth * 16 }}
-        draggable={!isViewer && !trimmedFilter && !isRenaming}
+        draggable={rowCanDrag && !trimmedFilter && !isRenaming}
         onDragStart={(e) => {
-          if (isViewer) return
+          if (!rowCanDrag) return
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', n.id)
           setDrag({ id: n.id })
         }}
         onDragEnd={() => setDrag(null)}
-        onDragOver={(e) => !isViewer && onDragOver(e, n)}
-        onDrop={(e) => !isViewer && onDrop(e, n)}
+        onDragOver={(e) => !isNodeOnlyScope && !isViewer && onDragOver(e, n)}
+        onDrop={(e) => !isNodeOnlyScope && !isViewer && onDrop(e, n)}
         onClick={(e) => activate(e.altKey)}
         onDoubleClick={(e) => {
-          if (isViewer) return
+          if (rowIsViewer) return
           e.stopPropagation()
           startInlineRename(n)
         }}
@@ -902,7 +938,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         }}
         onKeyDown={(e) => {
           if (isRenaming) return
-          if (e.key === 'F2' && !isViewer) {
+          if (e.key === 'F2' && !rowIsViewer) {
             e.preventDefault()
             startInlineRename(n)
           } else if (e.key === 'Enter' || e.key === ' ') {
@@ -966,12 +1002,17 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             <IconSplit width={11.5} height={11.5} />
           </span>
         )}
+        {!isRenaming && Boolean(n.member_count && n.member_count > 0) && (
+          <span title={`${n.member_count} 位页面协作者`} className="mr-0.5 inline-flex shrink-0 text-accent opacity-80 group-hover:hidden">
+            <IconUsers width={11.5} height={11.5} />
+          </span>
+        )}
         {!isRenaming && isPinned && (
           <IconStar width={11} height={11} fill="currentColor" className="mr-0.5 shrink-0 text-warning opacity-80 group-hover:hidden" />
         )}
         {!isRenaming && (
           <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
-            {!isViewer && (
+            {rowCanCreateSub && (
               <IconButton
                 label="新建子文档"
                 size="sm"
@@ -1007,11 +1048,11 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         <button
           type="button"
           className="group/sw flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13.5px] font-semibold text-ink transition-colors hover:bg-hover"
-          title="切换知识库或前往知识库目录"
+          title={repo ? '切换知识库或前往知识库目录' : '前往「与我共享」或切换知识库'}
           onClick={(e) => openSwitcher(e.currentTarget)}
         >
-          {repo && <RepoMark repo={repo} size={20} />}
-          <span className="min-w-0 flex-1 truncate">{repo?.name ?? '知识库'}</span>
+          {repo ? <RepoMark repo={repo} size={20} /> : <IconUsers width={16} height={16} className="shrink-0 text-accent" />}
+          <span className="min-w-0 flex-1 truncate">{repo?.name ?? '与我共享'}</span>
           {repoCollab && (
             <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
               {repoCollab.label}
@@ -1019,7 +1060,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           )}
           <IconChevronsUpDown width={13} height={13} className="shrink-0 text-ink-4 transition-colors group-hover/sw:text-ink-2" />
         </button>
-        {!isViewer && (
+        {repo && !isViewer && (
           <IconButton
             label="新建内容"
             size="sm"
@@ -1146,7 +1187,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           fileDrop === null && 'rounded-md bg-accent-softer shadow-[inset_0_0_0_1px_var(--accent-ring)]',
         )}
         onContextMenu={(e) => {
-          if (isViewer || (e.target as HTMLElement).closest('[data-row]')) return
+          if (isNodeOnlyScope || isViewer || (e.target as HTMLElement).closest('[data-row]')) return
           e.preventDefault()
           openMenu(
             { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },

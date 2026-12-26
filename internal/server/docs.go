@@ -89,9 +89,24 @@ func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	if !s.repoRoleAlive(s.roDB(), d.RepoID, cur.ID).CanRead() {
+	acc := s.nodeAccessAlive(s.roDB(), d.ID, cur.ID)
+	if !acc.EffectiveRole.CanRead() {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
+	}
+	d.Role = string(acc.EffectiveRole)
+	d.CanManageMembers = acc.CanManageMembers
+	d.CanEditSubtree = acc.CanEditSubtree
+	d.RepoAccessible = acc.RepoRole.CanRead()
+	if acc.CanManageMembers {
+		_ = s.roDB().QueryRow(`SELECT COUNT(*) FROM node_members WHERE node_id = ?`, d.ID).Scan(&d.MemberCount)
+	}
+	var directCnt int
+	if !acc.RepoRole.IsOwner() {
+		_ = s.roDB().QueryRow(`SELECT COUNT(*) FROM node_members WHERE node_id = ? AND user_id = ?`, d.ID, cur.ID).Scan(&directCnt)
+		d.DirectCollab = directCnt > 0
+	} else {
+		d.DirectCollab = d.MemberCount > 0
 	}
 	writeJSON(w, http.StatusOK, d)
 }
@@ -176,7 +191,7 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, id).
 			Scan(&nodeObj.ID, &nodeObj.RepoID, &nodeObj.ParentID, &nodeObj.Type, &nodeObj.Title, &nodeObj.Icon, &rawProps, &nodeObj.Sort, &nodeObj.CreatedAt, &nodeObj.UpdatedAt); err != nil || !isDocLikeType(nodeObj.Type) {
 			return errStatus(http.StatusNotFound, "文档不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, nodeObj.RepoID, cur.ID, "文档不存在"); err != nil {
+		if _, err := s.requireNodeEdit(tx, nodeObj.ID, cur.ID, "文档不存在"); err != nil {
 			return err
 		}
 		n = &nodeObj
@@ -328,7 +343,7 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	docID := r.PathValue("id")
 	n, err := s.loadNode(s.roDB(), docID)
-	if err != nil || !isDocLikeType(n.Type) || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+	if err != nil || !isDocLikeType(n.Type) || !s.nodeRoleAlive(s.roDB(), n.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	}
@@ -379,7 +394,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.loadNode(s.roDB(), v.NodeID)
-	if err != nil || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+	if err != nil || !s.nodeRoleAlive(s.roDB(), n.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "版本不存在")
 		return
 	}
@@ -398,7 +413,7 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	}
-	if _, err := s.requireRepoEdit(s.roDB(), d.RepoID, cur.ID, "文档不存在"); err != nil {
+	if _, err := s.requireNodeEdit(s.roDB(), d.ID, cur.ID, "文档不存在"); err != nil {
 		writeError(w, err, r)
 		return
 	}
@@ -453,11 +468,12 @@ type RecentDoc struct {
 
 func (s *Server) recentDocs(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped,
+  CASE WHEN `+repoReadableSQL("r")+` THEN 1 ELSE 0 END
 FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
-  AND `+repoReadableSQL("r")+`
-ORDER BY n.updated_at DESC LIMIT 30`, cur.ID, cur.ID)
+  AND `+nodeReadableSQL("n", "r")+`
+ORDER BY n.updated_at DESC LIMIT 30`, append([]any{cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...)...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -466,12 +482,13 @@ ORDER BY n.updated_at DESC LIMIT 30`, cur.ID, cur.ID)
 	var ids []string
 	for rows.Next() {
 		var d RecentDoc
-		var clipped int
-		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped); err != nil {
+		var clipped, repoReadable int
+		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped, &repoReadable); err != nil {
 			rows.Close()
 			serverError(w, r, err)
 			return
 		}
+		d.RepoName = visibleRepoName(d.RepoName, repoReadable != 0)
 		d.Clipped = clipped != 0
 		out = append(out, d)
 		ids = append(ids, d.ID)
@@ -481,7 +498,7 @@ ORDER BY n.updated_at DESC LIMIT 30`, cur.ID, cur.ID)
 		serverError(w, r, err)
 		return
 	}
-	paths := nodeParentPaths(s.roDB(), ids)
+	paths := s.nodeParentPathsForUser(s.roDB(), ids, cur.ID)
 	tagsByID := loadNodeTagsBatch(s.roDB(), ids)
 	for i := range out {
 		out[i].Path = paths[out[i].ID]

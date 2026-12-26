@@ -307,21 +307,31 @@ func (s *Server) canUserAccessAttachment(userID, attID string) (exists bool, all
 	rows.Close()
 
 	for _, rr := range refs {
-		var repoID string
 		switch rr.kind {
 		case "repo":
-			repoID = rr.id
+			if s.repoRoleAny(s.roDB(), rr.id, userID).CanRead() {
+				return true, true
+			}
 		case "node", "doc":
-			_ = s.roDB().QueryRow(`SELECT repo_id FROM nodes WHERE id = ?`, rr.id).Scan(&repoID)
+			if s.nodeRoleAny(s.roDB(), rr.id, userID).CanRead() {
+				return true, true
+			}
 		case "ver":
 			if vid, perr := strconv.ParseInt(rr.id, 10, 64); perr == nil {
-				_ = s.roDB().QueryRow(`SELECT n.repo_id FROM doc_versions v JOIN nodes n ON n.id = v.node_id WHERE v.id = ?`, vid).Scan(&repoID)
+				var nodeID string
+				if s.roDB().QueryRow(`SELECT node_id FROM doc_versions WHERE id = ?`, vid).Scan(&nodeID) == nil && nodeID != "" {
+					if s.nodeRoleAny(s.roDB(), nodeID, userID).CanRead() {
+						return true, true
+					}
+				}
 			}
 		case "rec":
-			_ = s.roDB().QueryRow(`SELECT n.repo_id FROM bt_records br JOIN nodes n ON n.id = br.table_node_id WHERE br.id = ?`, rr.id).Scan(&repoID)
-		}
-		if repoID != "" && s.repoRoleAny(s.roDB(), repoID, userID).CanRead() {
-			return true, true
+			var tableID string
+			if s.roDB().QueryRow(`SELECT table_node_id FROM bt_records WHERE id = ?`, rr.id).Scan(&tableID) == nil && tableID != "" {
+				if s.nodeRoleAny(s.roDB(), tableID, userID).CanRead() {
+					return true, true
+				}
+			}
 		}
 	}
 	return true, false

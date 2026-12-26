@@ -60,8 +60,46 @@ export interface TreeNode {
   title: string
   icon?: string
   tags?: string[]
+  role?: RepoAccessRole
+  can_manage_members?: boolean
+  can_edit_subtree?: boolean
+  direct_collab?: boolean
+  member_count?: number
+  repo_accessible?: boolean
   sort: number
   created_at: number
+  updated_at: number
+}
+
+export interface NodeMember {
+  user_id: string
+  username: string
+  display_name: string
+  avatar: string
+  role: RepoAccessRole
+  include_subtree: boolean
+  inherited: boolean
+  source: 'owner' | 'repo' | 'ancestor' | 'direct'
+  source_title?: string
+  direct_role?: 'editor' | 'viewer'
+  created_at: number
+}
+
+export interface SharedNodeItem {
+  id: string
+  repo_id: string
+  repo_name?: string
+  repo_accessible: boolean
+  type: NodeType
+  title: string
+  icon?: string
+  tags?: string[]
+  role: RepoAccessRole
+  include_subtree: boolean
+  owner_username: string
+  owner_name: string
+  owner_avatar?: string
+  shared_at: number
   updated_at: number
 }
 
@@ -626,6 +664,41 @@ export const api = {
     request('PATCH', `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`, { role }),
   removeRepoMember: (repoId: string, userId: string) =>
     request('DELETE', `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`),
+
+  nodeMembers: (nodeId: string) =>
+    request<{ can_manage?: boolean; members?: NodeMember[] } | NodeMember[]>(
+      'GET',
+      `/api/nodes/${encodeURIComponent(nodeId)}/members`,
+    ).then((r) =>
+      Array.isArray(r)
+        ? { can_manage: false, members: r }
+        : { can_manage: Boolean(r?.can_manage), members: r?.members ?? [] },
+    ),
+  addNodeMember: (
+    nodeId: string,
+    body: { username: string; role: 'editor' | 'viewer'; include_subtree?: boolean },
+  ) =>
+    request<{ ok: boolean; can_manage?: boolean; members?: NodeMember[] }>(
+      'POST',
+      `/api/nodes/${encodeURIComponent(nodeId)}/members`,
+      body,
+    ),
+  updateNodeMember: (
+    nodeId: string,
+    userId: string,
+    patch: { role?: 'editor' | 'viewer'; include_subtree?: boolean },
+  ) =>
+    request(
+      'PATCH',
+      `/api/nodes/${encodeURIComponent(nodeId)}/members/${encodeURIComponent(userId)}`,
+      patch,
+    ),
+  removeNodeMember: (nodeId: string, userId: string) =>
+    request('DELETE', `/api/nodes/${encodeURIComponent(nodeId)}/members/${encodeURIComponent(userId)}`),
+  sharedWithMe: () =>
+    request<{ items: SharedNodeItem[] } | SharedNodeItem[]>('GET', '/api/shared-with-me').then((r) =>
+      Array.isArray(r) ? r : (r?.items ?? []),
+    ),
 
   createNode: async (repo_id: string, parent_id: string | null, type: NodeType, title = '', markdown?: string) => {
     const n = await request<TreeNode>('POST', '/api/nodes', { repo_id, parent_id, type, title, markdown })

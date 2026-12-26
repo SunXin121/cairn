@@ -23,6 +23,7 @@ const TablePage = lazy(() => import('./pages/TablePage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
 const FormPage = lazy(() => import('./pages/FormPage'))
 const Shares = lazy(() => import('./pages/Shares'))
+const SharedWithMe = lazy(() => import('./pages/SharedWithMe'))
 const Settings = lazy(() => import('./pages/Settings'))
 const OAuthConsent = lazy(() => import('./pages/OAuthConsent'))
 
@@ -42,6 +43,7 @@ function Shell() {
   useEffect(() => {
     const p = location.pathname
     if (p === '/') setPageMeta({ title: '首页 - Cairn' })
+    else if (p === '/shared') setPageMeta({ title: '与我共享 - Cairn' })
     else if (p === '/shares') setPageMeta({ title: '分享管理 - Cairn' })
     else if (p === '/trash') setPageMeta({ title: '回收站 - Cairn' })
     else if (p === '/settings') setPageMeta({ title: '设置 - Cairn' })
@@ -208,6 +210,7 @@ function AuthGate() {
           }
         >
           <Route index element={<Home />} />
+          <Route path="shared" element={<SharedWithMe />} />
           <Route path="trash" element={<Trash />} />
           <Route path="shares" element={<Shares />} />
           <Route path="settings" element={<Settings />} />

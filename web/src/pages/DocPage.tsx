@@ -27,9 +27,11 @@ import {
   IconStar,
   IconTable,
   IconTrash,
+  IconUsers,
   NodeIcon,
   RepoMark,
 } from '../components/icons'
+import { openNodeMembersDialog } from '../components/NodeMembersDialog'
 import Outline, { parseHeadings, type Heading } from '../components/Outline'
 import { Crumb, RowIcon } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
@@ -82,7 +84,7 @@ function DocPageInstance({
   docId: string
   isSecondaryPane?: boolean
 }) {
-  const { patchNode, repos, tree, treeRepoId, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
+  const { patchNode, repos, loadSharedNodes, tree, treeRepoId, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
   const ws = useWorkspace()
   const { scrollContainerRef } = usePaneContext()
@@ -149,9 +151,17 @@ function DocPageInstance({
   const isPinned = pinnedIds.has(docId)
   const fullWidth = useFullWidth()
   const repo = repos.find((r) => r.id === repoId)
-  const isViewer = repo?.role === 'viewer'
-  const isHomeDoc = repo?.home_doc_id === docId
-  const showEmptyTemplateBar = Boolean(!isViewer && doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
+  const effectiveRole = doc?.role ?? repo?.role ?? 'owner'
+  const isViewer = effectiveRole === 'viewer'
+  const isRepoAccessible = doc ? Boolean(doc.repo_accessible ?? repo) : Boolean(repo)
+  const canRepoEdit = Boolean(repo && repo.role !== 'viewer')
+  const parentTreeNode = useMemo(
+    () => (doc?.parent_id && treeRepoId === repoId ? tree.find((n) => n.id === doc.parent_id) : undefined),
+    [doc?.parent_id, tree, treeRepoId, repoId],
+  )
+  const canStructureEdit = canRepoEdit || Boolean(parentTreeNode?.can_edit_subtree)
+  const isHomeDoc = Boolean(repo && repo.home_doc_id === docId)
+  const showEmptyTemplateBar = Boolean(!isViewer && isRepoAccessible && doc && doc.markdown.trim() === '' && isEmptyDoc && status === 'saved')
 
   useEffect(() => {
     if (!showEmptyTemplateBar) return
@@ -222,7 +232,7 @@ function DocPageInstance({
   }, [load])
 
   const refreshShareBadge = useCallback(() => {
-    if (isViewer) return () => {}
+    if (!canRepoEdit) return () => {}
     let alive = true
     api
       .shares({ target_type: 'node', target_id: docId })
@@ -234,7 +244,7 @@ function DocPageInstance({
     return () => {
       alive = false
     }
-  }, [docId, isViewer])
+  }, [docId, canRepoEdit])
 
   useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
@@ -661,6 +671,29 @@ function DocPageInstance({
     }
   }
 
+  const openCollab = () =>
+    openNodeMembersDialog(
+      {
+        id: docId,
+        repo_id: repoId,
+        type: 'doc',
+        title: titleRef.current || '无标题文档',
+        repo_accessible: isRepoAccessible,
+      },
+      {
+        onChanged: () => {
+          load().catch(() => {})
+          loadTree(repoId).catch(() => {})
+          loadSharedNodes().catch(() => {})
+        },
+        onLeft: () => {
+          loadSharedNodes().catch(() => {})
+          if (!isRepoAccessible) navigate('/shared')
+          else load().catch(() => {})
+        },
+      },
+    )
+
   const more = (el: HTMLElement) =>
     openMenu(el, [
       {
@@ -684,7 +717,7 @@ function DocPageInstance({
       {
         label: isHomeDoc ? '取消设为导读首页' : '设为知识库导读首页',
         icon: <IconHome />,
-        hidden: isViewer,
+        hidden: !canRepoEdit,
         onClick: toggleHomeDoc,
       },
       {
@@ -694,8 +727,14 @@ function DocPageInstance({
           toggleFullWidth()
         },
       },
-      { label: '分享文档', icon: <IconShare />, divider: true, hidden: isViewer, onClick: share },
-      { label: '复制 Markdown 原文', icon: <IconCopy />, divider: isViewer, onClick: copyMarkdown },
+      {
+        label: doc?.member_count && doc.member_count > 0 ? `协作成员 (${doc.member_count})` : '协作成员',
+        icon: <IconUsers />,
+        divider: true,
+        onClick: openCollab,
+      },
+      { label: '分享文档', icon: <IconShare />, hidden: !canRepoEdit, onClick: share },
+      { label: '复制 Markdown 原文', icon: <IconCopy />, divider: true, onClick: copyMarkdown },
       {
         label: '打印 / 导出 PDF',
         icon: <IconPrinter />,
@@ -721,14 +760,14 @@ function DocPageInstance({
             kind: 'doc',
             defaultTitle: titleRef.current.trim() || '未命名文档模板',
             defaultIcon: docIcon,
-            repoId,
+            repoId: canRepoEdit ? repoId : undefined,
           })
         },
       },
       {
         label: '创建副本',
         icon: <IconCopyPlus />,
-        hidden: isViewer,
+        hidden: !canStructureEdit,
         onClick: async () => {
           await save()
           const copy = await api.duplicateNode(docId)
@@ -749,7 +788,7 @@ function DocPageInstance({
         icon: <IconTrash />,
         danger: true,
         divider: true,
-        hidden: isViewer,
+        hidden: !canStructureEdit,
         onClick: async () => {
           if (hasChildren && !(await confirmDialog('确定删除这篇文档及其子页面吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
           const deletedTitle = titleRef.current.trim() || '无标题文档'
@@ -758,18 +797,22 @@ function DocPageInstance({
           await api.deleteNode(docId)
           deleted.current = true
           await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
-          navigate(`/r/${repoId}`)
+          if (isRepoAccessible) navigate(`/r/${repoId}`)
+          else if (parentTreeNode) navigate(nodePath(parentTreeNode))
+          else navigate('/shared')
           toast(`已将「${deletedTitle}」移入回收站`, {
             ms: 4800,
-            action: {
-              label: '撤销',
-              onClick: async () => {
-                await api.restoreTrash('node', docId)
-                await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
-                toast('已恢复文档')
-                navigate(`/r/${repoId}/d/${docId}`)
-              },
-            },
+            action: canRepoEdit
+              ? {
+                  label: '撤销',
+                  onClick: async () => {
+                    await api.restoreTrash('node', docId)
+                    await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+                    toast('已恢复文档')
+                    navigate(`/r/${repoId}/d/${docId}`)
+                  },
+                }
+              : undefined,
           })
         },
       },
@@ -807,9 +850,15 @@ function DocPageInstance({
     <div ref={paneRootRef} className={cn('flex flex-col bg-editor', isSecondaryPane ? 'min-h-full' : 'min-h-dvh')}>
       <PageHeader>
         <Crumbs>
-          <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
-            {repo?.name}
-          </Crumb>
+          {isRepoAccessible && repo ? (
+            <Crumb to={`/r/${repoId}`} icon={<RepoMark repo={repo} size={18} />}>
+              {repo.name}
+            </Crumb>
+          ) : (
+            <Crumb to="/shared" icon={<IconUsers width={15} height={15} />}>
+              与我共享
+            </Crumb>
+          )}
           <AncestorCrumbs repoId={repoId} parentId={doc.parent_id} />
           <Crumb current icon={docIcon ? <NodeIcon icon={docIcon} type="doc" size={15} /> : undefined}>
             {title.trim() || '无标题文档'}
@@ -869,7 +918,14 @@ function DocPageInstance({
             <IconSplit width={15} height={15} />
           </IconButton>
         )}
-        {!isViewer && (
+        <IconButton
+          label={doc.member_count && doc.member_count > 0 ? `页面协作成员 (${doc.member_count})` : '页面协作成员'}
+          className={cn('@max-lg:hidden', Boolean(doc.member_count && doc.member_count > 0) && 'text-accent')}
+          onClick={openCollab}
+        >
+          <IconUsers width={15.5} height={15.5} />
+        </IconButton>
+        {canRepoEdit && (
           <Button
             size="sm"
             variant={isShared ? 'subtle' : 'ghost'}

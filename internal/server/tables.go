@@ -212,9 +212,24 @@ func (s *Server) getTable(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	if !s.repoRoleAlive(s.roDB(), t.RepoID, cur.ID).CanRead() {
+	acc := s.nodeAccessAlive(s.roDB(), t.ID, cur.ID)
+	if !acc.EffectiveRole.CanRead() {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
+	}
+	t.Role = string(acc.EffectiveRole)
+	t.CanManageMembers = acc.CanManageMembers
+	t.CanEditSubtree = acc.CanEditSubtree
+	t.RepoAccessible = acc.RepoRole.CanRead()
+	if acc.CanManageMembers {
+		_ = s.roDB().QueryRow(`SELECT COUNT(*) FROM node_members WHERE node_id = ?`, t.ID).Scan(&t.MemberCount)
+	}
+	if !acc.RepoRole.IsOwner() {
+		var directCnt int
+		_ = s.roDB().QueryRow(`SELECT COUNT(*) FROM node_members WHERE node_id = ? AND user_id = ?`, t.ID, cur.ID).Scan(&directCnt)
+		t.DirectCollab = directCnt > 0
+	} else {
+		t.DirectCollab = t.MemberCount > 0
 	}
 	if linked := s.linkedTablesForUser(s.roDB(), t, cur.ID); len(linked) > 0 {
 		t.Linked = linked
@@ -239,10 +254,12 @@ type viewSummary struct {
 // listTables powers the "embed a table" picker in the editor.
 func (s *Server) listTables(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
-	rows, err := s.roDB().Query(`SELECT n.id, n.title, n.repo_id, r.name FROM nodes n JOIN repos r ON r.id = n.repo_id
+	rows, err := s.roDB().Query(`SELECT n.id, n.title, n.repo_id, r.name,
+  CASE WHEN `+repoReadableSQL("r")+` THEN 1 ELSE 0 END
+FROM nodes n JOIN repos r ON r.id = n.repo_id
 WHERE n.type = 'table' AND n.deleted_at IS NULL AND r.deleted_at IS NULL
-  AND `+repoReadableSQL("r")+`
-ORDER BY n.updated_at DESC`, cur.ID, cur.ID)
+  AND `+nodeReadableSQL("n", "r")+`
+ORDER BY n.updated_at DESC`, append([]any{cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...)...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -251,11 +268,13 @@ ORDER BY n.updated_at DESC`, cur.ID, cur.ID)
 	byID := map[string]*tableSummary{}
 	for rows.Next() {
 		t := &tableSummary{Views: []viewSummary{}}
-		if err := rows.Scan(&t.ID, &t.Title, &t.RepoID, &t.RepoName); err != nil {
+		var repoReadable int
+		if err := rows.Scan(&t.ID, &t.Title, &t.RepoID, &t.RepoName, &repoReadable); err != nil {
 			rows.Close()
 			serverError(w, r, err)
 			return
 		}
+		t.RepoName = visibleRepoName(t.RepoName, repoReadable != 0)
 		out = append(out, t)
 		byID[t.ID] = t
 	}
@@ -626,7 +645,7 @@ func (s *Server) tableOps(w http.ResponseWriter, r *http.Request) {
 		if err != nil || n.Type != "table" {
 			return errStatus(http.StatusNotFound, "表格不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "表格不存在"); err != nil {
+		if _, err := s.requireNodeEdit(tx, n.ID, cur.ID, "表格不存在"); err != nil {
 			return err
 		}
 		repoID = n.RepoID
@@ -844,7 +863,7 @@ func (s *Server) initRecordDoc(w http.ResponseWriter, r *http.Request) {
 		if nerr != nil || n.Type != "table" {
 			return errStatus(http.StatusNotFound, "表格不存在")
 		}
-		if _, perr := s.requireRepoEdit(tx, n.RepoID, cur.ID, "表格不存在"); perr != nil {
+		if _, perr := s.requireNodeEdit(tx, n.ID, cur.ID, "表格不存在"); perr != nil {
 			return perr
 		}
 		var txErr error

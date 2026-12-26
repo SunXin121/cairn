@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type RecentDoc, type Repo, type TreeNode, type UserInfo } from './api'
+import { api, type RecentDoc, type Repo, type SharedNodeItem, type TreeNode, type UserInfo } from './api'
 import { onDocUpdated, onTreeChanged } from './sync/realtime'
 
 let currentUserSnapshot: UserInfo | null = null
@@ -41,6 +41,8 @@ interface Store {
   refreshMe: () => Promise<void>
   repos: Repo[]
   loadRepos: () => Promise<void>
+  sharedNodes: SharedNodeItem[]
+  loadSharedNodes: () => Promise<void>
   pins: RecentDoc[]
   pinnedIds: Set<string>
   loadPins: () => Promise<void>
@@ -104,6 +106,7 @@ export function StoreProvider({
   const isSysAdmin = currentUser ? currentUser.role === 'admin' : Boolean(fallbackAdmin)
 
   const [repos, setRepos] = useState<Repo[]>([])
+  const [sharedNodes, setSharedNodes] = useState<SharedNodeItem[]>([])
   const [pins, setPins] = useState<RecentDoc[]>([])
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeRepoId, setTreeRepoId] = useState<string | null>(null)
@@ -157,6 +160,13 @@ export function StoreProvider({
   }, [])
 
   const loadRepos = useCallback(async () => setRepos(await api.repos()), [])
+  const loadSharedNodes = useCallback(async () => {
+    try {
+      setSharedNodes(await api.sharedWithMe())
+    } catch {
+      /* ignore */
+    }
+  }, [])
   const loadPins = useCallback(async () => {
     try {
       setPins(await api.pins())
@@ -167,7 +177,8 @@ export function StoreProvider({
 
   useEffect(() => {
     loadPins()
-  }, [loadPins])
+    loadSharedNodes()
+  }, [loadPins, loadSharedNodes])
 
   const pinnedIds = useMemo(() => new Set(pins.map((p) => p.id)), [pins])
 
@@ -196,6 +207,10 @@ export function StoreProvider({
     setTree((t) => t.map((n) => (n.id === id ? { ...n, ...patch } : n)))
     if (patch.title !== undefined) {
       setPins((p) => p.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
+      setSharedNodes((s) => s.map((x) => (x.id === id ? { ...x, title: patch.title! } : x)))
+    }
+    if (patch.icon !== undefined) {
+      setSharedNodes((s) => s.map((x) => (x.id === id ? { ...x, icon: patch.icon } : x)))
     }
   }, [])
 
@@ -204,6 +219,7 @@ export function StoreProvider({
     const offTree = onTreeChanged((ev) => {
       loadRepos().catch(() => {})
       loadPins().catch(() => {})
+      loadSharedNodes().catch(() => {})
       if (ev.repo_id && ev.repo_id === treeRepoIdRef.current) {
         loadTree(ev.repo_id).catch(() => {})
       }
@@ -217,7 +233,7 @@ export function StoreProvider({
       offTree()
       offDoc()
     }
-  }, [loadRepos, loadPins, loadTree, patchNode])
+  }, [loadRepos, loadPins, loadSharedNodes, loadTree, patchNode])
 
   const value = useMemo(
     () => ({
@@ -227,6 +243,8 @@ export function StoreProvider({
       refreshMe,
       repos,
       loadRepos,
+      sharedNodes,
+      loadSharedNodes,
       pins,
       pinnedIds,
       loadPins,
@@ -241,7 +259,7 @@ export function StoreProvider({
       setSidebarWidth,
       setSearchOpen,
     }),
-    [currentUser, isSysAdmin, setCurrentUser, refreshMe, repos, loadRepos, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
+    [currentUser, isSysAdmin, setCurrentUser, refreshMe, repos, loadRepos, sharedNodes, loadSharedNodes, pins, pinnedIds, loadPins, togglePin, tree, treeRepoId, loadTree, patchNode, setSidebarCollapsed, toggleSidebarCollapsed, setSidebarWidth],
   )
   const ui = useMemo(
     () => ({ sidebarOpen, sidebarCollapsed, sidebarWidth, sidebarResizing, searchOpen }),

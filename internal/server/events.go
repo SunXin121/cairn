@@ -123,6 +123,50 @@ SELECT rm.user_id FROM repo_members rm JOIN repos r ON r.id = rm.repo_id WHERE r
 	return out
 }
 
+func (s *Server) allowedTreeEventUsers(repoID string) map[string]bool {
+	out := s.allowedRepoEventUsers(repoID)
+	if out == nil {
+		return nil
+	}
+	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+		var uid string
+		if err := rows.Scan(&uid); err == nil && uid != "" {
+			out[uid] = true
+		}
+		return nil
+	}, `SELECT nm.user_id
+FROM node_members nm
+JOIN nodes n ON n.id = nm.node_id
+JOIN repos r ON r.id = n.repo_id
+WHERE n.repo_id = ? AND n.deleted_at IS NULL AND r.deleted_at IS NULL`, repoID)
+	return out
+}
+
+func (s *Server) allowedNodeEventUsers(nodeID, repoID string) map[string]bool {
+	out := s.allowedRepoEventUsers(repoID)
+	if out == nil || nodeID == "" {
+		return out
+	}
+	_ = scanRows(s.roDB(), func(rows *sql.Rows) error {
+		var uid string
+		if err := rows.Scan(&uid); err == nil && uid != "" {
+			out[uid] = true
+		}
+		return nil
+	}, `WITH RECURSIVE anc(id, typ, parent_id, depth) AS (
+  SELECT id, type, parent_id, 0 FROM nodes WHERE id = ? AND deleted_at IS NULL
+  UNION ALL
+  SELECT p.id, anc.typ, p.parent_id, anc.depth + 1
+  FROM anc JOIN nodes p ON p.id = anc.parent_id
+  WHERE p.deleted_at IS NULL AND anc.depth < 32
+)
+SELECT DISTINCT nm.user_id
+FROM anc
+JOIN node_members nm ON nm.node_id = anc.id
+WHERE anc.depth = 0 OR nm.include_subtree = 1 OR (anc.depth = 1 AND anc.typ = 'record_doc')`, nodeID)
+	return out
+}
+
 func (s *Server) publishRepoEvent(repoID string, v any) {
 	if s.events == nil || !s.events.hasSubscribers() {
 		return
@@ -133,6 +177,17 @@ func (s *Server) publishRepoEvent(repoID string, v any) {
 	}
 	allowed := s.allowedRepoEventUsers(repoID)
 	s.events.publishTo(v, allowed)
+}
+
+func (s *Server) publishNodeEvent(nodeID, repoID string, v any) {
+	if s.events == nil || !s.events.hasSubscribers() {
+		return
+	}
+	if repoID == "" && nodeID == "" {
+		s.events.publish(v)
+		return
+	}
+	s.events.publishTo(v, s.allowedNodeEventUsers(nodeID, repoID))
 }
 
 func (s *Server) clientID(r *http.Request, fallback string) string {
@@ -150,21 +205,21 @@ type recordDocEvent struct {
 }
 
 func (s *Server) emitTreeChanged(repoID, clientID string) {
-	if s.events == nil || repoID == "" {
+	if s.events == nil || repoID == "" || !s.events.hasSubscribers() {
 		return
 	}
-	s.publishRepoEvent(repoID, map[string]any{
+	s.events.publishTo(map[string]any{
 		"type":      "tree.changed",
 		"repo_id":   repoID,
 		"client_id": clientID,
-	})
+	}, s.allowedTreeEventUsers(repoID))
 }
 
 func (s *Server) emitDocUpdated(docID, repoID, title string, updatedAt, rev int64, clientID string) {
 	if s.events == nil || docID == "" {
 		return
 	}
-	s.publishRepoEvent(repoID, map[string]any{
+	s.publishNodeEvent(docID, repoID, map[string]any{
 		"type":       "doc.updated",
 		"doc_id":     docID,
 		"repo_id":    repoID,
@@ -194,7 +249,7 @@ func (s *Server) emitTableOps(tableID, repoID string, rev int64, batchID, client
 	if recDoc != nil {
 		evt["record_doc"] = recDoc
 	}
-	s.publishRepoEvent(repoID, evt)
+	s.publishNodeEvent(tableID, repoID, evt)
 }
 
 // serveEvents streams real-time workspace synchronization events via Server-Sent Events (GET /api/events).

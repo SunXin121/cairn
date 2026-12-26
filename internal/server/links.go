@@ -114,12 +114,13 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	id := r.PathValue("id")
 	targetNode, err := s.loadNode(s.roDB(), id)
-	if err != nil || !s.repoRoleAlive(s.roDB(), targetNode.RepoID, cur.ID).CanRead() {
+	if err != nil || !s.nodeRoleAlive(s.roDB(), targetNode.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "节点不存在")
 		return
 	}
 	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at, l.snippet,
-  CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END
+  CASE WHEN l.snippet = '' THEN c.markdown ELSE '' END,
+  CASE WHEN `+repoReadableSQL("rp")+` THEN 1 ELSE 0 END
 FROM doc_links l
 JOIN nodes n ON n.id = l.src
 JOIN repos rp ON rp.id = n.repo_id
@@ -127,9 +128,9 @@ JOIN doc_contents c ON c.node_id = n.id
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
 LEFT JOIN nodes tn ON tn.id = br.table_node_id
 WHERE l.dst = ? AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
-  AND `+repoReadableSQL("rp")+`
+  AND `+nodeReadableSQL("n", "rp")+`
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
-ORDER BY n.updated_at DESC LIMIT 500`, id, cur.ID, cur.ID)
+ORDER BY n.updated_at DESC LIMIT 500`, append([]any{cur.ID, cur.ID, id}, nodeReadableArgs(cur.ID)...)...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -139,10 +140,12 @@ ORDER BY n.updated_at DESC LIMIT 500`, id, cur.ID, cur.ID)
 	for rows.Next() {
 		var b Backlink
 		var md string
-		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Type, &b.TableID, &b.RecordID, &b.Title, &b.UpdatedAt, &b.Snippet, &md); err != nil {
+		var repoReadable int
+		if err := rows.Scan(&b.ID, &b.RepoID, &b.RepoName, &b.Type, &b.TableID, &b.RecordID, &b.Title, &b.UpdatedAt, &b.Snippet, &md, &repoReadable); err != nil {
 			serverError(w, r, err)
 			return
 		}
+		b.RepoName = visibleRepoName(b.RepoName, repoReadable != 0)
 		if b.Snippet == "" && md != "" {
 			b.Snippet = linkSnippet(md, id)
 		}
@@ -211,15 +214,17 @@ func (s *Server) findNodes(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, rp.name, n.type, COALESCE(br.table_node_id, ''), COALESCE(br.id, ''), n.title, n.updated_at,
+  CASE WHEN `+repoReadableSQL("rp")+` THEN 1 ELSE 0 END
 FROM nodes n JOIN repos rp ON rp.id = n.repo_id
 LEFT JOIN bt_records br ON n.type = 'record_doc' AND br.doc_id = n.id
 LEFT JOIN nodes tn ON tn.id = br.table_node_id
 WHERE n.type IN ('doc', 'table', 'record_doc') AND n.deleted_at IS NULL AND rp.deleted_at IS NULL
-  AND `+repoReadableSQL("rp")+`
+  AND `+nodeReadableSQL("n", "rp")+`
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))
   AND lower(n.title) LIKE ? ESCAPE '\'
-ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, cur.ID, cur.ID, "%"+esc+"%", esc+"%")
+ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`,
+		append(append([]any{cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...), "%"+esc+"%", esc+"%")...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -228,10 +233,12 @@ ORDER BY (lower(n.title) LIKE ? ESCAPE '\') DESC, n.updated_at DESC LIMIT 30`, c
 	out := []NodeRef{}
 	for rows.Next() {
 		var n NodeRef
-		if err := rows.Scan(&n.ID, &n.RepoID, &n.RepoName, &n.Type, &n.TableID, &n.RecordID, &n.Title, &n.UpdatedAt); err != nil {
+		var repoReadable int
+		if err := rows.Scan(&n.ID, &n.RepoID, &n.RepoName, &n.Type, &n.TableID, &n.RecordID, &n.Title, &n.UpdatedAt, &repoReadable); err != nil {
 			serverError(w, r, err)
 			return
 		}
+		n.RepoName = visibleRepoName(n.RepoName, repoReadable != 0)
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {

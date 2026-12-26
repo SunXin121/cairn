@@ -27,6 +27,7 @@ import { pickImport, runImport } from '../components/ImportDialog'
 import { Crumb, PageBody, RowIcon, Section } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
 import { repoMenu } from '../components/RepoDialog'
+import { openNodeMembersDialog } from '../components/NodeMembersDialog'
 import { openRepoMembersDialog, repoCollabBadge } from '../components/RepoMembersDialog'
 import { openShareDialog } from '../components/ShareDialog'
 import ShareMarkdownView from '../components/ShareMarkdownView'
@@ -250,9 +251,18 @@ export default function RepoHome({ repoIdOverride }: { repoIdOverride?: string }
                   { label: '新建子文档', icon: <IconDocPlus />, divider: true, onClick: () => createIn(n.id, 'doc') },
                   { label: '新建子多维表格', icon: <IconTable />, onClick: () => createIn(n.id, 'table') },
                   {
+                    label: n.member_count && n.member_count > 0 ? `页面协作成员 (${n.member_count})` : '页面协作成员',
+                    icon: <IconUsers />,
+                    divider: true,
+                    onClick: () =>
+                      openNodeMembersDialog(
+                        { id: n.id, repo_id: repoId, type: n.type, title: n.title, repo_accessible: true },
+                        { onChanged: () => void loadTree(repoId) },
+                      ),
+                  },
+                  {
                     label: isHome ? '取消设为导读首页' : '设为知识库导读首页',
                     icon: <IconHome />,
-                    divider: true,
                     hidden: n.type !== 'doc',
                     onClick: () => setAsHomeDoc(isHome ? '' : n.id),
                   },

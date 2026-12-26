@@ -484,7 +484,7 @@ func (s *Server) clipGetDocHandler(w http.ResponseWriter, r *http.Request) {
 		writeClipErr(w, err)
 		return
 	}
-	if !s.repoRoleAlive(s.roDB(), d.RepoID, clipUID).CanRead() {
+	if !s.nodeRoleAlive(s.roDB(), d.ID, clipUID).CanRead() {
 		clipError(w, http.StatusNotFound, "not_found", "Document or target not found")
 		return
 	}
@@ -529,12 +529,12 @@ func (s *Server) clipUpdateDocHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		role := s.repoRoleAlive(tx, cur.RepoID, clipUID)
+		role := s.nodeRoleAlive(tx, cur.ID, clipUID)
 		if !role.CanRead() {
 			return clipErr(http.StatusNotFound, "not_found", "Document or target not found")
 		}
 		if !role.CanEdit() {
-			return clipErr(http.StatusForbidden, "forbidden", "Read-only access to target repository")
+			return clipErr(http.StatusForbidden, "forbidden", "Read-only access to target document")
 		}
 		if (in.BaseUpdatedAt > 0 && in.BaseUpdatedAt != cur.UpdatedAt) || (in.BaseRev > 0 && in.BaseRev != cur.Rev) {
 			return clipErr(http.StatusConflict, "conflict", "Document modified in Cairn")

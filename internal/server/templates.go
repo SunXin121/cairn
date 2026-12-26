@@ -577,7 +577,7 @@ func (s *Server) createTemplate(w http.ResponseWriter, r *http.Request) {
 
 	if fromID := strings.TrimSpace(in.FromNodeID); fromID != "" {
 		n, err := s.loadNode(s.roDB(), fromID)
-		if err != nil || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+		if err != nil || !s.nodeRoleAlive(s.roDB(), n.ID, cur.ID).CanRead() {
 			httpError(w, http.StatusNotFound, "源节点不存在")
 			return
 		}
@@ -872,7 +872,7 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, targetDocID).
 				Scan(&n.ID, &n.RepoID, &n.ParentID, &n.Type, &n.Title, &n.Icon, &rawProps, &n.Sort, &n.CreatedAt, &n.UpdatedAt); err != nil || !isDocLikeType(n.Type) {
 				return errStatus(http.StatusNotFound, "目标文档不存在")
 			}
-			if _, err := s.requireRepoEdit(tx, n.RepoID, curUser.ID, "目标文档不存在"); err != nil {
+			if _, err := s.requireNodeEdit(tx, n.ID, curUser.ID, "目标文档不存在"); err != nil {
 				return err
 			}
 
@@ -973,7 +973,10 @@ FROM nodes WHERE id = ? AND deleted_at IS NULL`, targetDocID).
 		httpError(w, http.StatusBadRequest, "请指定目标知识库 repo_id")
 		return
 	}
-	if _, err := s.requireRepoEdit(s.roDB(), repoID, curUser.ID, "知识库不存在"); err != nil {
+	if in.ParentID != nil && strings.TrimSpace(*in.ParentID) == "" {
+		in.ParentID = nil
+	}
+	if err := s.requireCreateNode(s.roDB(), repoID, in.ParentID, curUser.ID, "知识库不存在"); err != nil {
 		writeError(w, err, r)
 		return
 	}

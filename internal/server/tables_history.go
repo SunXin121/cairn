@@ -262,7 +262,7 @@ func (s *Server) recordHistory(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	tableID, recordID := r.PathValue("id"), r.PathValue("rid")
 	n, err := s.loadNode(s.roDB(), tableID)
-	if err != nil || n.Type != "table" || !s.repoRoleAlive(s.roDB(), n.RepoID, cur.ID).CanRead() {
+	if err != nil || n.Type != "table" || !s.nodeRoleAlive(s.roDB(), n.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
 	}

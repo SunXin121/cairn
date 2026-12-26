@@ -488,8 +488,8 @@ func TestExportRepoZip(t *testing.T) {
 func TestDualPoolWALAndBaselineSchema(t *testing.T) {
 	e := newEnv(t)
 	var userVer int
-	if err := e.srv.roDB().QueryRow(`PRAGMA user_version`).Scan(&userVer); err != nil || userVer != 1 {
-		t.Fatalf("expected clean-slate user_version=1, got %d (%v)", userVer, err)
+	if err := e.srv.roDB().QueryRow(`PRAGMA user_version`).Scan(&userVer); err != nil || userVer != len(migrations) {
+		t.Fatalf("expected user_version=%d, got %d (%v)", len(migrations), userVer, err)
 	}
 	var journalMode string
 	if err := e.srv.roDB().QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil || !strings.EqualFold(journalMode, "wal") {
@@ -502,7 +502,7 @@ func TestDualPoolWALAndBaselineSchema(t *testing.T) {
 	// Verify all required v2 foundation tables exist
 	for _, tbl := range []string{
 		"settings", "sessions", "passkey_credentials", "totp_config", "audit_logs",
-		"repos", "nodes", "node_tags", "pins", "doc_contents", "doc_versions", "doc_links",
+		"repos", "repo_members", "nodes", "node_members", "node_tags", "pins", "doc_contents", "doc_versions", "doc_links",
 		"bt_fields", "bt_views", "bt_records", "bt_record_history", "bt_forms", "bt_record_search",
 		"applied_batches", "docs_fts", "fts_pending", "attachments", "attachment_refs", "attachment_dirty",
 		"shares", "templates", "mcp_grants", "mcp_oauth_clients", "mcp_oauth_codes", "backup_runs",

@@ -248,8 +248,8 @@ func (s *Server) searchAllForUser(userID, q, repoID, nodeType, tag string) ([]Se
 		recWhere := ` WHERE records_fts MATCH ? AND n.type = 'table' AND n.deleted_at IS NULL AND r.deleted_at IS NULL`
 		recArgs := []any{ftsExpr}
 		if userID != "" {
-			recWhere += ` AND ` + repoReadableSQL("r")
-			recArgs = append(recArgs, userID, userID)
+			recWhere += ` AND ` + nodeReadableSQL("n", "r")
+			recArgs = append(recArgs, nodeReadableArgs(userID)...)
 		}
 		if repoID != "" {
 			recWhere += ` AND n.repo_id = ?`
@@ -299,8 +299,8 @@ LEFT JOIN bt_records br ON br.table_node_id = rf.table_id AND br.id = rf.record_
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	docArgs := []any{ftsExpr}
 	if userID != "" {
-		docWhere += ` AND ` + repoReadableSQL("r")
-		docArgs = append(docArgs, userID, userID)
+		docWhere += ` AND ` + nodeReadableSQL("n", "r")
+		docArgs = append(docArgs, nodeReadableArgs(userID)...)
 	}
 	if repoID != "" {
 		docWhere += ` AND n.repo_id = ?`
@@ -375,9 +375,18 @@ LEFT JOIN nodes tn ON tn.id = br.table_node_id`+docWhere+
 			nodeIDs = append(nodeIDs, c.hit.ID)
 		}
 	}
-	paths := nodeParentPaths(s.roDB(), nodeIDs)
+	paths := s.nodeParentPathsForUser(s.roDB(), nodeIDs, userID)
 	tagsByID := loadNodeTagsBatch(s.roDB(), nodeIDs)
+	repoReadable := map[string]bool{}
 	for i := range out {
+		if userID != "" {
+			rd, seen := repoReadable[out[i].RepoID]
+			if !seen {
+				rd = s.repoRoleAlive(s.roDB(), out[i].RepoID, userID).CanRead()
+				repoReadable[out[i].RepoID] = rd
+			}
+			out[i].RepoName = visibleRepoName(out[i].RepoName, rd)
+		}
 		out[i].Path = paths[out[i].ID]
 		out[i].Tags = tagsByID[out[i].ID]
 	}
@@ -393,8 +402,8 @@ func (s *Server) searchByTagOnlyForUser(userID, repoID, nodeType, tag string) ([
   AND (n.type != 'record_doc' OR (br.id IS NOT NULL AND tn.id IS NOT NULL AND tn.deleted_at IS NULL))`
 	args := []any{tag}
 	if userID != "" {
-		where += ` AND ` + repoReadableSQL("r")
-		args = append(args, userID, userID)
+		where += ` AND ` + nodeReadableSQL("n", "r")
+		args = append(args, nodeReadableArgs(userID)...)
 	}
 	if repoID != "" {
 		where += ` AND n.repo_id = ?`
@@ -443,9 +452,18 @@ LEFT JOIN nodes tn ON tn.id = br.table_node_id`+where+
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	paths := nodeParentPaths(s.roDB(), nodeIDs)
+	paths := s.nodeParentPathsForUser(s.roDB(), nodeIDs, userID)
 	tagsByID := loadNodeTagsBatch(s.roDB(), nodeIDs)
+	repoReadable := map[string]bool{}
 	for i := range out {
+		if userID != "" {
+			rd, seen := repoReadable[out[i].RepoID]
+			if !seen {
+				rd = s.repoRoleAlive(s.roDB(), out[i].RepoID, userID).CanRead()
+				repoReadable[out[i].RepoID] = rd
+			}
+			out[i].RepoName = visibleRepoName(out[i].RepoName, rd)
+		}
 		out[i].Path = paths[out[i].ID]
 		out[i].Tags = tagsByID[out[i].ID]
 	}

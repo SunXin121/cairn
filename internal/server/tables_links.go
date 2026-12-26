@@ -82,7 +82,7 @@ func (s *Server) linkedTablesForUser(q querier, t *TableData, userID string) map
 			if err != nil {
 				continue
 			}
-			if userID != "" && !s.repoRoleAlive(q, lt.RepoID, userID).CanRead() {
+			if userID != "" && !s.nodeRoleAlive(q, lt.ID, userID).CanRead() {
 				continue
 			}
 			lt.Views = []View{}
@@ -228,12 +228,12 @@ func (l *linkSync) validateLinkTarget(options json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	role := l.s.repoRoleAlive(l.tx, targetRepoID, l.userID)
+	role := l.s.nodeRoleAlive(l.tx, o.Table, l.userID)
 	if !role.CanRead() {
 		return errStatus(http.StatusForbidden, "无权关联该知识库中的表格")
 	}
 	if o.Pair != "" && !role.CanEdit() {
-		return errStatus(http.StatusForbidden, "目标表格所在知识库为只读权限，无法创建双向关联字段")
+		return errStatus(http.StatusForbidden, "目标表格为只读权限，无法创建双向关联字段")
 	}
 	return nil
 }

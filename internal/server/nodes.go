@@ -168,7 +168,10 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "不支持的节点类型")
 		return
 	}
-	if _, err := s.requireRepoEdit(s.roDB(), in.RepoID, cur.ID, "知识库不存在"); err != nil {
+	if in.ParentID != nil && *in.ParentID == "" {
+		in.ParentID = nil
+	}
+	if err := s.requireCreateNode(s.roDB(), in.RepoID, in.ParentID, cur.ID, "知识库不存在"); err != nil {
 		writeError(w, err, r)
 		return
 	}
@@ -190,9 +193,6 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	if len(icon) > 512 {
 		httpError(w, http.StatusBadRequest, "图标长度超出限制")
 		return
-	}
-	if in.ParentID != nil && *in.ParentID == "" {
-		in.ParentID = nil
 	}
 	n := Node{
 		ID:        newID(),
@@ -280,7 +280,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		if n, err = s.loadNode(tx, id); err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+		if _, err := s.requireNodeEdit(tx, n.ID, cur.ID, "节点不存在"); err != nil {
 			return err
 		}
 		if in.Title != nil {
@@ -356,7 +356,7 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+		if err := s.requireStructuralNodeEdit(tx, n, cur.ID, "节点不存在"); err != nil {
 			return err
 		}
 		oldRepoEvt = n.RepoID
@@ -367,9 +367,14 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		targetRepoEvt = targetRepo
 		crossRepo := targetRepo != n.RepoID
 		if crossRepo {
+			if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+				return err
+			}
 			if _, err := s.requireRepoEdit(tx, targetRepo, cur.ID, "目标知识库不存在"); err != nil {
 				return err
 			}
+		} else if err := s.requireCreateNode(tx, targetRepo, in.ParentID, cur.ID, "目标位置不存在"); err != nil {
+			return err
 		}
 		if in.ParentID != nil {
 			p, err := s.loadNode(tx, *in.ParentID)
@@ -491,7 +496,7 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !nodeTypes[orig.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, orig.RepoID, cur.ID, "节点不存在"); err != nil {
+		if err := s.requireStructuralNodeEdit(tx, orig, cur.ID, "节点不存在"); err != nil {
 			return err
 		}
 		var rawProps string
@@ -613,13 +618,14 @@ func (s *Server) duplicateNode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listPins(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
-	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped
+	rows, err := s.roDB().Query(`SELECT n.id, n.repo_id, r.name, n.title, n.icon, n.type, n.updated_at, n.clipped,
+  CASE WHEN `+repoReadableSQL("r")+` THEN 1 ELSE 0 END
 FROM pins p
 JOIN nodes n ON n.id = p.node_id
 JOIN repos r ON r.id = n.repo_id
 WHERE p.user_id = ? AND n.type IN ('doc', 'table') AND n.deleted_at IS NULL AND r.deleted_at IS NULL
-  AND `+repoReadableSQL("r")+`
-ORDER BY p.sort ASC, p.created_at DESC`, cur.ID, cur.ID, cur.ID)
+  AND `+nodeReadableSQL("n", "r")+`
+ORDER BY p.sort ASC, p.created_at DESC`, append([]any{cur.ID, cur.ID, cur.ID}, nodeReadableArgs(cur.ID)...)...)
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -628,12 +634,13 @@ ORDER BY p.sort ASC, p.created_at DESC`, cur.ID, cur.ID, cur.ID)
 	var aliveIDs []string
 	for rows.Next() {
 		var d RecentDoc
-		var clipped int
-		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped); err != nil {
+		var clipped, repoReadable int
+		if err := rows.Scan(&d.ID, &d.RepoID, &d.RepoName, &d.Title, &d.Icon, &d.Type, &d.UpdatedAt, &clipped, &repoReadable); err != nil {
 			rows.Close()
 			serverError(w, r, err)
 			return
 		}
+		d.RepoName = visibleRepoName(d.RepoName, repoReadable != 0)
 		d.Clipped = clipped != 0
 		out = append(out, d)
 		aliveIDs = append(aliveIDs, d.ID)
@@ -643,7 +650,7 @@ ORDER BY p.sort ASC, p.created_at DESC`, cur.ID, cur.ID, cur.ID)
 		serverError(w, r, err)
 		return
 	}
-	paths := nodeParentPaths(s.roDB(), aliveIDs)
+	paths := s.nodeParentPathsForUser(s.roDB(), aliveIDs, cur.ID)
 	tagsByID := loadNodeTagsBatch(s.roDB(), aliveIDs)
 	for i := range out {
 		out[i].Path = paths[out[i].ID]
@@ -660,7 +667,7 @@ func (s *Server) addPin(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !nodeTypes[n.Type] {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if _, err := s.requireRepoRead(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+		if _, err := s.requireNodeRead(tx, n.ID, cur.ID, "节点不存在"); err != nil {
 			return err
 		}
 		var nextSort float64
@@ -703,8 +710,8 @@ func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 FROM node_tags nt
 JOIN nodes n ON n.id = nt.node_id
 JOIN repos rp ON rp.id = n.repo_id
-WHERE n.deleted_at IS NULL AND rp.deleted_at IS NULL AND ` + repoReadableSQL("rp")
-	args := []any{cur.ID, cur.ID}
+WHERE n.deleted_at IS NULL AND rp.deleted_at IS NULL AND ` + nodeReadableSQL("n", "rp")
+	args := nodeReadableArgs(cur.ID)
 	if repoID != "" {
 		q += ` AND n.repo_id = ?`
 		args = append(args, repoID)
@@ -793,7 +800,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return errStatus(http.StatusNotFound, "节点不存在")
 		}
-		if _, err := s.requireRepoEdit(tx, n.RepoID, cur.ID, "节点不存在"); err != nil {
+		if err := s.requireStructuralNodeEdit(tx, n, cur.ID, "节点不存在"); err != nil {
 			return err
 		}
 		repoID = n.RepoID

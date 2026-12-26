@@ -18,6 +18,7 @@ import {
   IconSparkles,
   IconStar,
   IconTable,
+  IconUsers,
   NodeIcon,
   RepoMark,
 } from '../components/icons'
@@ -28,7 +29,7 @@ import { emitAppEvent } from '../events'
 import { nodeTitle, useStore } from '../store'
 
 export default function Home() {
-  const { repos, pins, togglePin, loadPins, loadRepos, loadTree, setSearchOpen } = useStore()
+  const { repos, sharedNodes, loadSharedNodes, pins, togglePin, loadPins, loadRepos, loadTree, setSearchOpen } = useStore()
   const [recent, setRecent] = useState<RecentDoc[]>([])
   const [recentTab, setRecentTab] = useState<'all' | 'doc' | 'table' | 'clipped'>('all')
   const [creatingNote, setCreatingNote] = useState(false)
@@ -39,8 +40,9 @@ export default function Home() {
   useEffect(() => {
     loadRepos().catch(() => {})
     loadPins().catch(() => {})
+    loadSharedNodes().catch(() => {})
     api.recent().then(setRecent).catch(() => {})
-  }, [loadRepos, loadPins])
+  }, [loadRepos, loadPins, loadSharedNodes])
 
   const createRepo = async () => {
     const v = await editRepoDialog()
@@ -324,6 +326,55 @@ export default function Home() {
             )}
           </div>
         </Section>
+
+        {sharedNodes.length > 0 && (
+          <Section
+            title="与我共享"
+            icon={<IconUsers />}
+            count={sharedNodes.length}
+            className="mt-8"
+            action={
+              sharedNodes.length > 6 && (
+                <Button size="sm" variant="ghost" onClick={() => navigate('/shared')}>
+                  查看全部
+                </Button>
+              )
+            }
+          >
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {sharedNodes.slice(0, 6).map((it) => {
+                const ownerDisplay = it.owner_name || it.owner_username || '所有者'
+                return (
+                  <Link
+                    key={it.id}
+                    to={nodePath(it)}
+                    onClick={(e) => {
+                      if (e.altKey) {
+                        e.preventDefault()
+                        emitAppEvent('qj-split-open', nodePath(it))
+                      }
+                    }}
+                    className="group relative flex items-center gap-3 rounded-lg border border-line-subtle bg-surface px-3.5 py-3 transition-colors duration-(--dur-fast) hover:border-line hover:bg-hover"
+                  >
+                    <RowIcon accent={it.type === 'table'}>
+                      <NodeIcon icon={it.icon} type={it.type} />
+                    </RowIcon>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13.5px] font-medium text-ink">{nodeTitle(it)}</div>
+                      <div className="mt-0.5 truncate text-[11.5px] text-ink-4">
+                        来自 {ownerDisplay}
+                        {it.include_subtree ? ' · 含子页面' : ''}
+                      </div>
+                    </div>
+                    <Badge tone={it.role === 'editor' ? 'accent' : 'neutral'}>
+                      {it.role === 'editor' ? '可编辑' : '只读'}
+                    </Badge>
+                  </Link>
+                )
+              })}
+            </div>
+          </Section>
+        )}
 
         {recent.length > 0 && (
           <Section

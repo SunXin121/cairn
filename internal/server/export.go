@@ -383,7 +383,7 @@ func (b *exportBundle) renderTableBlocks(md string) string {
 		}
 		metaBytes, _ := json.Marshal(e)
 		t, err := b.s.loadTableData(b.s.roDB(), e.Table)
-		if err != nil || (b.userID != "" && !b.s.repoRoleAlive(b.s.roDB(), t.RepoID, b.userID).CanRead()) {
+		if err != nil || (b.userID != "" && !b.s.nodeRoleAlive(b.s.roDB(), t.ID, b.userID).CanRead()) {
 			return "<!-- cairn:table " + string(metaBytes) + " -->\n<!-- /cairn:table -->"
 		}
 		b.s.withLinkedForUser(t, b.userID)
@@ -561,7 +561,7 @@ func (s *Server) loadPinMap(userID string) map[string]float64 {
 func (s *Server) exportDoc(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	d, err := s.loadDoc(r.PathValue("id"))
-	if err != nil || !s.repoRoleAlive(s.roDB(), d.RepoID, cur.ID).CanRead() {
+	if err != nil || !s.nodeRoleAlive(s.roDB(), d.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "文档不存在")
 		return
 	}

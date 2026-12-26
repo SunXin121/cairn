@@ -294,7 +294,7 @@ func (s *Server) embedMarkdownForUser(md, userID string) string {
 			return block
 		}
 		t, err := s.loadTableData(s.roDB(), e.Table)
-		if err != nil || (userID != "" && !s.repoRoleAlive(s.roDB(), t.RepoID, userID).CanRead()) {
+		if err != nil || (userID != "" && !s.nodeRoleAlive(s.roDB(), t.ID, userID).CanRead()) {
 			return ""
 		}
 		s.withLinkedForUser(t, userID)

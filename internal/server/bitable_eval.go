@@ -2966,7 +2966,7 @@ func (s *Server) queryTableHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t, err := s.loadTableData(s.roDB(), id)
-	if err != nil || !s.repoRoleAlive(s.roDB(), t.RepoID, cur.ID).CanRead() {
+	if err != nil || !s.nodeRoleAlive(s.roDB(), t.ID, cur.ID).CanRead() {
 		httpError(w, http.StatusNotFound, "表格不存在")
 		return
 	}

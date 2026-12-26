@@ -472,6 +472,17 @@ CREATE TABLE backup_runs (
 );
 CREATE INDEX backup_runs_time ON backup_runs(started_at DESC);
 `,
+	`
+CREATE TABLE node_members (
+  node_id         TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role            TEXT NOT NULL DEFAULT 'editor' CHECK(role IN ('editor','viewer')),
+  include_subtree INTEGER NOT NULL DEFAULT 1,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (node_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX node_members_user ON node_members(user_id, node_id);
+`,
 }
 
 // openDB opens the serialized write pool (MaxOpenConns=1, _txlock=immediate) and runs migrations.

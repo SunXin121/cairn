@@ -299,6 +299,12 @@ export interface TableData {
   title: string
   icon?: string
   default_template_id?: string
+  role?: 'owner' | 'editor' | 'viewer'
+  can_manage_members?: boolean
+  can_edit_subtree?: boolean
+  direct_collab?: boolean
+  member_count?: number
+  repo_accessible?: boolean
   rev?: number
   updated_at: number
   fields: Field[]

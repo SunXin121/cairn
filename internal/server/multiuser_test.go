@@ -1033,3 +1033,307 @@ func TestAdminUserManagementOpsGuardsDisableAndDeleteCascade(t *testing.T) {
 		t.Fatalf("expected clean cascade on user delete, got fts=%d shares=%d repos=%d", ftsCnt, shareCnt, repoCnt)
 	}
 }
+
+func TestNodeMembersCollaborationAndIsolation(t *testing.T) {
+	allow := true
+	e := newEnv(t, func(cfg *Config) {
+		cfg.AdminUser = "sysadmin"
+		cfg.AdminPassword = "pw"
+		cfg.AllowRegister = &allow
+	})
+
+	register := func(username, displayName string) (*http.Client, string) {
+		c := newClient()
+		code, res := e.do(c, "POST", "/api/auth/register", map[string]string{
+			"username":     username,
+			"display_name": displayName,
+			"password":     username + "-pass-123",
+		})
+		if code != 201 {
+			t.Fatalf("register %s: %d %v", username, code, res)
+		}
+		return c, res["user"].(map[string]any)["id"].(string)
+	}
+
+	alice, _ := register("alice_node", "Alice")
+	bob, bobID := register("bob_node", "Bob")
+	charlie, charlieID := register("charlie_node", "Charlie")
+
+	// Alice creates a private repo with confidential docs and a subtree to share
+	code, repoRes := e.do(alice, "POST", "/api/repos", map[string]string{
+		"name": "机密战略总库",
+	})
+	if code != 201 {
+		t.Fatalf("create repo: %d %v", code, repoRes)
+	}
+	repoID := repoRes["id"].(string)
+
+	secretAtt := uploadForClient(t, e.ts.URL, alice, "secret.txt", "top-secret-payroll")
+	sharedAtt := uploadForClient(t, e.ts.URL, alice, "spec.txt", "shared-product-spec")
+
+	_, secretDoc := e.do(alice, "POST", "/api/nodes", map[string]any{
+		"repo_id":  repoID,
+		"type":     "doc",
+		"title":    "绝密高管薪资表",
+		"markdown": "机密暗号Omega ![secret](" + secretAtt.URL + ")",
+	})
+	secretDocID := secretDoc["id"].(string)
+
+	_, parentFolder := e.do(alice, "POST", "/api/nodes", map[string]any{
+		"repo_id":  repoID,
+		"type":     "doc",
+		"title":    "内部未公开事业部",
+		"markdown": "私有上级目录",
+	})
+	parentFolderID := parentFolder["id"].(string)
+
+	_, sharedDoc := e.do(alice, "POST", "/api/nodes", map[string]any{
+		"repo_id":   repoID,
+		"parent_id": parentFolderID,
+		"type":      "doc",
+		"title":     "联合产品方案",
+		"markdown":  "共享正文Alpha ![spec](" + sharedAtt.URL + ")",
+	})
+	sharedDocID := sharedDoc["id"].(string)
+
+	_, childDoc := e.do(alice, "POST", "/api/nodes", map[string]any{
+		"repo_id":   repoID,
+		"parent_id": sharedDocID,
+		"type":      "doc",
+		"title":     "方案技术附录",
+		"markdown":  "子页面Beta",
+	})
+	childDocID := childDoc["id"].(string)
+
+	_, childTable := e.do(alice, "POST", "/api/nodes", map[string]any{
+		"repo_id":   repoID,
+		"parent_id": sharedDocID,
+		"type":      "table",
+		"title":     "里程碑排期表",
+	})
+	childTableID := childTable["id"].(string)
+
+	// Before invitation: Bob cannot access repo, sharedDoc, childDoc, childTable, or sharedAtt
+	if c, _ := e.do(bob, "GET", "/api/docs/"+sharedDocID, nil); c != 404 {
+		t.Fatalf("expected 404 before node invite, got %d", c)
+	}
+	if c, _ := e.raw(bob, "GET", sharedAtt.URL, nil); c != 403 {
+		t.Fatalf("expected 403 on attachment before invite, got %d", c)
+	}
+
+	// Alice invites Bob to ONLY sharedDoc with editor + include_subtree=true
+	code, addRes := e.do(alice, "POST", "/api/nodes/"+sharedDocID+"/members", map[string]any{
+		"username":        "bob_node",
+		"role":            "editor",
+		"include_subtree": true,
+	})
+	if code != 200 || addRes["ok"] != true {
+		t.Fatalf("add node member: %d %v", code, addRes)
+	}
+
+	// 1. Privacy isolation: Bob still does NOT see Alice's repo in /api/repos or /api/repos/{id}
+	var bobRepos []map[string]any
+	if code := e.doAny(bob, "GET", "/api/repos", nil, &bobRepos); code != 200 || len(bobRepos) != 0 {
+		t.Fatalf("expected 0 repos for bob, got %d %v", code, bobRepos)
+	}
+	if c, _ := e.do(bob, "GET", "/api/repos/"+repoID, nil); c != 404 {
+		t.Fatalf("expected 404 on repo detail for node-only collaborator, got %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/docs/"+secretDocID, nil); c != 404 {
+		t.Fatalf("expected 404 on sibling private doc, got %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/docs/"+parentFolderID, nil); c != 404 {
+		t.Fatalf("expected 404 on private parent doc, got %d", c)
+	}
+	if c, _ := e.raw(bob, "GET", secretAtt.URL, nil); c != 403 {
+		t.Fatalf("expected 403 on sibling secret attachment, got %d", c)
+	}
+	if c, _ := e.raw(bob, "GET", sharedAtt.URL, nil); c != 200 {
+		t.Fatalf("expected 200 on shared doc attachment, got %d", c)
+	}
+
+	// 2. /api/shared-with-me lists sharedDoc without leaking Alice's private repo name
+	code, sharedRes := e.do(bob, "GET", "/api/shared-with-me", nil)
+	if code != 200 {
+		t.Fatalf("GET /api/shared-with-me: %d %v", code, sharedRes)
+	}
+	items := sharedRes["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 shared-with-me item, got %v", items)
+	}
+	shItem := items[0].(map[string]any)
+	if shItem["id"] != sharedDocID || shItem["role"] != "editor" || shItem["repo_accessible"] != false {
+		t.Fatalf("unexpected shared item: %v", shItem)
+	}
+	if rName, _ := shItem["repo_name"].(string); rName != "" {
+		t.Fatalf("leaked private repo_name %q to node-only collaborator!", rName)
+	}
+
+	// 3. Scoped tree (/api/repos/{repoID}/tree) returns ONLY sharedDoc + childDoc + childTable,
+	// with sharedDoc.parent_id rewritten to nil so parentFolderID is never leaked!
+	var scopedTree []map[string]any
+	if code := e.doAny(bob, "GET", "/api/repos/"+repoID+"/tree", nil, &scopedTree); code != 200 || len(scopedTree) != 3 {
+		t.Fatalf("expected 3 nodes in scoped tree, got %d %v", code, scopedTree)
+	}
+	for _, tn := range scopedTree {
+		if tn["id"] == secretDocID || tn["id"] == parentFolderID {
+			t.Fatalf("leaked private node in scoped tree: %v", tn)
+		}
+		if tn["id"] == sharedDocID && tn["parent_id"] != nil {
+			t.Fatalf("expected unreadable parent_id to be nil on shared root, got %v", tn["parent_id"])
+		}
+	}
+
+	// 4. Search & Recent leak neither private docs, nor private repo name, nor private parent folder title
+	var hits []map[string]any
+	if code := e.doAny(bob, "GET", "/api/search?q=机密暗号Omega", nil, &hits); code != 200 || len(hits) != 0 {
+		t.Fatalf("expected 0 hits on private doc search, got %d %v", code, hits)
+	}
+	if code := e.doAny(bob, "GET", "/api/search?q=子页面Beta", nil, &hits); code != 200 || len(hits) != 1 {
+		t.Fatalf("expected 1 hit on shared child doc search, got %d %v", code, hits)
+	}
+	if strings.Contains(hits[0]["repo_name"].(string), "机密战略") || strings.Contains(fmtString(hits[0]["path"]), "内部未公开") {
+		t.Fatalf("leaked private repo/parent name in search hit: %v", hits[0])
+	}
+
+	// 5. Bob can edit sharedDoc, childDoc, and childTable + initRecordDoc, and create/delete child pages under sharedDoc,
+	// but CANNOT create root nodes in Alice's repo or delete Alice's shared root sharedDoc!
+	if c, _ := e.do(bob, "PUT", "/api/docs/"+sharedDocID, map[string]any{"markdown": "Bob协同更新![spec](" + sharedAtt.URL + ")"}); c != 200 {
+		t.Fatalf("bob edit sharedDoc failed: %d", c)
+	}
+	if c, _ := e.do(bob, "PUT", "/api/docs/"+childDocID, map[string]any{"markdown": "Bob更新附录"}); c != 200 {
+		t.Fatalf("bob edit childDoc failed: %d", c)
+	}
+	code, tblGet := e.do(bob, "GET", "/api/tables/"+childTableID, nil)
+	if code != 200 {
+		t.Fatalf("bob get childTable failed: %d", code)
+	}
+	firstRecID := tblGet["records"].([]any)[0].(map[string]any)["id"].(string)
+	code, recDocRes := e.do(bob, "POST", "/api/tables/"+childTableID+"/records/"+firstRecID+"/doc", map[string]any{
+		"markdown": "记录详情协同正文",
+	})
+	if code != 200 {
+		t.Fatalf("bob initRecordDoc failed: %d %v", code, recDocRes)
+	}
+	if c, _ := e.do(bob, "POST", "/api/nodes", map[string]any{"repo_id": repoID, "type": "doc", "title": "越权根文档"}); c != 404 {
+		t.Fatalf("expected 404 creating root doc without repo access, got %d", c)
+	}
+	if c, _ := e.do(bob, "DELETE", "/api/nodes/"+sharedDocID, nil); c != 403 {
+		t.Fatalf("expected 403 deleting shared root doc, got %d", c)
+	}
+	code, subCreated := e.do(bob, "POST", "/api/nodes", map[string]any{
+		"repo_id":   repoID,
+		"parent_id": sharedDocID,
+		"type":      "doc",
+		"title":     "Bob新建子页面",
+	})
+	if code != 201 {
+		t.Fatalf("bob create child page under sharedDoc failed: %d %v", code, subCreated)
+	}
+	bobSubID := subCreated["id"].(string)
+	if c, _ := e.do(bob, "DELETE", "/api/nodes/"+bobSubID, nil); c != 200 {
+		t.Fatalf("bob delete child page under sharedDoc failed: %d", c)
+	}
+
+	// 6. Real-time SSE isolation: Bob receives doc.updated for sharedDoc, NOT for secretDoc
+	bobSSE, cancelSSE := openSSEStream(t, e.ts.URL, bob)
+	defer cancelSSE()
+	if c, _ := e.do(alice, "PUT", "/api/docs/"+secretDocID, map[string]any{"markdown": "机密更新不推送给Bob"}); c != 200 {
+		t.Fatalf("alice update secretDoc: %d", c)
+	}
+	if c, _ := e.do(alice, "PUT", "/api/docs/"+sharedDocID, map[string]any{"markdown": "共享更新推送给Bob"}); c != 200 {
+		t.Fatalf("alice update sharedDoc: %d", c)
+	}
+	deadline := time.After(3 * time.Second)
+	gotSharedEvt := false
+	for !gotSharedEvt {
+		select {
+		case raw := <-bobSSE:
+			if strings.Contains(raw, secretDocID) || strings.Contains(raw, "绝密高管") {
+				t.Fatalf("SSE leaked private secretDoc event to Bob: %s", raw)
+			}
+			if strings.Contains(raw, `"type":"doc.updated"`) && strings.Contains(raw, sharedDocID) {
+				gotSharedEvt = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for sharedDoc SSE event on Bob's stream")
+		}
+	}
+
+	// 7. Toggling include_subtree=false immediately hides childDoc & childTable from Bob
+	if c, _ := e.do(alice, "PATCH", "/api/nodes/"+sharedDocID+"/members/"+bobID, map[string]any{
+		"include_subtree": false,
+	}); c != 200 {
+		t.Fatalf("disable include_subtree: %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/docs/"+sharedDocID, nil); c != 200 {
+		t.Fatalf("expected 200 on sharedDoc with include_subtree=false, got %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/docs/"+childDocID, nil); c != 404 {
+		t.Fatalf("expected 404 on childDoc when include_subtree=false, got %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/tables/"+childTableID, nil); c != 404 {
+		t.Fatalf("expected 404 on childTable when include_subtree=false, got %d", c)
+	}
+
+	// 8. Downgrading Bob to viewer allows read & pin, blocks edit
+	if c, _ := e.do(alice, "PATCH", "/api/nodes/"+sharedDocID+"/members/"+bobID, map[string]any{
+		"role": "viewer",
+	}); c != 200 {
+		t.Fatalf("downgrade bob to viewer: %d", c)
+	}
+	if c, _ := e.do(bob, "PUT", "/api/pins/"+sharedDocID, nil); c != 200 {
+		t.Fatalf("bob pin sharedDoc: %d", c)
+	}
+	if c, _ := e.do(bob, "PUT", "/api/docs/"+sharedDocID, map[string]any{"markdown": "越权修改"}); c != 403 {
+		t.Fatalf("expected 403 when viewer edits sharedDoc, got %d", c)
+	}
+
+	// 9. Repo viewer (Charlie) upgraded to editor on single sharedDoc can edit sharedDoc, but NOT secretDoc
+	if c, _ := e.do(alice, "POST", "/api/repos/"+repoID+"/members", map[string]any{
+		"username": "charlie_node",
+		"role":     "viewer",
+	}); c != 200 {
+		t.Fatalf("add charlie as repo viewer: %d", c)
+	}
+	if c, _ := e.do(alice, "POST", "/api/nodes/"+sharedDocID+"/members", map[string]any{
+		"user_id": charlieID,
+		"role":    "editor",
+	}); c != 200 {
+		t.Fatalf("upgrade charlie on sharedDoc: %d", c)
+	}
+	if c, _ := e.do(charlie, "PUT", "/api/docs/"+sharedDocID, map[string]any{"markdown": "Charlie单篇升级可编辑"}); c != 200 {
+		t.Fatalf("expected 200 for charlie editing sharedDoc, got %d", c)
+	}
+	if c, _ := e.do(charlie, "PUT", "/api/docs/"+secretDocID, map[string]any{"markdown": "Charlie无权改其他篇"}); c != 403 {
+		t.Fatalf("expected 403 for charlie editing repo-viewer secretDoc, got %d", c)
+	}
+
+	// 10. Bob leaves collaboration -> cleans up pin and revokes access
+	if c, _ := e.do(bob, "DELETE", "/api/nodes/"+sharedDocID+"/members/"+bobID, nil); c != 200 {
+		t.Fatalf("bob leave collaboration: %d", c)
+	}
+	if c, _ := e.do(bob, "GET", "/api/docs/"+sharedDocID, nil); c != 404 {
+		t.Fatalf("expected 404 after bob left collaboration, got %d", c)
+	}
+	var bobPins []map[string]any
+	if code := e.doAny(bob, "GET", "/api/pins", nil, &bobPins); code != 200 || len(bobPins) != 0 {
+		t.Fatalf("expected bob's pin on sharedDoc to be cleaned up, got %d %v", code, bobPins)
+	}
+}
+
+func (e *testEnv) doAny(c *http.Client, method, path string, body any, out any) int {
+	e.t.Helper()
+	code, raw := e.raw(c, method, path, body)
+	if out != nil {
+		_ = json.Unmarshal(raw, out)
+	}
+	return code
+}
+
+func fmtString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}

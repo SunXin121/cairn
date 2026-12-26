@@ -20,9 +20,11 @@ import {
   IconTrash,
   IconUp,
   IconUpload,
+  IconUsers,
   NodeIcon,
   RepoMark,
 } from '../components/icons'
+import { openNodeMembersDialog } from '../components/NodeMembersDialog'
 import { openDefaultRecordTemplateDialog, openSaveAsTemplateDialog } from '../components/TemplateDialog'
 import { Crumb } from '../components/page'
 import PageHeader, { AncestorCrumbs, Crumbs } from '../components/PageHeader'
@@ -106,6 +108,7 @@ export default function TablePage({
       repoId={repoId}
       initialSearch={initialSearch}
       isSecondaryPane={isSecondaryPane}
+      onReload={load}
     />
   )
 }
@@ -115,15 +118,17 @@ function TableScreen({
   repoId,
   initialSearch,
   isSecondaryPane,
+  onReload,
 }: {
   model: TableModel
   repoId: string
   initialSearch?: string
   isSecondaryPane?: boolean
+  onReload: () => Promise<void>
 }) {
   const table = useTable(model)
   const sync = useSyncState(model)
-  const { repos, tree, treeRepoId, patchNode, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
+  const { repos, loadSharedNodes, tree, treeRepoId, patchNode, loadTree, loadRepos, pinnedIds, togglePin, loadPins } = useStore()
   const navigate = useNavigate()
   const ws = useWorkspace()
   const [routerParams, setRouterParams] = useSearchParams()
@@ -132,7 +137,15 @@ function TableScreen({
   const [title, setTitle] = useState(table.title)
   const titleRef = useRef(table.title)
   const repo = repos.find((r) => r.id === repoId)
-  const isViewer = repo?.role === 'viewer'
+  const effectiveRole = table.role ?? repo?.role ?? 'owner'
+  const isViewer = effectiveRole === 'viewer'
+  const isRepoAccessible = Boolean(table.repo_accessible ?? repo)
+  const canRepoEdit = Boolean(repo && repo.role !== 'viewer')
+  const parentTreeNode = useMemo(
+    () => (table.parent_id && treeRepoId === repoId ? tree.find((n) => n.id === table.parent_id) : undefined),
+    [table.parent_id, tree, treeRepoId, repoId],
+  )
+  const canStructureEdit = canRepoEdit || Boolean(parentTreeNode?.can_edit_subtree)
   const backlinks = useBacklinks(table.id)
   const isPinned = pinnedIds.has(table.id)
   const hasChildren = treeRepoId === repoId && tree.some((n) => n.parent_id === table.id)
@@ -161,7 +174,7 @@ function TableScreen({
   }, [])
 
   const refreshShareBadge = useCallback(() => {
-    if (isViewer) return () => {}
+    if (!canRepoEdit) return () => {}
     let alive = true
     api
       .shares({ target_type: 'node', target_id: table.id })
@@ -173,7 +186,7 @@ function TableScreen({
     return () => {
       alive = false
     }
-  }, [table.id, isViewer])
+  }, [table.id, canRepoEdit])
 
   useEffect(() => refreshShareBadge(), [refreshShareBadge])
 
@@ -364,6 +377,29 @@ function TableScreen({
       () => void refreshShareBadge(),
     )
 
+  const openCollab = () =>
+    openNodeMembersDialog(
+      {
+        id: table.id,
+        repo_id: repoId,
+        type: 'table',
+        title: title.trim() || '未命名表格',
+        repo_accessible: isRepoAccessible,
+      },
+      {
+        onChanged: () => {
+          onReload().catch(() => {})
+          loadTree(repoId).catch(() => {})
+          loadSharedNodes().catch(() => {})
+        },
+        onLeft: () => {
+          loadSharedNodes().catch(() => {})
+          if (!isRepoAccessible) navigate('/shared')
+          else onReload().catch(() => {})
+        },
+      },
+    )
+
   const more = (el: HTMLElement) =>
     openMenu(el, [
       {
@@ -384,11 +420,17 @@ function TableScreen({
           else emitAppEvent('qj-split-open', target)
         },
       },
-      { label: '分享表格', icon: <IconShare />, hidden: isViewer, onClick: share },
+      {
+        label: table.member_count && table.member_count > 0 ? `协作成员 (${table.member_count})` : '协作成员',
+        icon: <IconUsers />,
+        divider: true,
+        onClick: openCollab,
+      },
+      { label: '分享表格', icon: <IconShare />, hidden: !canRepoEdit, onClick: share },
       {
         label: '创建副本',
         icon: <IconCopyPlus />,
-        hidden: isViewer,
+        hidden: !canStructureEdit,
         onClick: async () => {
           await model.flush()
           const copy = await api.duplicateNode(table.id)
@@ -409,7 +451,7 @@ function TableScreen({
             fromNodeId: table.id,
             kind: 'table',
             defaultTitle: table.title.trim() || '未命名表格模板',
-            repoId,
+            repoId: canRepoEdit ? repoId : undefined,
           })
         },
       },
@@ -421,7 +463,7 @@ function TableScreen({
           openDefaultRecordTemplateDialog({
             tableId: table.id,
             currentTemplateId: table.default_template_id,
-            repoId,
+            repoId: canRepoEdit ? repoId : undefined,
             onSaved: (tplId) => model.setDefaultTemplateId(tplId),
           }),
       },
@@ -452,25 +494,29 @@ function TableScreen({
         icon: <IconTrash />,
         danger: true,
         divider: true,
-        hidden: isViewer,
+        hidden: !canStructureEdit,
         onClick: async () => {
           if (hasChildren && !(await confirmDialog('确定删除这个多维表格及其子节点吗？可在回收站中恢复。', { danger: true, okText: '删除' }))) return
           const deletedTitle = table.title.trim() || '未命名表格'
           await model.flush()
           await api.deleteNode(table.id)
           await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
-          navigate(`/r/${repoId}`)
+          if (isRepoAccessible) navigate(`/r/${repoId}`)
+          else if (parentTreeNode) navigate(nodePath(parentTreeNode))
+          else navigate('/shared')
           toast(`已将「${deletedTitle}」移入回收站`, {
             ms: 4800,
-            action: {
-              label: '撤销',
-              onClick: async () => {
-                await api.restoreTrash('node', table.id)
-                await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
-                toast('已恢复表格')
-                navigate(`/r/${repoId}/t/${table.id}`)
-              },
-            },
+            action: canRepoEdit
+              ? {
+                  label: '撤销',
+                  onClick: async () => {
+                    await api.restoreTrash('node', table.id)
+                    await Promise.all([loadTree(repoId), loadRepos(), loadPins()])
+                    toast('已恢复表格')
+                    navigate(`/r/${repoId}/t/${table.id}`)
+                  },
+                }
+              : undefined,
           })
         },
       },
@@ -504,9 +550,15 @@ function TableScreen({
       />
       <PageHeader>
         <Crumbs>
-          <Crumb to={`/r/${repoId}`} icon={repo && <RepoMark repo={repo} size={18} />}>
-            {repo?.name}
-          </Crumb>
+          {isRepoAccessible && repo ? (
+            <Crumb to={`/r/${repoId}`} icon={<RepoMark repo={repo} size={18} />}>
+              {repo.name}
+            </Crumb>
+          ) : (
+            <Crumb to="/shared" icon={<IconUsers width={15} height={15} />}>
+              与我共享
+            </Crumb>
+          )}
           <AncestorCrumbs repoId={repoId} parentId={table.parent_id} />
           {isViewer ? (
             <>
@@ -614,7 +666,14 @@ function TableScreen({
             {backlinks.length}
           </Button>
         )}
-        {!isViewer && (
+        <IconButton
+          label={table.member_count && table.member_count > 0 ? `页面协作成员 (${table.member_count})` : '页面协作成员'}
+          className={cn('@max-lg:hidden', Boolean(table.member_count && table.member_count > 0) && 'text-accent')}
+          onClick={openCollab}
+        >
+          <IconUsers width={15.5} height={15.5} />
+        </IconButton>
+        {canRepoEdit && (
           <Button
             size="sm"
             variant={isShared ? 'subtle' : 'ghost'}

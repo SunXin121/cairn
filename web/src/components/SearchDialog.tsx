@@ -29,6 +29,8 @@ import {
   IconUsers,
   NodeIcon,
 } from './icons'
+import { openNodeMembersDialog } from './NodeMembersDialog'
+import { openRepoMembersDialog } from './RepoMembersDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
 import { openTemplateDialog } from './TemplateDialog'
 import { cn, Kbd, Spinner } from './ui'
@@ -73,10 +75,17 @@ function parseSearchInput(raw: string): { query: string; inlineTag?: string } {
 }
 
 export default function SearchDialog() {
-  const { isSysAdmin, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, repos, pinnedIds } = useStore()
+  const { isSysAdmin, setSearchOpen, toggleSidebarCollapsed, loadTree, loadRepos, loadSharedNodes, tree, treeRepoId, repos, pinnedIds } = useStore()
   const { searchOpen, sidebarCollapsed } = useStoreUI()
   const repoMatch = useMatch('/r/:repoId/*')
+  const docMatch = useMatch('/r/:repoId/d/:docId')
+  const tableMatch = useMatch('/r/:repoId/t/:tableId')
   const activeRepoId = repoMatch?.params.repoId
+  const activeNodeId = docMatch?.params.docId ?? tableMatch?.params.tableId
+  const activeNode = useMemo(
+    () => (activeNodeId && treeRepoId === activeRepoId ? tree.find((n) => n.id === activeNodeId) : undefined),
+    [activeNodeId, tree, treeRepoId, activeRepoId],
+  )
   const activeRepo = repos.find((r) => r.id === activeRepoId)
   const [q, setQ] = useState('')
   const [mode, setMode] = useState<FilterMode>('all')
@@ -216,6 +225,48 @@ export default function SearchDialog() {
             },
           ]
         : []),
+      ...(activeNode
+        ? [
+            {
+              id: 'node-members',
+              label: `管理当前页面「${nodeTitle(activeNode)}」协作成员`,
+              icon: <IconUsers />,
+              keywords: 'page doc table members collaborators invite 单篇 页面 文档 表格 协作 成员 邀请 权限 共享',
+              run: () => {
+                setSearchOpen(false)
+                openNodeMembersDialog(
+                  {
+                    id: activeNode.id,
+                    repo_id: activeNode.repo_id,
+                    type: activeNode.type,
+                    title: activeNode.title,
+                    repo_accessible: Boolean(activeRepo),
+                  },
+                  {
+                    onChanged: () => {
+                      if (activeRepoId) loadTree(activeRepoId).catch(() => {})
+                      loadSharedNodes().catch(() => {})
+                    },
+                  },
+                )
+              },
+            },
+          ]
+        : []),
+      ...(targetRepo
+        ? [
+            {
+              id: 'repo-members',
+              label: `管理知识库「${targetRepo.name}」协作成员`,
+              icon: <IconUsers />,
+              keywords: 'members collaborators invite 知识库 协作 成员 邀请 权限 共享 编辑',
+              run: () => {
+                setSearchOpen(false)
+                openRepoMembersDialog(targetRepo, () => loadRepos().catch(() => {}))
+              },
+            },
+          ]
+        : []),
       { id: 'home', label: '前往首页', icon: <IconHome />, keywords: 'home shouye 首页', run: nav('/') },
       {
         id: 'sidebar',
@@ -303,6 +354,7 @@ export default function SearchDialog() {
           openShortcutsDialog()
         },
       },
+      { id: 'shared-with-me', label: '与我共享', icon: <IconUsers />, keywords: 'shared with me gongxiang 与我共享 协作 共享给我的', run: nav('/shared') },
       { id: 'shares', label: '分享管理', icon: <IconShare />, keywords: 'share fenxiang 分享 链接 seo', run: nav('/shares') },
       { id: 'trash', label: '回收站', icon: <IconTrash />, keywords: 'trash huishouzhan 回收站 删除 恢复', run: nav('/trash') },
       ...repos.map((r) => ({ id: 'repo:' + r.id, label: `打开知识库：${r.name}`, icon: <IconLibrary />, keywords: 'repo 知识库 ' + r.name, run: nav(`/r/${r.id}`) })),

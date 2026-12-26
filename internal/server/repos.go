@@ -138,6 +138,12 @@ type Node struct {
 	Icon              string   `json:"icon,omitempty"`
 	Tags              []string `json:"tags,omitempty"`
 	DefaultTemplateID string   `json:"default_template_id,omitempty"`
+	Role              string   `json:"role,omitempty"`
+	CanManageMembers  bool     `json:"can_manage_members,omitempty"`
+	CanEditSubtree    bool     `json:"can_edit_subtree,omitempty"`
+	DirectCollab      bool     `json:"direct_collab,omitempty"`
+	MemberCount       int      `json:"member_count,omitempty"`
+	RepoAccessible    bool     `json:"repo_accessible,omitempty"`
 	Sort              float64  `json:"sort"`
 	CreatedAt         int64    `json:"created_at"`
 	UpdatedAt         int64    `json:"updated_at"`
@@ -375,13 +381,9 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 func (s *Server) repoTree(w http.ResponseWriter, r *http.Request) {
 	cur := s.currentUser(r)
 	id := r.PathValue("id")
-	if _, err := s.requireRepoRead(s.roDB(), id, cur.ID, "知识库不存在"); err != nil {
-		writeError(w, err, r)
-		return
-	}
-	nodes, err := s.treeNodes(id)
+	nodes, err := s.treeNodesForUser(s.roDB(), id, cur.ID)
 	if err != nil {
-		serverError(w, r, err)
+		writeError(w, err, r)
 		return
 	}
 	writeJSON(w, http.StatusOK, nodes)

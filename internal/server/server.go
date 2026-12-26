@@ -249,7 +249,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/nodes/{id}/duplicate", a(s.duplicateNode))
 	mux.Handle("DELETE /api/nodes/{id}", a(s.deleteNode))
 	mux.Handle("GET /api/nodes/{id}/backlinks", a(s.backlinks))
+	mux.Handle("GET /api/nodes/{id}/members", a(s.listNodeMembers))
+	mux.Handle("POST /api/nodes/{id}/members", a(s.addNodeMember))
+	mux.Handle("PATCH /api/nodes/{id}/members/{uid}", a(s.updateNodeMember))
+	mux.Handle("DELETE /api/nodes/{id}/members/{uid}", a(s.removeNodeMember))
 	mux.Handle("GET /api/nodes/find", a(s.findNodes))
+	mux.Handle("GET /api/shared-with-me", a(s.listSharedWithMe))
 
 	mux.Handle("GET /api/pins", a(s.listPins))
 	mux.Handle("PUT /api/pins/{id}", a(s.addPin))
