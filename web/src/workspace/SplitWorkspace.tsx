@@ -1,7 +1,7 @@
 import { lazy, Suspense, useRef, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import ErrorBoundary from '../components/ErrorBoundary'
-import { IconClose, IconExternal, IconSwap } from '../components/icons'
-import { cn, EmptyState, IconButton, Loading } from '../components/ui'
+import { IconClose, IconExternal, IconSidebar, IconSplit, IconSwap } from '../components/icons'
+import { cn, EmptyState, IconButton, Loading, Segmented } from '../components/ui'
 import { normalizeSplitTarget, parseSplitRoute } from './workspaceState'
 import { PaneContext, useWorkspace } from './WorkspaceContext'
 
@@ -46,7 +46,7 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
     sash.addEventListener('pointercancel', onEnd)
   }
 
-  // Intercept clicks on internal `/r/...` links inside the secondary pane so navigation stays within the right pane!
+  // Intercept clicks on internal `/r/...` links inside the secondary pane so navigation stays within the right pane
   const handleSecondaryClickCapture = (e: MouseEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return
     const anchor = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
@@ -61,38 +61,26 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
 
   return (
     <div ref={containerRef} className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Compact (< 1024px) Tab Switcher */}
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-line-subtle bg-sunken px-3 lg:hidden">
-        <div className="inline-flex rounded-lg bg-inset p-0.5 text-[12px]">
-          <button
-            type="button"
-            onClick={() => ws.setMobilePane('primary')}
-            className={cn(
-              'rounded-md px-2.5 py-1 font-medium transition-colors',
-              ws.mobilePane === 'primary' ? 'bg-surface text-ink shadow-2xs' : 'text-ink-3 hover:text-ink',
-            )}
-          >
-            左主面板
-          </button>
-          <button
-            type="button"
-            onClick={() => ws.setMobilePane('secondary')}
-            className={cn(
-              'rounded-md px-2.5 py-1 font-medium transition-colors',
-              ws.mobilePane === 'secondary' ? 'bg-surface text-ink shadow-2xs' : 'text-ink-3 hover:text-ink',
-            )}
-          >
-            右分屏面板
-          </button>
-        </div>
-        <div className="flex items-center gap-1">
-          <IconButton label="交换左右面板" size="sm" onClick={ws.swapPanes}>
+      {/* Compact (< 1024px) Glass Pane Switcher Bar — stacked above panes so it never overlaps PageHeader */}
+      <div className="glass-bar flex h-10 shrink-0 items-center justify-between border-b border-line-subtle bg-[var(--glass-bg,color-mix(in_oklab,var(--bg-sunken)_84%,transparent))] px-3 backdrop-blur-xl lg:hidden">
+        <Segmented<'primary' | 'secondary'>
+          label="切换分屏面板"
+          size="sm"
+          value={ws.mobilePane}
+          onChange={ws.setMobilePane}
+          options={[
+            { value: 'primary', icon: <IconSidebar width={14} height={14} />, title: '左主面板' },
+            { value: 'secondary', icon: <IconSplit width={14} height={14} />, title: '右分屏面板' },
+          ]}
+        />
+        <div className="glass-pill flex items-center gap-0.5 rounded-lg border border-line-subtle bg-surface/75 p-0.5">
+          <IconButton label="交换左右面板" size="sm" tooltipSide="bottom" onClick={ws.swapPanes}>
             <IconSwap width={14} height={14} />
           </IconButton>
-          <IconButton label="单屏打开右侧页面" size="sm" onClick={ws.promoteSecondary}>
+          <IconButton label="单屏打开右侧页面" size="sm" tooltipSide="bottom" onClick={ws.promoteSecondary}>
             <IconExternal width={14} height={14} />
           </IconButton>
-          <IconButton label="关闭分屏" size="sm" onClick={ws.closeSplit}>
+          <IconButton label="关闭分屏" size="sm" tooltipSide="bottom" onClick={ws.closeSplit}>
             <IconClose width={14} height={14} />
           </IconButton>
         </div>
@@ -116,7 +104,7 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
           </PaneContext.Provider>
         </div>
 
-        {/* Resizable Sash Divider (Desktop >= 1024px) */}
+        {/* Resizable Sash Divider (Desktop >= 1024px) — dedicated flex gutter, zero overlap with pane PageHeaders */}
         <div
           role="separator"
           aria-orientation="vertical"
@@ -125,11 +113,19 @@ export default function SplitWorkspace({ children }: { children: ReactNode }) {
           onPointerDown={startResize}
           onDoubleClick={ws.resetRatio}
           className={cn(
-            'group relative z-25 hidden w-[7px] shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent lg:flex',
+            'group relative z-10 hidden w-[7px] shrink-0 cursor-col-resize select-none items-center justify-center bg-transparent lg:flex',
             'before:h-full before:w-px before:bg-line-subtle before:transition-colors hover:before:w-[2px] hover:before:bg-accent',
             ws.resizing && 'before:w-[2px] before:bg-accent',
           )}
-        />
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none h-8 w-1 rounded-full bg-line-strong/60 opacity-0 transition-[opacity,transform,background-color] duration-(--dur-fast) group-hover:scale-y-110 group-hover:bg-accent group-hover:opacity-100',
+              ws.resizing && 'scale-y-110 bg-accent opacity-100',
+            )}
+          />
+        </div>
 
         {/* Right Secondary Pane */}
         <div

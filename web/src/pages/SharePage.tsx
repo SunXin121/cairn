@@ -14,6 +14,7 @@ import {
   IconBack,
   IconCards,
   IconChevron,
+  IconClock,
   IconClose,
   IconCopy,
   IconDoc,
@@ -132,16 +133,17 @@ function ShareSearchModal({
         role="dialog"
         aria-modal="true"
         aria-label={`搜索「${repoName}」`}
-        className="flex w-full animate-modal flex-col overflow-hidden bg-overlay pt-(--safe-t) shadow-modal sm:max-h-[72vh] sm:max-w-[600px] sm:rounded-2xl sm:pt-0"
+        className="flex w-full animate-modal flex-col overflow-hidden border border-(--glass-border,var(--border-subtle)) bg-(--glass-bg-strong,color-mix(in_oklab,var(--bg-overlay)_90%,transparent)) pt-(--safe-t) shadow-modal backdrop-blur-xl sm:max-h-[72vh] sm:max-w-[580px] sm:rounded-2xl sm:pt-0"
       >
-        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-line-subtle px-4">
-          {loading ? <Spinner size={16} className="text-ink-3" /> : <IconSearch width={17} height={17} className="shrink-0 text-ink-3" />}
+        <div className="flex h-12.5 shrink-0 items-center gap-2.5 border-b border-line-subtle px-4">
+          {loading ? <Spinner size={16} className="text-ink-3" /> : <IconSearch width={16.5} height={16.5} className="shrink-0 text-ink-3" />}
           <input
             ref={inputRef}
             autoFocus
+            aria-label={`搜索「${repoName}」`}
             value={q}
-            placeholder={`在「${repoName}」中全文搜索文档或表格记录…`}
-            className="h-full min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-4"
+            placeholder={`搜索「${repoName}」…`}
+            className="h-full min-w-0 flex-1 border-0 bg-transparent text-[14.5px] text-ink outline-none placeholder:text-ink-4"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose()
@@ -158,16 +160,16 @@ function ShareSearchModal({
             }}
           />
           <Kbd keys={['Esc']} className="max-sm:hidden" />
-          <button type="button" className="h-8 rounded-md px-2 text-[13px] text-ink-2 sm:hidden" onClick={onClose}>
-            取消
-          </button>
+          <IconButton label="关闭搜索" size="sm" className="sm:hidden" onClick={onClose}>
+            <IconClose width={15} height={15} />
+          </IconButton>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {!q.trim() ? (
-            <div className="px-4 py-8 text-center text-[12.5px] text-ink-3">输入关键词搜索分享范围内的所有文档与多维表格记录</div>
+            <div className="px-4 py-8 text-center text-[12px] text-ink-4">输入关键词检索文档与表格记录</div>
           ) : !loading && hits.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12.5px] text-ink-3">没有找到匹配的内容</div>
+            <div className="px-4 py-8 text-center text-[12px] text-ink-4">无匹配结果</div>
           ) : (
             hits.map((h, i) => {
               const active = i === safeSel
@@ -307,42 +309,31 @@ function ShareHeader({
   }
 
   return (
-    <header className="sticky top-0 z-20 flex h-[calc(var(--header-h)+var(--safe-t))] shrink-0 items-center gap-1 border-b border-line-subtle bg-[color-mix(in_oklab,var(--bg-editor)_88%,transparent)] px-2 pt-(--safe-t) backdrop-blur-md md:gap-2 md:px-4">
+    <header className="glass-bar sticky top-0 z-20 flex h-[calc(var(--header-h)+var(--safe-t))] shrink-0 items-center gap-1 border-b border-line-subtle bg-(--glass-bg,color-mix(in_oklab,var(--bg-editor)_82%,transparent)) px-2 pt-(--safe-t) backdrop-blur-xl backdrop-saturate-180 md:gap-1.5 md:px-4">
       {onMenu && (
-        <IconButton label="打开目录" className="md:hidden" onClick={onMenu}>
+        <IconButton tooltipSide="bottom" label="打开目录" className="md:hidden" onClick={onMenu}>
           <IconMenu width={18} height={18} />
         </IconButton>
       )}
       {sidebarCollapsed && onExpandSidebar && (
-        <IconButton label="展开侧边栏" className="max-md:hidden" onClick={onExpandSidebar}>
+        <IconButton tooltipSide="bottom" label="展开侧边栏" className="max-md:hidden" onClick={onExpandSidebar}>
           <IconSidebarOpen width={17} height={17} />
         </IconButton>
       )}
       {children}
       {onOpenSearch && (
-        <>
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="在分享中搜索 (Ctrl+K)"
-            className="inline-flex h-7.5 items-center gap-2 rounded-lg border border-line-subtle bg-surface/85 px-2.5 text-[12px] text-ink-3 shadow-2xs transition-colors hover:border-line hover:bg-surface hover:text-ink @max-xl:hidden"
-          >
-            <IconSearch width={13} height={13} className="text-ink-4" />
-            <span>搜索内容…</span>
-            <Kbd keys={['Ctrl', 'K']} />
-          </button>
-          <IconButton label="在分享中搜索 (Ctrl+K)" className="@xl:hidden" onClick={onOpenSearch}>
-            <IconSearch width={15} height={15} />
-          </IconButton>
-        </>
+        <IconButton tooltipSide="bottom" label="全文搜索 (Ctrl+K)" onClick={onOpenSearch}>
+          <IconSearch width={15} height={15} />
+        </IconButton>
       )}
-      <IconButton label="打印 / 导出 PDF" className="max-sm:hidden" onClick={() => window.print()}>
+      <IconButton tooltipSide="bottom" label="打印 / 导出 PDF" className="max-sm:hidden" onClick={() => window.print()}>
         <IconPrinter width={15} height={15} />
       </IconButton>
-      <IconButton label="复制 Markdown" disabled={copying} onClick={copyMd}>
+      <IconButton tooltipSide="bottom" label="复制 Markdown" disabled={copying} onClick={copyMd}>
         <IconCopy width={15} height={15} />
       </IconButton>
       <IconButton
+        tooltipSide="bottom"
         label={dark ? '浅色模式' : '深色模式'}
         onClick={() => {
           const next = isDark() ? 'light' : 'dark'
@@ -490,11 +481,12 @@ function SharedDoc({
             <Crumb current={Boolean(repoHomeTitle)}>{doc ? untitled(doc.title) : ''}</Crumb>
           </Crumbs>
           {headings.length > 0 && (
-            <IconButton label="文档大纲" className="@6xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
-              <IconList width={16} height={16} />
+            <IconButton tooltipSide="bottom" label="文档大纲" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
+              <IconList width={15.5} height={15.5} />
             </IconButton>
           )}
           <IconButton
+            tooltipSide="bottom"
             label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
             className="max-sm:hidden"
             active={fullWidth}
@@ -515,19 +507,27 @@ function SharedDoc({
       ) : (
         <div className="flex flex-1 items-start">
           <main id="main-content" className="doc-main min-w-0 flex-1" onClickCapture={onClick}>
-            <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-7 pb-24 @2xl:px-10 @2xl:pt-10 @4xl:px-16 @4xl:pt-13">
+            <article className="mx-auto w-full max-w-[calc(var(--prose-width)+128px)] animate-rise px-5 pt-8 pb-24 @2xl:px-10 @2xl:pt-11 @4xl:px-16 @4xl:pt-13">
               {doc.icon && (
-                <div className="mb-3 inline-flex size-11 items-center justify-center rounded-xl border border-line-subtle bg-surface shadow-2xs">
-                  <NodeIcon icon={doc.icon} type="doc" size={26} />
+                <div className="mb-3.5 inline-flex size-12 items-center justify-center rounded-2xl border border-line-subtle bg-surface/85 shadow-2xs">
+                  <NodeIcon icon={doc.icon} type="doc" size={28} />
                 </div>
               )}
-              <h1 className="mt-0 mb-2 text-[30px] leading-[1.2] font-bold tracking-[-0.01em] text-ink md:text-[40px]" style={{ fontFamily: 'var(--prose-font)' }}>
+              <h1
+                className="mt-0 mb-3 text-[30px] leading-[1.18] font-bold tracking-[-0.028em] text-ink md:text-[40px]"
+                style={{ fontFamily: 'var(--prose-font)' }}
+              >
                 {untitled(doc.title)}
               </h1>
-              <div className="mb-8 flex flex-wrap items-center gap-2 text-[12px] text-ink-4">
-                <time dateTime={new Date(doc.updated_at).toISOString()}>更新于 {formatTime(doc.updated_at)}</time>
+              <div className="mb-8 flex flex-wrap items-center gap-2 text-[11.5px] text-ink-4">
+                <span className="inline-flex items-center gap-1 rounded-full bg-inset/80 px-2.5 py-0.5 text-ink-3">
+                  <IconClock width={11.5} height={11.5} className="text-ink-4" />
+                  <time className="tabular" dateTime={new Date(doc.updated_at).toISOString()}>
+                    {formatTime(doc.updated_at)}
+                  </time>
+                </span>
                 {(doc.tags ?? []).map((t) => (
-                  <span key={t} className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                  <span key={t} className="rounded-full bg-accent-softer px-2.5 py-0.5 text-[11.5px] font-medium text-accent">
                     #{t}
                   </span>
                 ))}
@@ -537,11 +537,10 @@ function SharedDoc({
               {hasChildren && (
                 <section
                   aria-label="子页面目录"
-                  className={cn('qj-no-print', isEmptyDoc ? 'mt-2' : 'mt-14 border-t border-line-subtle pt-6')}
+                  className={cn('qj-no-print', isEmptyDoc ? 'mt-2' : 'mt-14 border-t border-line-subtle pt-5')}
                 >
-                  <div className="mb-3 flex items-center gap-2">
-                    <IconCards width={14} height={14} className="shrink-0 text-ink-3" />
-                    <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
+                  <div className="mb-2.5 flex items-center gap-1.5">
+                    <IconCards width={13.5} height={13.5} className="shrink-0 text-ink-4" />
                     <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{childNodes!.length}</span>
                   </div>
                   <div className="grid gap-2.5 @xl:grid-cols-2">
@@ -560,7 +559,7 @@ function SharedDoc({
                             <div className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nodeTitle(child)}</div>
                             <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
                               {child.type === 'table' && <Badge tone="accent">表格</Badge>}
-                              {subCount > 0 && <span className="tabular">{subCount} 个子项</span>}
+                              {subCount > 0 && <span className="tabular">{subCount}</span>}
                               <span className="tabular">{formatTime(child.updated_at)}</span>
                             </div>
                           </div>
@@ -573,16 +572,15 @@ function SharedDoc({
               )}
 
               {(prevDoc || nextDoc) && (
-                <nav aria-label="上下篇文档导航" className="qj-no-print mt-16 grid gap-3 border-t border-line-subtle pt-6 sm:grid-cols-2">
+                <nav aria-label="上下篇文档导航" className="qj-no-print mt-14 grid gap-2.5 border-t border-line-subtle pt-5 sm:grid-cols-2">
                   {prevDoc ? (
                     <Link
                       to={`/s/${token}/${prevDoc.id}`}
-                      className="group flex flex-col gap-1 rounded-xl border border-line-subtle bg-surface p-3.5 transition-[border-color,box-shadow] hover:border-line hover:shadow-card"
+                      aria-label={`上一篇：${prevDoc.title}`}
+                      className="group flex items-center gap-3 rounded-xl border border-line-subtle bg-surface/75 px-3.5 py-3 transition-[border-color,background-color,box-shadow] hover:border-line hover:bg-hover hover:shadow-card"
                     >
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-4">
-                        <IconBack width={12} height={12} /> 上一篇
-                      </span>
-                      <span className="truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{prevDoc.title}</span>
+                      <IconBack width={15} height={15} className="shrink-0 text-ink-4 transition-transform group-hover:-translate-x-0.5 group-hover:text-accent" />
+                      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{prevDoc.title}</span>
                     </Link>
                   ) : (
                     <div className="max-sm:hidden" />
@@ -590,12 +588,11 @@ function SharedDoc({
                   {nextDoc && (
                     <Link
                       to={`/s/${token}/${nextDoc.id}`}
-                      className="group flex flex-col items-end gap-1 rounded-xl border border-line-subtle bg-surface p-3.5 text-right transition-[border-color,box-shadow] hover:border-line hover:shadow-card"
+                      aria-label={`下一篇：${nextDoc.title}`}
+                      className="group flex items-center justify-end gap-3 rounded-xl border border-line-subtle bg-surface/75 px-3.5 py-3 text-right transition-[border-color,background-color,box-shadow] hover:border-line hover:bg-hover hover:shadow-card"
                     >
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-4">
-                        下一篇 <IconForward width={12} height={12} />
-                      </span>
-                      <span className="max-w-full truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nextDoc.title}</span>
+                      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink group-hover:text-accent">{nextDoc.title}</span>
+                      <IconForward width={15} height={15} className="shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-accent" />
                     </Link>
                   )}
                 </nav>

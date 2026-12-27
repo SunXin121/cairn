@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { formatTime, nodePath } from '../api'
-import { IconClose, IconSearch, IconUsers, NodeIcon, UserAvatar } from '../components/icons'
+import { IconClose, IconSearch, IconSplit, IconUsers, NodeIcon, UserAvatar } from '../components/icons'
 import { openNodeMembersDialog } from '../components/NodeMembersDialog'
 import { Crumb, PageBody, PageTitle, RowIcon, RowList, rowClass } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
-import { Badge, Button, EmptyState } from '../components/ui'
+import { Badge, EmptyState, IconButton } from '../components/ui'
 import { emitAppEvent } from '../events'
 import { setPageMeta } from '../seo'
 import { nodeTitle, useStore } from '../store'
@@ -41,40 +41,46 @@ export default function SharedWithMe() {
         </Crumbs>
       </PageHeader>
       <PageBody>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <PageTitle>与我共享</PageTitle>
-          {sharedNodes.length > 0 && (
-            <div className="flex h-8 w-52 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12.5px] focus-within:border-accent sm:w-64">
-              <IconSearch width={13} height={13} className="shrink-0 text-ink-4" />
-              <input
-                value={filter}
-                aria-label="筛选共享文档或表格"
-                placeholder="搜索标题、分享人或 #标签…"
-                className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
-                onChange={(e) => setFilter(e.target.value)}
-                onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
-              />
-              {filter && (
-                <button type="button" aria-label="清空" className="text-ink-4 hover:text-ink" onClick={() => setFilter('')}>
-                  <IconClose width={12} height={12} />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        <PageTitle
+          action={
+            sharedNodes.length > 0 && (
+              <div className="flex h-9 w-52 items-center gap-1.5 rounded-xl border border-line-subtle bg-surface px-3 text-[12.5px] shadow-2xs transition-colors focus-within:border-accent sm:w-64">
+                <IconSearch width={13.5} height={13.5} className="shrink-0 text-ink-4" />
+                <input
+                  value={filter}
+                  aria-label="筛选共享页面"
+                  placeholder="筛选标题、分享人或 #标签…"
+                  className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
+                  onChange={(e) => setFilter(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
+                />
+                {filter && (
+                  <button
+                    type="button"
+                    aria-label="清除筛选"
+                    className="grid size-4 place-items-center rounded-xs text-ink-4 hover:text-ink"
+                    onClick={() => setFilter('')}
+                  >
+                    <IconClose width={12} height={12} />
+                  </button>
+                )}
+              </div>
+            )
+          }
+        >
+          与我共享
+        </PageTitle>
 
         {sharedNodes.length === 0 ? (
           <EmptyState
             icon={<IconUsers />}
-            title="还没有人单独共享文档或表格给你"
-            className="mt-6 rounded-xl border border-line-subtle bg-surface py-16 shadow-card"
-          >
-            其他用户将单篇文档或多维表格添加你为协作成员后，会在这里集中显示。
-          </EmptyState>
+            title="暂无共享内容"
+            className="rounded-2xl border border-line-subtle bg-surface py-16 shadow-card"
+          />
         ) : filtered.length === 0 ? (
-          <EmptyState title="没有匹配的共享内容" className="mt-6 rounded-xl border border-line-subtle bg-surface py-12 shadow-card" />
+          <EmptyState title="无匹配项" className="rounded-2xl border border-line-subtle bg-surface py-12 shadow-card" />
         ) : (
-          <RowList className="mt-5">
+          <RowList>
             {filtered.map((it) => {
               const ownerDisplay = it.owner_name || it.owner_username || '所有者'
               return (
@@ -87,14 +93,14 @@ export default function SharedWithMe() {
                         emitAppEvent('qj-split-open', nodePath(it))
                       }
                     }}
-                    className="flex min-w-0 flex-1 items-center gap-3 self-stretch pr-2"
+                    className="flex min-w-0 flex-1 items-center gap-3.5 self-stretch pr-2"
                   >
                     <RowIcon accent={it.type === 'table'}>
                       <NodeIcon icon={it.icon} type={it.type} />
                     </RowIcon>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium text-ink group-hover:text-accent">{nodeTitle(it)}</span>
+                        <span className="truncate font-semibold text-ink group-hover:text-accent">{nodeTitle(it)}</span>
                         {it.type === 'table' && (
                           <Badge tone="accent" className="max-sm:hidden">
                             表格
@@ -102,7 +108,7 @@ export default function SharedWithMe() {
                         )}
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
-                        <span className="inline-flex items-center gap-1 truncate">
+                        <span className="inline-flex items-center gap-1.5 truncate">
                           <UserAvatar
                             user={{
                               username: it.owner_username,
@@ -120,7 +126,7 @@ export default function SharedWithMe() {
                     </div>
                     {it.include_subtree && (
                       <Badge tone="neutral" className="max-md:hidden">
-                        含子页面
+                        含子页
                       </Badge>
                     )}
                     <Badge tone={it.role === 'editor' ? 'accent' : 'neutral'}>
@@ -130,28 +136,37 @@ export default function SharedWithMe() {
                       {formatTime(it.updated_at)}
                     </span>
                   </Link>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<IconUsers width={13.5} height={13.5} />}
-                    onClick={() =>
-                      openNodeMembersDialog(
-                        {
-                          id: it.id,
-                          repo_id: it.repo_id,
-                          type: it.type,
-                          title: it.title,
-                          repo_accessible: it.repo_accessible,
-                        },
-                        {
-                          onChanged: () => void loadSharedNodes(),
-                          onLeft: () => void loadSharedNodes(),
-                        },
-                      )
-                    }
-                  >
-                    协作
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <IconButton
+                      size="sm"
+                      label="在右侧分屏打开"
+                      className="max-md:hidden"
+                      onClick={() => emitAppEvent('qj-split-open', nodePath(it))}
+                    >
+                      <IconSplit width={14.5} height={14.5} />
+                    </IconButton>
+                    <IconButton
+                      size="sm"
+                      label="协作成员与权限"
+                      onClick={() =>
+                        openNodeMembersDialog(
+                          {
+                            id: it.id,
+                            repo_id: it.repo_id,
+                            type: it.type,
+                            title: it.title,
+                            repo_accessible: it.repo_accessible,
+                          },
+                          {
+                            onChanged: () => void loadSharedNodes(),
+                            onLeft: () => void loadSharedNodes(),
+                          },
+                        )
+                      }
+                    >
+                      <IconUsers width={15} height={15} />
+                    </IconButton>
+                  </div>
                 </div>
               )
             })}

@@ -502,7 +502,7 @@ export function openDatePopover(
       />
     ),
     {
-      width: withTime ? 372 : 276,
+      width: withTime ? 380 : 284,
       align: 'left',
       onClose: () => {
         finish(draft)

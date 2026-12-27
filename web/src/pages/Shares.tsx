@@ -6,11 +6,14 @@ import {
   IconBook,
   IconCopy,
   IconDoc,
+  IconExternal,
   IconEye,
   IconGlobe,
+  IconKey,
   IconLink,
   IconLock,
   IconMore,
+  IconRefresh,
   IconSettings,
   IconTable,
   IconTrash,
@@ -29,6 +32,17 @@ export default function Shares() {
     load()
   }, [load])
 
+  const openShareSettings = async (sh: Share) => {
+    const views =
+      sh.node_type === 'table'
+        ? (await api.table(sh.target_id).catch(() => null))?.views.map((v) => ({ id: v.id, name: v.name }))
+        : undefined
+    openShareDialog(
+      { target_type: sh.target_type, target_id: sh.target_id, node_type: sh.node_type, title: shareTitle(sh), views },
+      load,
+    )
+  }
+
   const menu = (el: HTMLElement, sh: Share) =>
     openMenu(el, [
       {
@@ -40,13 +54,10 @@ export default function Shares() {
         label: '分享设置',
         icon: <IconSettings />,
         hidden: !sh.target_alive,
-        onClick: async () => {
-          const views = sh.node_type === 'table' ? (await api.table(sh.target_id).catch(() => null))?.views.map((v) => ({ id: v.id, name: v.name })) : undefined
-          openShareDialog({ target_type: sh.target_type, target_id: sh.target_id, node_type: sh.node_type, title: shareTitle(sh), views }, load)
-        },
+        onClick: () => void openShareSettings(sh),
       },
       {
-        label: sh.enabled ? '关闭链接' : '开启链接',
+        label: sh.enabled ? '停用链接' : '启用链接',
         icon: sh.enabled ? <IconUnlink /> : <IconLink />,
         hidden: !sh.target_alive,
         onClick: () =>
@@ -61,7 +72,7 @@ export default function Shares() {
         danger: true,
         divider: true,
         onClick: async () => {
-          if (!(await confirmDialog(`删除「${shareTitle(sh)}」的分享链接？链接将永久失效。`, { danger: true, okText: '删除' }))) return
+          if (!(await confirmDialog(`删除「${shareTitle(sh)}」的分享链接？`, { danger: true, okText: '删除' }))) return
           await api.deleteShare(sh.token)
           load()
         },
@@ -77,19 +88,32 @@ export default function Shares() {
         </Crumbs>
       </PageHeader>
       <PageBody>
-        <PageTitle>分享管理</PageTitle>
+        <PageTitle
+          action={
+            <IconButton label="刷新列表" size="md" onClick={() => void load()}>
+              <IconRefresh width={15} height={15} />
+            </IconButton>
+          }
+        >
+          分享管理
+        </PageTitle>
         {!list ? (
           <Loading />
         ) : list.length === 0 ? (
-          <EmptyState icon={<IconLink />} title="暂无分享" />
+          <EmptyState
+            icon={<IconLink />}
+            title="暂无分享链接"
+            className="rounded-2xl border border-line-subtle bg-surface py-16 shadow-card"
+          />
         ) : (
           <RowList>
             {list.map((sh) => {
               const st = shareState(sh)
               const target =
                 sh.target_type === 'repo' ? `/r/${sh.target_id}` : nodePath({ id: sh.target_id, repo_id: sh.repo_id, type: sh.node_type })
+              const publicHref = `/s/${sh.slug || sh.token}`
               return (
-                <div key={sh.token} className={rowClass + ' py-3'}>
+                <div key={sh.token} className={rowClass + ' py-3.5'}>
                   <RowIcon accent={sh.target_type === 'repo'}>
                     {sh.target_type === 'repo' ? <IconBook /> : sh.node_type === 'table' ? <IconTable /> : <IconDoc />}
                   </RowIcon>
@@ -105,37 +129,61 @@ export default function Shares() {
                       {sh.has_password && <IconLock width={13} height={13} className="shrink-0 text-ink-4" aria-label="受密码保护" />}
                       {sh.allow_indexing && <IconGlobe width={13} height={13} className="shrink-0 text-success" aria-label="允许搜索引擎收录" />}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-4">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-ink-4">
                       <Badge tone={SHARE_TONE[st.cls] ?? 'neutral'}>{st.text}</Badge>
                       {sh.allow_indexing && <Badge tone="success">SEO</Badge>}
                       {sh.slug && <Badge tone="accent">/s/{sh.slug}</Badge>}
                       <span>{sh.target_type === 'repo' ? '知识库' : sh.repo_name}</span>
-                      <span>{formatExpiry(sh)}</span>
+                      <span>· {formatExpiry(sh)}</span>
                       {sh.password && (
                         <button
                           type="button"
-                          title="点击复制访问密码"
+                          aria-label="复制访问密码"
                           onClick={() => copyText(sh.password!, '密码已复制')}
-                          className="inline-flex items-center gap-1 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                          className="inline-flex items-center gap-1 rounded-md bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                         >
-                          密码：{sh.password}
+                          <IconKey width={10.5} height={10.5} />
+                          {sh.password}
                         </button>
                       )}
                       <span className="tabular inline-flex items-center gap-1">
                         <IconEye width={12} height={12} /> {sh.view_count}
                       </span>
-                      <span className="max-sm:hidden">创建于 {formatTime(sh.created_at)}</span>
+                      <span className="max-sm:hidden">· {formatTime(sh.created_at)}</span>
                     </div>
                   </div>
-                  <IconButton
-                    label={sh.password ? '复制链接和密码' : '复制链接'}
-                    onClick={() => copyText(shareCopyText(sh), sh.password ? '已复制链接和密码' : '链接已复制')}
-                  >
-                    <IconCopy width={15} height={15} />
-                  </IconButton>
-                  <IconButton label="更多操作" onClick={(e) => menu(e.currentTarget, sh)}>
-                    <IconMore width={16} height={16} />
-                  </IconButton>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <IconButton
+                      size="sm"
+                      label={sh.password ? '复制链接和密码' : '复制分享链接'}
+                      onClick={() => copyText(shareCopyText(sh), sh.password ? '已复制链接和密码' : '链接已复制')}
+                    >
+                      <IconCopy width={14.5} height={14.5} />
+                    </IconButton>
+                    {sh.enabled && (
+                      <IconButton
+                        size="sm"
+                        label="新窗口打开分享页"
+                        className="max-sm:hidden"
+                        onClick={() => window.open(publicHref, '_blank', 'noopener')}
+                      >
+                        <IconExternal width={14.5} height={14.5} />
+                      </IconButton>
+                    )}
+                    {sh.target_alive && (
+                      <IconButton
+                        size="sm"
+                        label="分享设置"
+                        className="max-sm:hidden"
+                        onClick={() => void openShareSettings(sh)}
+                      >
+                        <IconSettings width={14.5} height={14.5} />
+                      </IconButton>
+                    )}
+                    <IconButton size="sm" label="更多操作" onClick={(e) => menu(e.currentTarget, sh)}>
+                      <IconMore width={15.5} height={15.5} />
+                    </IconButton>
+                  </div>
                 </div>
               )
             })}

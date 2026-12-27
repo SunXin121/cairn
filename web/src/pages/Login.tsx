@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, type UserInfo } from '../api'
 import { isPasskeySupported, loginWithPasskey } from '../auth/webauthn'
 import { IconBack, IconEye, IconEyeOff, IconFingerprint, IconShield, Logo } from '../components/icons'
-import { Button, Input } from '../components/ui'
+import { Button, IconButton, Input, Segmented } from '../components/ui'
 import { setPageMeta } from '../seo'
 
 const RE_USERNAME = /^[A-Za-z0-9_.-]{2,32}$/
@@ -118,29 +118,61 @@ export default function Login({
   const showPasskeyButton = effectiveMode === 'login' && !totpStep && isPasskeySupported()
 
   return (
-    <main id="main-content" className="relative flex min-h-dvh items-center justify-center bg-base p-4">
+    <main id="main-content" className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-base p-4">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/3 left-1/2 size-[440px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-softer opacity-80 blur-[100px]"
+      />
       <form
         aria-label={effectiveMode === 'register' ? '注册账号' : '账号登录'}
-        className="relative flex w-full max-w-[368px] animate-rise flex-col items-center rounded-xl border border-line-subtle bg-surface px-6 py-8 shadow-card sm:px-8"
+        className="relative flex w-full max-w-[376px] animate-rise flex-col items-center rounded-2xl border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_90%,transparent)] px-6 py-9 shadow-modal backdrop-blur-xl sm:px-8"
         onSubmit={submit}
       >
-        <span className="grid size-15 place-items-center rounded-[17px] border border-line-subtle bg-surface shadow-card">
-          <Logo size={38} className="rounded-[10px]" />
+        <span className="grid size-16 place-items-center rounded-[19px] border border-line-subtle bg-surface shadow-card">
+          <Logo size={40} className="rounded-[10px]" />
         </span>
-        <h1 className="mt-4 mb-5 text-[25px] font-semibold tracking-[-0.025em] text-ink">Cairn</h1>
+        <h1 className="mt-4 mb-5 text-[30px] leading-none font-bold tracking-[-0.03em] text-ink">Cairn</h1>
+
+        {!totpStep && allowRegister && (
+          <Segmented<'login' | 'register'>
+            label="登录或注册"
+            size="sm"
+            value={effectiveMode}
+            onChange={switchMode}
+            className="mb-4 w-full [&>button]:flex-1"
+            options={[
+              { value: 'login', label: '登录' },
+              { value: 'register', label: '注册' },
+            ]}
+          />
+        )}
 
         {totpStep ? (
           <div className="flex w-full flex-col gap-3">
-            <div className="flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-ink-2">
-              <IconShield width={14} height={14} className="text-accent" />
-              <span>两步验证</span>
+            <div className="flex items-center justify-between">
+              <IconButton
+                label="返回重新登录"
+                size="sm"
+                onClick={() => {
+                  setTotpStep(false)
+                  setTotpCode('')
+                  setErr('')
+                }}
+              >
+                <IconBack width={14} height={14} />
+              </IconButton>
+              <div className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2">
+                <IconShield width={14} height={14} className="text-accent" />
+                <span>两步验证</span>
+              </div>
+              <span className="size-6" aria-hidden="true" />
             </div>
             <Input
               ref={totpInputRef}
               type="text"
               inputMode="text"
               autoComplete="one-time-code"
-              placeholder="6 位动态口令 或 XXXX-XXXX 恢复码"
+              placeholder="6 位验证码 / 恢复码"
               aria-label="两步验证码或恢复码"
               className="h-11 text-center font-mono text-[15px] tracking-wider md:h-10"
               value={totpCode}
@@ -154,7 +186,7 @@ export default function Login({
               type="text"
               autoFocus
               autoComplete="username"
-              placeholder={effectiveMode === 'register' ? '用户名（2~32 位字母、数字或 _.-）' : '用户名'}
+              placeholder={effectiveMode === 'register' ? '用户名（2~32 位）' : '用户名'}
               aria-label="用户名"
               className="h-11 text-[14px] md:h-10"
               value={username}
@@ -183,15 +215,15 @@ export default function Login({
                 value={pw}
                 onChange={(e) => setPw(e.target.value)}
               />
-              <button
-                type="button"
-                aria-label={showPw ? '隐藏密码' : '显示密码'}
+              <IconButton
+                label={showPw ? '隐藏密码' : '显示密码'}
+                size="sm"
                 tabIndex={-1}
-                className="absolute top-1/2 right-2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink-2"
+                className="absolute top-1/2 right-2 -translate-y-1/2"
                 onClick={() => setShowPw((v) => !v)}
               >
-                {showPw ? <IconEyeOff width={15} height={15} /> : <IconEye width={15} height={15} />}
-              </button>
+                {showPw ? <IconEyeOff width={14.5} height={14.5} /> : <IconEye width={14.5} height={14.5} />}
+              </IconButton>
             </div>
           </div>
         )}
@@ -199,7 +231,7 @@ export default function Login({
         {err && (
           <div
             role="alert"
-            className="mt-2.5 w-full rounded-md bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-1.5 text-[12.5px] text-danger"
+            className="mt-2.5 w-full rounded-xl bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-2 text-[12.5px] text-danger"
           >
             {err}
           </div>
@@ -212,61 +244,26 @@ export default function Login({
           block
           loading={busy}
           disabled={totpStep ? !totpCode.trim() : !username.trim() || !pw}
-          className="mt-3.5"
+          className="mt-4"
         >
-          {effectiveMode === 'register'
-            ? busy
-              ? '注册中…'
-              : '注册并进入'
-            : busy
-              ? '验证中…'
-              : totpStep
-                ? '验证并进入'
-                : '登录'}
+          {effectiveMode === 'register' ? '注册' : totpStep ? '验证' : '登录'}
         </Button>
 
-        {totpStep && (
-          <button
-            type="button"
-            className="mt-3 inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent text-[12.5px] text-ink-3 transition-colors hover:text-ink"
-            onClick={() => {
-              setTotpStep(false)
-              setTotpCode('')
-              setErr('')
-            }}
-          >
-            <IconBack width={13} height={13} /> 返回重新登录
-          </button>
-        )}
-
         {showPasskeyButton && (
-          <>
-            <div className="my-3.5 flex w-full items-center gap-3 text-[11.5px] text-ink-4">
-              <span className="h-px flex-1 bg-line-subtle" />
-              <span>Passkey</span>
-              <span className="h-px flex-1 bg-line-subtle" />
-            </div>
-            <Button
-              type="button"
+          <div className="mt-3.5 flex w-full items-center gap-2">
+            <span className="h-px flex-1 bg-line-subtle" />
+            <IconButton
+              label="Passkey 免密登录"
+              variant="secondary"
               size="lg"
-              block
-              loading={passkeyBusy}
-              icon={<IconFingerprint width={17} height={17} className="text-accent" />}
+              disabled={passkeyBusy}
               onClick={handlePasskeyLogin}
+              className="rounded-xl px-4"
             >
-              使用 Passkey 免密登录
-            </Button>
-          </>
-        )}
-
-        {!totpStep && allowRegister && (
-          <button
-            type="button"
-            className="mt-4 cursor-pointer border-0 bg-transparent text-[12.5px] text-ink-3 transition-colors hover:text-ink"
-            onClick={() => switchMode(effectiveMode === 'register' ? 'login' : 'register')}
-          >
-            {effectiveMode === 'register' ? '已有账号？返回登录' : '没有账号？注册账号'}
-          </button>
+              <IconFingerprint width={18} height={18} className="text-accent" />
+            </IconButton>
+            <span className="h-px flex-1 bg-line-subtle" />
+          </div>
         )}
       </form>
     </main>

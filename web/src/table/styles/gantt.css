@@ -18,8 +18,9 @@
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--c-border);
-  border-radius: var(--radius);
+  border-radius: 12px;
   background: var(--c-panel);
+  box-shadow: var(--shadow-sm);
   overscroll-behavior: contain;
 }
 .bt-gantt-canvas {
@@ -31,7 +32,9 @@
   top: 0;
   z-index: 5;
   display: flex;
-  background: var(--c-side);
+  background: var(--bt-glass-strong);
+  backdrop-filter: var(--bt-glass-blur);
+  -webkit-backdrop-filter: var(--bt-glass-blur);
   border-bottom: 1px solid var(--c-border);
 }
 .bt-gantt-corner {

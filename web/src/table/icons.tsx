@@ -4,6 +4,7 @@ import {
   ArrowUpDown,
   BarChart3,
   Calendar,
+  CalendarCheck2,
   CalendarDays,
   ChartGantt,
   CircleChevronDown,
@@ -12,6 +13,7 @@ import {
   EyeOff,
   GalleryVerticalEnd,
   Gauge,
+  GripVertical,
   Hash,
   Layers,
   Link2,
@@ -25,6 +27,7 @@ import {
   Redo2,
   Rows3,
   Search,
+  Settings2,
   Sigma,
   SlidersHorizontal,
   SquareCheck,
@@ -57,9 +60,12 @@ export const IconUndo = wrap(Undo2)
 export const IconRedo = wrap(Redo2)
 export const IconEyeOff = wrap(EyeOff)
 export const IconFields = wrap(SlidersHorizontal)
+export const IconViewSettings = wrap(Settings2)
 export const IconRowHeight = wrap(Rows3)
 export const IconExpand = wrap(Maximize2)
 export const IconSigma = wrap(Sigma)
+export const IconToday = wrap(CalendarCheck2)
+export const IconGrip = wrap(GripVertical)
 
 const FIELD_ICON_MAP: Record<FieldType, LucideIcon> = {
   text: Type,

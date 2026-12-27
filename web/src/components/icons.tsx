@@ -7,12 +7,15 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUp,
+  ArrowUpDown,
   ArrowUpLeft,
   BookMarked,
   BookmarkPlus,
   Bot,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
@@ -37,12 +40,14 @@ import {
   FilePlus2,
   FileText,
   FileVideo,
+  Filter,
   Fingerprint,
   FoldHorizontal,
   Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
+  Gauge,
   Globe,
   GripVertical,
   HardDrive,
@@ -62,18 +67,24 @@ import {
   LogOut,
   Maximize2,
   Menu,
+  Minimize2,
   Monitor,
   Moon,
   Palette,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
   Pencil,
+  PictureInPicture2,
   Pin,
+  Play,
   Plus,
   Printer,
+  QrCode,
   Redo2,
   RefreshCw,
+  Repeat,
   RotateCcw,
   RotateCw,
   Save,
@@ -83,6 +94,7 @@ import {
   Sheet,
   ShieldCheck,
   Slash,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   SquareCheckBig,
@@ -97,6 +109,9 @@ import {
   Unlink,
   User,
   Users,
+  Volume1,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -124,6 +139,8 @@ export const IconTrash = wrap(Trash2)
 export const IconPlus = wrap(Plus)
 export const IconMore = wrap(Ellipsis)
 export const IconChevron = wrap(ChevronRight)
+export const IconChevronDown = wrap(ChevronDown)
+export const IconChevronUp = wrap(ChevronUp)
 export const IconMenu = wrap(Menu)
 export const IconBack = wrap(ArrowLeft)
 export const IconHistory = wrap(History)
@@ -195,6 +212,9 @@ export const IconStandardWidth = wrap(FoldHorizontal)
 export const IconZoomIn = wrap(ZoomIn)
 export const IconZoomOut = wrap(ZoomOut)
 export const IconMaximize = wrap(Maximize2)
+export const IconMaximize2 = wrap(Maximize2)
+export const IconMinimize = wrap(Minimize2)
+export const IconMinimize2 = wrap(Minimize2)
 export const IconRotateCw = wrap(RotateCw)
 export const IconContrast = wrap(Contrast)
 export const IconPrinter = wrap(Printer)
@@ -212,6 +232,19 @@ export const IconFileAudio = wrap(FileAudio)
 export const IconFileVideo = wrap(FileVideo)
 export const IconUser = wrap(User)
 export const IconUsers = wrap(Users)
+export const IconPlay = wrap(Play)
+export const IconPause = wrap(Pause)
+export const IconVolume1 = wrap(Volume1)
+export const IconVolume2 = wrap(Volume2)
+export const IconVolumeX = wrap(VolumeX)
+export const IconPip = wrap(PictureInPicture2)
+export const IconGauge = wrap(Gauge)
+export const IconSpeed = wrap(Gauge)
+export const IconQrCode = wrap(QrCode)
+export const IconSliders = wrap(SlidersHorizontal)
+export const IconFilter = wrap(Filter)
+export const IconSort = wrap(ArrowUpDown)
+export const IconRepeat = wrap(Repeat)
 
 /** Circular user avatar: uploaded image, single emoji, or tinted initial badge. */
 export function UserAvatar({

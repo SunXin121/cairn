@@ -1,12 +1,15 @@
-/* ---------- popovers & panels ---------- */
-.popover {
+/* ---------- Frosted Glass Popovers, View Panels & Field Editor ---------- */
+.popover,
+.bt-pop {
   position: fixed;
   overflow-y: auto;
-  background: var(--bg-overlay);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-pop);
-  animation: qj-pop var(--dur-fast) var(--ease-out) both;
+  background: var(--glass-bg-strong, var(--bt-glass-strong));
+  backdrop-filter: var(--bt-glass-pop-blur);
+  -webkit-backdrop-filter: var(--bt-glass-pop-blur);
+  border: 1px solid var(--bt-glass-border);
+  border-radius: 12px;
+  box-shadow: var(--bt-shadow-float);
+  animation: qj-pop 0.18s var(--bt-spring) both;
 }
 .menu-check {
   margin-left: auto;
@@ -16,28 +19,31 @@
   width: 100%;
   min-width: 0;
   height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
   background: var(--c-panel);
   color: var(--c-text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   outline: none;
-  transition: border-color 0.14s, box-shadow 0.14s, background 0.14s;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
 }
 textarea.bt-input {
   height: auto;
-  padding: 6px 9px;
+  padding: 7px 10px;
   line-height: 1.5;
   resize: vertical;
 }
 .bt-input:hover:not(:focus):not([readonly]):not(:disabled) {
-  border-color: color-mix(in oklab, var(--c-text-3) 55%, var(--c-border-strong));
+  border-color: var(--c-border-strong);
 }
 .bt-input:focus {
   border-color: var(--bt-blue);
-  box-shadow: 0 0 0 2.5px var(--bt-blue-ring);
+  box-shadow: 0 0 0 3px var(--accent-softer);
 }
 .bt-input[readonly] {
   background: transparent;
@@ -46,74 +52,66 @@ textarea.bt-input {
 }
 .bt-input.sm {
   height: 28px;
-  font-size: 13px;
+  font-size: 12.5px;
   padding: 0 8px;
-}
-select.bt-input {
-  padding-right: 6px;
-}
-.bt-select-with-icon {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.bt-select-with-icon svg {
-  flex: none;
-  color: var(--c-text-3);
+  border-radius: 7px;
 }
 .bt-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 13px 14px;
+  gap: 10px;
+  padding: 14px 15px;
 }
 .bt-panel-title {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
+  gap: 6px;
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--c-text);
 }
 .bt-panel-empty {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--c-text-3);
-  padding: 2px 0 4px;
+  padding: 2px 0;
   line-height: 1.5;
 }
 .bt-panel-add {
   align-self: flex-start;
   color: var(--bt-blue);
 }
+
+/* Filter / Sort / Group Condition Rows (works cleanly with custom Select triggers) */
 .bt-cond {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
-.bt-cond > select,
-.bt-cond > input {
-  width: auto;
-  flex: 1 1 0;
+.bt-cond-field {
+  flex: 1.15 1 0;
+  min-width: 104px;
 }
 .bt-cond-conj {
-  flex: 0 0 54px;
-  font-size: 12.5px;
+  flex: 0 0 60px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--c-text-3);
   text-align: center;
 }
-.bt-cond-conj select {
-  width: 100%;
-}
 .bt-cond .bt-cond-op {
-  flex: 0 0 98px;
+  flex: 0 0 110px;
 }
 .bt-cond .bt-cond-value {
-  flex: 1.4 1 0;
+  flex: 1.35 1 0;
+  min-width: 108px;
 }
 .bt-panel-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   padding-top: 2px;
 }
 .bt-panel-actions .btn {
@@ -122,7 +120,7 @@ select.bt-input {
 .bt-cond-expr {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .bt-cond-expr .bt-cond {
   align-items: flex-start;
@@ -133,9 +131,9 @@ select.bt-input {
 .bt-expr-input {
   flex: 1 1 0;
   min-width: 0;
-  min-height: 52px;
+  min-height: 54px;
   height: auto;
-  padding: 6px 8px;
+  padding: 7px 9px;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.5;
@@ -148,8 +146,8 @@ select.bt-input {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding-left: 60px;
+  gap: 5px;
+  padding-left: 66px;
   font-size: 12px;
 }
 .bt-expr-bar .btn {
@@ -158,60 +156,50 @@ select.bt-input {
 .bt-cond-expr.no-lead .bt-expr-bar {
   padding-left: 0;
 }
-.bt-expr-bar select.bt-input {
-  flex: none;
-  width: auto;
-}
 .bt-expr-ok {
   white-space: nowrap;
   color: var(--c-text-3);
+  font-size: 11.5px;
 }
 .bt-expr-error {
   color: var(--c-danger);
   text-align: right;
-}
-.bt-panel-title .seg {
-  padding: 2px;
-}
-.bt-panel-title .seg button {
-  height: 22px;
-  padding: 0 8px;
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 11.5px;
 }
 .bt-title-fields {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 .bt-title-field {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   max-width: 100%;
   height: 26px;
-  padding: 0 4px 0 8px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-surface-low);
-  font-size: 13px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-inset);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 .bt-title-field:not(:has(button)) {
-  padding-right: 8px;
+  padding-right: 9px;
 }
 .bt-formula-help {
   max-height: min(460px, 70vh);
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   font-size: 12.5px;
 }
 .bt-formula-help code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   background: var(--c-code-bg);
   border-radius: 4px;
-  padding: 0 4px;
+  padding: 1px 5px;
 }
 .bt-formula-syntax {
   display: flex;
@@ -219,11 +207,12 @@ select.bt-input {
   gap: 4px;
   color: var(--c-text-2);
   line-height: 1.6;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--c-border);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .bt-formula-group-title {
   margin: 10px 0 4px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--c-text-3);
 }
@@ -233,13 +222,14 @@ select.bt-input {
   align-items: flex-start;
   gap: 2px;
   width: 100%;
-  padding: 5px 6px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: none;
   color: var(--c-text-2);
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.12s;
 }
 .bt-formula-fn:hover {
   background: var(--c-hover);
@@ -252,41 +242,36 @@ select.bt-input {
   gap: 6px;
   min-width: 0;
 }
+.bt-cond-date > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
 .bt-check-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+  font-size: 12.5px;
   color: var(--c-text-2);
   cursor: pointer;
-}
-.bt-switch {
-  width: 32px;
-  height: 18px;
-}
-.bt-switch span::after {
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-}
-.bt-switch input:checked + span::after {
-  transform: translateX(14px);
 }
 .bt-field-search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 6px;
-  background: var(--c-bg);
+  gap: 7px;
+  height: 31px;
+  padding: 0 9px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--bg-inset);
   color: var(--c-text-3);
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 .bt-field-search:focus-within {
   border-color: var(--bt-blue);
   background: var(--c-panel);
+  box-shadow: 0 0 0 3px var(--accent-softer);
 }
 .bt-field-search input {
   flex: 1;
@@ -301,7 +286,8 @@ select.bt-input {
 .bt-field-list {
   display: flex;
   flex-direction: column;
-  max-height: 48vh;
+  gap: 1px;
+  max-height: 46vh;
   overflow-y: auto;
   margin: 0 -4px;
 }
@@ -310,8 +296,9 @@ select.bt-input {
   align-items: center;
   gap: 7px;
   height: 34px;
-  padding: 0 6px;
-  border-radius: 6px;
+  padding: 0 7px;
+  border-radius: 8px;
+  transition: background-color 0.12s;
 }
 .bt-field-item:hover {
   background: var(--c-hover);
@@ -320,11 +307,19 @@ select.bt-input {
   opacity: 0.4;
 }
 .bt-drag-handle {
-  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
   color: var(--c-text-3);
   cursor: grab;
   font-size: 12px;
   user-select: none;
+  opacity: 0.65;
+  transition: opacity 0.12s;
+}
+.bt-drag-handle:hover {
+  opacity: 1;
 }
 .bt-field-icon {
   flex: none;
@@ -336,18 +331,24 @@ select.bt-input {
   color: var(--c-text);
 }
 .bt-field-type {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--c-text-3);
 }
 
-/* ---------- Feishu-style field editor & type picker ---------- */
+/* ---------- Field Editor & Tactile Type Picker ---------- */
 .bt-field-editor {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 16px;
+  max-height: min(76dvh, 560px);
+  overflow-y: auto;
+  padding: 15px 16px;
 }
 .bt-field-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 14px;
   font-weight: 600;
   color: var(--c-text);
@@ -367,23 +368,26 @@ select.bt-input {
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
+  height: 33px;
   padding: 0 10px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
   background: var(--c-panel);
   color: var(--c-text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.14s, box-shadow 0.14s;
+  transition: border-color 0.14s, box-shadow 0.14s, background-color 0.14s;
 }
 .bt-type-trigger:hover {
-  border-color: color-mix(in oklab, var(--c-text-3) 55%, var(--c-border-strong));
+  border-color: var(--c-border-strong);
+  background: var(--c-hover);
 }
 .bt-type-trigger.open {
   border-color: var(--bt-blue);
-  box-shadow: 0 0 0 2.5px var(--bt-blue-ring);
+  background: var(--c-panel);
+  box-shadow: 0 0 0 3px var(--accent-softer);
 }
 .bt-type-trigger-icon {
   color: var(--bt-blue);
@@ -393,12 +397,13 @@ select.bt-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 248px;
+  max-height: 236px;
   overflow-y: auto;
   padding: 8px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-inset);
+  animation: qj-pop 0.16s var(--bt-spring) both;
 }
 .bt-type-group-label {
   font-size: 11px;
@@ -415,17 +420,17 @@ select.bt-input {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
-  padding: 0 8px;
+  height: 31px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--c-text-2);
   font: inherit;
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
-  transition: background 0.1s, color 0.1s;
+  transition: background-color 0.12s, color 0.12s, transform 0.1s;
 }
 .bt-type-option svg {
   flex: none;
@@ -435,10 +440,14 @@ select.bt-input {
   background: var(--c-hover);
   color: var(--c-text);
 }
+.bt-type-option:active {
+  transform: scale(0.97);
+}
 .bt-type-option.active {
-  background: var(--bt-accent-light);
+  background: var(--bg-raised);
   color: var(--bt-blue);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--border-subtle);
 }
 .bt-type-option.active svg {
   color: var(--bt-blue);
@@ -447,8 +456,9 @@ select.bt-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 240px;
+  max-height: 224px;
   overflow-y: auto;
+  padding: 2px 1px;
 }
 .bt-choice-row {
   display: flex;
@@ -460,15 +470,15 @@ select.bt-input {
 }
 .bt-color-dot {
   flex: none;
-  width: 20px;
-  height: 20px;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 7px;
   cursor: pointer;
-  transition: transform 0.12s;
+  transition: transform 0.14s var(--bt-spring);
 }
 .bt-color-dot:hover {
-  transform: scale(1.08);
+  transform: scale(1.1);
 }
 .bt-swatch-grid {
   display: grid;
@@ -482,12 +492,12 @@ select.bt-input {
   width: 26px;
   height: 26px;
   border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
-  border-radius: 6px;
+  border-radius: 7px;
   cursor: pointer;
-  transition: transform 0.12s;
+  transition: transform 0.14s var(--bt-spring);
 }
 .bt-swatch:hover {
-  transform: scale(1.1);
+  transform: scale(1.12);
 }
 .bt-swatch.c0 { background: var(--tag-0-bg); color: var(--tag-0-fg); }
 .bt-swatch.c1 { background: var(--tag-1-bg); color: var(--tag-1-fg); }
@@ -504,11 +514,15 @@ select.bt-input {
   color: var(--bt-blue);
 }
 .bt-hint {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--c-text-3);
   line-height: 1.5;
 }
 .bt-hint.warn {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--c-warn-bg);
+  border: 1px solid var(--c-warn-border);
   color: var(--c-warn);
 }
 .bt-form-actions {
@@ -516,10 +530,10 @@ select.bt-input {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
-/* ---------- option picker ---------- */
+/* ---------- Choice & Link Searchable Picker ---------- */
 .bt-picker {
   display: flex;
   flex-direction: column;
@@ -528,52 +542,56 @@ select.bt-input {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 8px 8px 0;
+  padding: 9px 9px 0;
 }
 .bt-picker-input {
-  margin: 8px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 6px;
-  background: var(--c-bg);
+  margin: 8px 9px;
+  height: 31px;
+  padding: 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--bg-inset);
   color: var(--c-text);
   font: inherit;
   font-size: 13px;
   outline: none;
-  transition: border-color 0.14s, background 0.14s;
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 .bt-picker-input:focus {
   border-color: var(--bt-blue);
   background: var(--c-panel);
+  box-shadow: 0 0 0 3px var(--accent-softer);
 }
 .bt-picker-list {
   display: flex;
   flex-direction: column;
-  max-height: 260px;
+  gap: 1px;
+  max-height: 256px;
   overflow-y: auto;
-  padding: 0 5px 6px;
+  padding: 0 6px 7px;
 }
 .bt-picker-item {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 32px;
-  padding: 4px 8px;
+  padding: 4px 9px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--c-text-2);
   text-align: left;
   font-size: 13px;
   cursor: pointer;
+  transition: background-color 0.1s, color 0.1s;
 }
 .bt-picker-item.hi {
   background: var(--c-hover-strong);
+  color: var(--c-text);
 }
 .bt-picker-empty {
-  padding: 10px 8px;
-  font-size: 12.5px;
+  padding: 12px 8px;
+  font-size: 12px;
   color: var(--c-text-3);
   text-align: center;
 }
@@ -582,14 +600,14 @@ select.bt-input {
   font-weight: 600;
 }
 
-/* ---------- attachments & lightbox ---------- */
+/* ---------- Attachments ---------- */
 .bt-files {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-radius: var(--radius);
-  transition: background 0.15s;
+  border-radius: 10px;
+  transition: background-color 0.15s;
 }
 .bt-files.over {
   background: var(--bt-accent-light);
@@ -603,8 +621,8 @@ select.bt-input {
   gap: 10px;
   min-width: 0;
   padding: 4px 6px;
-  border-radius: 6px;
-  transition: background 0.12s;
+  border-radius: 8px;
+  transition: background-color 0.12s;
 }
 .bt-file:hover {
   background: var(--c-hover);
@@ -617,7 +635,7 @@ select.bt-input {
   flex: none;
   overflow: hidden;
   border: 1px solid var(--c-border);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--c-surface);
   color: var(--c-text-3);
 }
@@ -636,7 +654,7 @@ select.bt-input {
   text-decoration: underline;
 }
 .bt-file-size {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--c-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -654,7 +672,7 @@ select.bt-input {
   display: inline-block;
   max-width: 160px;
   padding: 0 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--c-surface-low);
   color: var(--c-text-2);
   font-size: 12px;
@@ -664,93 +682,14 @@ select.bt-input {
   width: 38px;
   height: 38px;
   object-fit: cover;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid var(--c-border);
   cursor: zoom-in;
-  transition: transform 0.12s;
+  transition: transform 0.14s var(--bt-spring);
 }
 .bt-chip-img:hover {
-  transform: scale(1.04);
+  transform: scale(1.06);
 }
-.bt-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  flex-direction: column;
-  background: rgba(15, 17, 21, 0.88);
-  animation: qj-fade 0.14s ease-out;
-}
-.bt-lightbox-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 52px;
-  padding: 0 16px;
-  color: #f3f4f6;
-  flex: none;
-}
-.bt-lightbox-title {
-  font-size: 13.5px;
-  font-weight: 500;
-}
-.bt-lightbox-size {
-  font-weight: 400;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 12.5px;
-}
-.bt-lightbox-btn {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-  cursor: pointer;
-  text-decoration: none;
-  transition: background 0.12s;
-}
-.bt-lightbox-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-.bt-lightbox-stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 8px 56px 28px;
-}
-.bt-lightbox-img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: 6px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
-}
-.bt-lightbox-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-  cursor: pointer;
-  transition: background 0.12s;
-}
-.bt-lightbox-nav:hover {
-  background: rgba(255, 255, 255, 0.24);
-}
-.bt-lightbox-nav.prev { left: 14px; }
-.bt-lightbox-nav.next { right: 14px; }
 .bt-link {
   color: var(--bt-blue);
   word-break: break-all;

@@ -18,6 +18,7 @@ import {
 import '@glideapps/glide-data-grid/dist/index.css'
 import { confirmDialog, copyText, openMenu, openPopover, toast, type MenuItem } from '../components/dialog'
 import { IconClose, IconCopy, IconDown, IconEdit, IconEye, IconLink, IconLock, IconPlus, IconTrash, IconUp } from '../components/icons'
+import { Button, IconButton, Select } from '../components/ui'
 import { FIELD_SPRITE, FieldTypeIcon, HEADER_SPRITES, IconEyeOff, IconFilter, IconGroup, IconSigma } from './icons'
 import {
   CHECK_END,
@@ -267,7 +268,7 @@ export default function GridView({
     if (!checkedSet.size) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (document.querySelector('.popover, .bt-sheet, [data-modal]')) return
+      if (document.querySelector('[data-floating-open="1"], .bt-sheet, [data-modal]:not([data-closing="1"])')) return
       if (typing.current) return
       setCheckedRaw(new Set())
     }
@@ -1557,21 +1558,21 @@ export default function GridView({
         <div className="bt-batch-bar" role="toolbar" aria-label="批量操作">
           <span className="bt-batch-count">
             <span className="bt-batch-dot">{checkedIds.length}</span>
-            <span>已选记录</span>
           </span>
           {checkedIds.length === 1 && (
-            <button className="bt-batch-btn" onClick={() => onOpenRecord(checkedIds[0], recordIds)}>
-              <IconEye width={14} height={14} /> 展开
-            </button>
+            <IconButton size="sm" label="展开记录详情" onClick={() => onOpenRecord(checkedIds[0], recordIds)}>
+              <IconEye width={15} height={15} />
+            </IconButton>
           )}
-          <button className="bt-batch-btn" onClick={(e) => openBatchSummary(e.currentTarget)}>
-            <IconSigma width={14} height={14} /> 汇总
-          </button>
-          <button className="bt-batch-btn" onClick={(e) => openBatchFill(e.currentTarget)}>
-            <IconEdit width={14} height={14} /> 批量修改
-          </button>
-          <button
-            className="bt-batch-btn"
+          <IconButton size="sm" label="已选汇总统计" onClick={(e) => openBatchSummary(e.currentTarget)}>
+            <IconSigma width={15} height={15} />
+          </IconButton>
+          <IconButton size="sm" label="批量修改字段" onClick={(e) => openBatchFill(e.currentTarget)}>
+            <IconEdit width={15} height={15} />
+          </IconButton>
+          <IconButton
+            size="sm"
+            label="批量复制记录"
             onClick={() => {
               const picked = checkedIds.map((id) => model.record(id)).filter((x): x is Rec => !!x)
               if (!picked.length) return
@@ -1579,10 +1580,12 @@ export default function GridView({
               toast(`已复制 ${picked.length} 条记录`)
             }}
           >
-            <IconCopy width={14} height={14} /> 复制
-          </button>
-          <button
-            className="bt-batch-btn danger"
+            <IconCopy width={15} height={15} />
+          </IconButton>
+          <IconButton
+            size="sm"
+            variant="danger-ghost"
+            label="删除已选记录"
             onClick={async () => {
               if (checkedIds.length > 1 && !(await confirmDialog(`确定删除选中的 ${checkedIds.length} 条记录吗？可用 Ctrl+Z 撤销。`, { danger: true, okText: '删除' }))) return
               const count = checkedIds.length
@@ -1591,11 +1594,12 @@ export default function GridView({
               toast(`已删除 ${count} 条记录（Ctrl+Z 撤销）`)
             }}
           >
-            <IconTrash width={14} height={14} /> 删除
-          </button>
-          <button className="icon-btn sm" title="取消选择 (Esc)" aria-label="取消选择" onClick={() => setCheckedRaw(new Set())}>
-            <IconClose width={14} height={14} />
-          </button>
+            <IconTrash width={15} height={15} />
+          </IconButton>
+          <span className="bt-toolbar-sep" />
+          <IconButton size="sm" label="取消选择 (Esc)" onClick={() => setCheckedRaw(new Set())}>
+            <IconClose width={14.5} height={14.5} />
+          </IconButton>
         </div>
       )}
     </div>
@@ -1630,35 +1634,36 @@ function BatchFillPopover({ model, fields, recordIds, onDone }: { model: TableMo
 
   return (
     <div className="bt-panel">
-      <div className="bt-panel-title">批量修改（{recordIds.length} 条记录）</div>
-      <label className="bt-form-row">
+      <div className="bt-panel-title">批量修改（{recordIds.length} 条）</div>
+      <div className="bt-form-row">
         <span>目标字段</span>
-        <div className="bt-select-with-icon">
-          <FieldTypeIcon type={field.type} size={14} />
-          <select className="bt-input sm" value={field.id} onChange={(e) => setFieldId(e.target.value)}>
-            {fields.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </label>
+        <Select
+          size="sm"
+          aria-label="批量修改目标字段"
+          value={field.id}
+          options={fields.map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          }))}
+          onChange={setFieldId}
+        />
+      </div>
       <div className="bt-form-row">
         <span>修改为</span>
         <FieldInput key={field.id} model={draftModel} field={field} rec={draft} />
       </div>
       <div className="bt-form-actions">
-        <button type="button" className="btn ghost sm" onClick={() => apply(true)}>
-          清空该字段
-        </button>
+        <Button size="sm" variant="ghost" onClick={() => apply(true)}>
+          清空该列
+        </Button>
         <span className="spacer" />
-        <button type="button" className="btn sm" onClick={onDone}>
+        <Button size="sm" onClick={onDone}>
           取消
-        </button>
-        <button type="button" className="btn sm primary" onClick={() => apply(false)}>
+        </Button>
+        <Button size="sm" variant="primary" onClick={() => apply(false)}>
           应用
-        </button>
+        </Button>
       </div>
     </div>
   )

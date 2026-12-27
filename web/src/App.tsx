@@ -113,7 +113,11 @@ function Shell() {
       </a>
       <Sidebar />
       <div
-        className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')}
+        aria-hidden="true"
+        className={cn(
+          'fixed inset-0 z-[35] hidden animate-fade bg-scrim backdrop-blur-[2px] md:hidden',
+          sidebarOpen && 'block',
+        )}
         onClick={() => setSidebarOpen(false)}
       />
       <div

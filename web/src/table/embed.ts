@@ -174,7 +174,10 @@ export function parseEmbed(content: string): EmbedRef {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
 const TABLE_ICON =
-  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></svg>'
+  '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 9h18M3 15h18M9 3v18"/></svg>'
+
+const OPEN_ICON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>'
 
 function safeURL(u: string) {
   const s = u.trim()
@@ -235,7 +238,7 @@ export function embedHTML(t: TableData, viewId?: string): string {
   const totalCount = isPreForView ? pre.total : records.length
   const link = linkFor(t, view.id)
   const head = `<div class="bt-embed-head">${TABLE_ICON}<span class="bt-embed-title">${esc(t.title.trim() || '未命名表格')}</span><span class="bt-embed-view">${esc(view.name)}</span><span class="spacer"></span>${
-    link ? `<a class="bt-embed-open" href="${esc(link)}" data-qj-nav>打开表格</a>` : ''
+    link ? `<a class="bt-embed-open" href="${esc(link)}" aria-label="打开完整表格" title="打开完整表格" data-qj-nav>${OPEN_ICON}</a>` : ''
   }</div>`
   let body: string
   if (view.type === 'chart') {

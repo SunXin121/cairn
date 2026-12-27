@@ -1,6 +1,6 @@
 /* Tailwind theme mapped onto the design tokens, the element base, shared component primitives,
-   and animations. Utility names: bg-{sunken,base,editor,surface,raised,overlay,inset,hover,active},
-   text-ink / ink-2 / ink-3 / ink-4, border-line / line-subtle / line-strong, accent-*. */
+   frosted-glass surfaces, and spring animations. Utility names: bg-{sunken,base,editor,surface,raised,overlay,inset,hover,active,glass,glass-strong},
+   text-ink / ink-2 / ink-3 / ink-4, border-line / line-subtle / line-strong / glass-line, accent-*. */
 @theme inline {
   --color-sunken: var(--bg-sunken);
   --color-base: var(--bg-base);
@@ -11,10 +11,13 @@
   --color-inset: var(--bg-inset);
   --color-hover: var(--bg-hover);
   --color-active: var(--bg-active);
+  --color-glass: var(--glass-bg);
+  --color-glass-strong: var(--glass-bg-strong);
 
   --color-line: var(--border-default);
   --color-line-subtle: var(--border-subtle);
   --color-line-strong: var(--border-strong);
+  --color-glass-line: var(--glass-border);
 
   --color-ink: var(--text-primary);
   --color-ink-2: var(--text-secondary);
@@ -47,6 +50,7 @@
 
   --shadow-sm: var(--shadow-sm);
   --shadow-card: var(--shadow-card);
+  --shadow-float: var(--shadow-float);
   --shadow-pop: var(--shadow-pop);
   --shadow-modal: var(--shadow-modal);
 
@@ -55,8 +59,8 @@
 
   --animate-fade: qj-fade var(--dur-base) var(--ease-out) both;
   --animate-rise: qj-rise var(--dur-base) var(--ease-out) both;
-  --animate-pop: qj-pop var(--dur-fast) var(--ease-out) both;
-  --animate-modal: qj-modal var(--dur-base) var(--ease-out) both;
+  --animate-pop: qj-spring-pop 175ms var(--ease-spring) both;
+  --animate-modal: qj-modal-enter 235ms var(--ease-spring) both;
   --animate-slide-left: qj-slide-left var(--dur-base) var(--ease-out) both;
   --animate-slide-right: qj-slide-right var(--dur-base) var(--ease-out) both;
   --animate-spin: qj-spin 0.7s linear infinite;
@@ -115,19 +119,40 @@
     letter-spacing: inherit;
     color: inherit;
   }
+  /* Clean custom-chevron fallback if any third-party/legacy <select> is rendered */
   select {
+    appearance: none;
+    -webkit-appearance: none;
     height: 32px;
-    padding: 0 8px;
+    padding: 0 28px 0 10px;
     border: 1px solid var(--border-default);
-    border-radius: var(--r-sm);
+    border-radius: var(--r-md);
     background-color: var(--bg-surface);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238a8984' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    background-size: 14px 14px;
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+    transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+  select:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background-color: var(--bg-hover);
+  }
+  select:focus-visible {
+    outline: none;
+    border-color: color-mix(in oklab, var(--accent) 55%, var(--border-strong));
+    box-shadow: 0 0 0 3px var(--accent-softer);
   }
   input[type='date'] {
-    height: 36px;
-    padding: 0 8px;
+    height: 34px;
+    padding: 0 10px;
     border: 1px solid var(--border-default);
     border-radius: var(--r-md);
     background: var(--bg-surface);
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
   }
   input::placeholder,
   textarea::placeholder {
@@ -138,7 +163,7 @@
   }
   :focus-visible {
     outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
   code {
     font-family: var(--font-mono);
@@ -147,12 +172,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 18px;
-    height: 18px;
+    min-width: 19px;
+    height: 19px;
     padding: 0 5px;
     border: 1px solid var(--border-default);
-    border-radius: 4px;
+    border-radius: 5px;
     background: var(--bg-raised);
+    box-shadow: 0 1px 0 var(--border-subtle);
     color: var(--text-tertiary);
     font-family: var(--font-ui);
     font-size: 10.5px;
@@ -166,23 +192,23 @@
     padding: 0 2px;
   }
 
-  /* thin, unobtrusive scrollbars */
+  /* Sleek, low-friction scrollbars */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-color: color-mix(in oklab, var(--border-strong) 85%, transparent) transparent;
   }
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    background: var(--border-strong);
-    border-radius: 10px;
-    border: 3px solid transparent;
+    background: color-mix(in oklab, var(--border-strong) 85%, transparent);
+    border-radius: 999px;
+    border: 2px solid transparent;
     background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: color-mix(in oklab, var(--text-tertiary) 60%, transparent);
+    background-color: color-mix(in oklab, var(--text-tertiary) 68%, transparent);
   }
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {
@@ -197,8 +223,39 @@
   }
 }
 
-/* Shared semantic component classes consumed by Bitable (`table/*`) and drawing modals */
+/* Shared frosted-glass surfaces & semantic component classes consumed across pages, Bitable, and modals */
 @layer components {
+  /* Sticky / floating translucent header or toolbar */
+  .glass-bar {
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-color: var(--glass-border);
+    box-shadow: var(--glass-highlight);
+  }
+
+  /* Detached floating island card or toolbar capsule */
+  .glass-float,
+  .glass-pill {
+    background: var(--glass-bg-strong);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-highlight), var(--shadow-float);
+  }
+  .glass-pill {
+    border-radius: 9999px;
+  }
+
+  /* Elevated frosted dropdown, menu, or popover surface (high-opacity frost so badges never bleed through text) */
+  .glass-popover {
+    background: var(--glass-popover-bg, var(--glass-bg-strong));
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-highlight), var(--shadow-pop);
+  }
+
   .page {
     min-height: 100vh;
     min-height: 100dvh;
@@ -235,14 +292,14 @@
     cursor: pointer;
     white-space: nowrap;
     transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+      color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-spring);
   }
   .btn:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: var(--border-strong);
   }
   .btn:active:not(:disabled) {
-    transform: translateY(1px);
+    transform: scale(0.97) translateY(0.5px);
   }
   .btn:disabled {
     opacity: 0.45;
@@ -252,7 +309,7 @@
     background: var(--accent);
     border-color: transparent;
     color: var(--accent-contrast);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 3px rgb(0 0 0 / 0.16);
   }
   .btn.primary:hover:not(:disabled) {
     background: var(--accent-hover);
@@ -287,6 +344,7 @@
   }
 
   .icon-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -300,22 +358,22 @@
     line-height: 1;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out);
+      transform var(--dur-fast) var(--ease-spring);
   }
   .icon-btn:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
   }
   .icon-btn:active {
-    transform: scale(0.94);
+    transform: scale(0.92);
   }
   .icon-btn svg {
     width: 16px;
     height: 16px;
   }
   .icon-btn.sm {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     border-radius: var(--r-sm);
   }
   .icon-btn.sm svg {
@@ -344,32 +402,36 @@
     height: 26px;
     padding: 0 10px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 6px;
     background: transparent;
     color: var(--text-tertiary);
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-spring);
   }
   .seg button:hover {
     color: var(--text-primary);
   }
+  .seg button:active {
+    transform: scale(0.96);
+  }
   .seg button.active {
     background: var(--bg-raised);
     color: var(--text-primary);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 1px var(--border-subtle);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.09), 0 0 0 1px var(--border-subtle);
   }
   :root[data-theme='dark'] .seg button.active {
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.06);
   }
 
   .switch {
     position: relative;
     flex: none;
-    width: 30px;
-    height: 18px;
+    width: 32px;
+    height: 19px;
   }
   .switch input {
     position: absolute;
@@ -391,8 +453,8 @@
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     border-radius: 50%;
     background: #fff;
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
@@ -402,11 +464,40 @@
     background: var(--accent);
   }
   .switch input:checked + span::after {
-    transform: translateX(12px);
+    transform: translateX(13px);
   }
   .switch input:disabled + span {
     opacity: 0.5;
   }
+}
+
+/* Seamless upgrade reset when an attachment media card is upgraded into MediaPlayer */
+.qj-att-card[data-qj-att-upgraded='1'] {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+/* Graceful animated exit overrides for imperative mount() & declarative modals/menus/popovers */
+[data-closing='1'] [data-modal],
+[data-modal][data-closing='1'] {
+  animation: qj-scrim-exit 150ms var(--ease-out) forwards;
+  pointer-events: none;
+}
+[data-closing='1'] [data-modal-panel] {
+  animation: qj-modal-exit 150ms var(--ease-out) forwards;
+  pointer-events: none;
+}
+[data-closing='1'] [data-floating-backdrop],
+[data-floating-backdrop][data-closing='1'] {
+  pointer-events: none;
+}
+[data-closing='1'] [data-floating-panel],
+[data-floating-panel][data-closing='1'] {
+  animation: qj-pop-exit 130ms var(--ease-out) forwards;
+  pointer-events: none;
 }
 
 @utility no-scrollbar {
@@ -453,17 +544,54 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
+@keyframes qj-scrim-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
 @keyframes qj-rise {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
 @keyframes qj-pop {
-  from { opacity: 0; transform: scale(0.97) translateY(-3px); }
+  from { opacity: 0; transform: scale(0.95) translateY(-3px); }
   to { opacity: 1; transform: none; }
 }
+@keyframes qj-spring-pop {
+  from { opacity: 0; transform: scale(0.94) translateY(-2px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes qj-pop-exit {
+  from { opacity: 1; transform: scale(1) translateY(0); }
+  to { opacity: 0; transform: scale(0.96) translateY(-2px); }
+}
+@keyframes qj-tip-in {
+  from { opacity: 0; transform: scale(0.93); }
+  to { opacity: 1; transform: scale(1); }
+}
 @keyframes qj-modal {
-  from { opacity: 0; transform: scale(0.97) translateY(8px); }
+  from { opacity: 0; transform: scale(0.96) translateY(10px); }
   to { opacity: 1; transform: none; }
+}
+@keyframes qj-modal-enter {
+  from { opacity: 0; transform: scale(0.955) translateY(10px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes qj-modal-exit {
+  from { opacity: 1; transform: scale(1) translateY(0); }
+  to { opacity: 0; transform: scale(0.97) translateY(6px); }
+}
+@keyframes qj-island-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.88); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes qj-kinetic-ripple {
+  0% { opacity: 0.92; transform: scale(0.72); }
+  55% { opacity: 0.65; transform: scale(1.08); }
+  100% { opacity: 0; transform: scale(1.32); }
+}
+@keyframes qj-eq-bar {
+  0%, 100% { transform: scaleY(0.28); }
+  50% { transform: scaleY(1); }
 }
 @keyframes qj-slide-left {
   from { transform: translateX(-100%); }

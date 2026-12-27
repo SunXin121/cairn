@@ -1,8 +1,7 @@
 /* =====================================================================
-   Cairn — Notion-inspired design tokens
-   Warm paper & stone-grey surfaces, #37352f warm charcoal ink, subtle translucent
-   dividers, Notion Blue (#2383e2) action accent, and Notion's native UI font stack
-   with fixed reading metrics (16px body, 2.0 line-height).
+   Cairn — Spatial Glass & Editorial Ink Design Tokens
+   High-contrast typographic hierarchy, warm paper & deep obsidian surfaces,
+   frosted translucent chrome, specular top highlights, and tactile spring physics.
    ===================================================================== */
 :root {
   --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', Helvetica,
@@ -13,25 +12,27 @@
   --font-mono: 'iawriter-mono', Nitti, ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'Sarasa Mono SC',
     monospace;
 
-  --r-xs: 3px;
-  --r-sm: 4px;
-  --r-md: 6px;
-  --r-lg: 8px;
-  --r-xl: 12px;
-  --r-2xl: 14px;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --r-2xl: 18px;
 
-  --dur-fast: 120ms;
-  --dur-base: 200ms;
-  --dur-slow: 300ms;
+  --dur-fast: 130ms;
+  --dur-base: 210ms;
+  --dur-slow: 320ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-spring: cubic-bezier(0.32, 1.32, 0.54, 1);
 
-  --side-w: 244px;
-  --header-h: 45px;
+  --glass-blur: blur(18px) saturate(180%);
+
+  --side-w: 248px;
+  --header-h: 46px;
   --statusbar-h: 28px;
 
-  /* Fixed Notion reading & writing metrics; only --prose-width toggles (708px / 100%). */
+  /* Fixed reading & writing metrics; only --prose-width toggles (708px / 100%). */
   --prose-font: var(--font-ui);
   --prose-size: 16px;
   --prose-line: 1.82;
@@ -61,7 +62,7 @@
   --c-warn-bg: color-mix(in oklab, var(--warning) 12%, var(--bg-surface));
   --c-warn-border: color-mix(in oklab, var(--warning) 36%, transparent);
   --c-mark: var(--highlight);
-  --c-header-bg: color-mix(in oklab, var(--bg-editor) 90%, transparent);
+  --c-header-bg: var(--glass-bg);
   --c-placeholder: var(--text-quaternary);
   --c-surface: var(--bg-inset);
   --c-surface-low: var(--bg-active);
@@ -84,47 +85,55 @@
   --ease: var(--ease-out);
 }
 
-/* ---------- light (Notion Warm Paper & Charcoal Ink) ---------- */
+/* ---------- light (Warm Aluminous Paper & Deep Charcoal Ink) ---------- */
 :root,
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg-sunken: #f6f6f4;
+  --bg-sunken: #f4f4f1;
   --bg-base: #fafaf8;
   --bg-editor: #ffffff;
   --bg-surface: #ffffff;
   --bg-raised: #ffffff;
   --bg-overlay: #ffffff;
-  --bg-inset: #f5f4f1;
-  --bg-hover: rgba(55, 53, 47, 0.055);
-  --bg-active: rgba(55, 53, 47, 0.085);
+  --bg-inset: #f1f0ec;
+  --bg-hover: rgba(32, 31, 27, 0.052);
+  --bg-active: rgba(32, 31, 27, 0.088);
 
-  --border-subtle: rgba(55, 53, 47, 0.09);
-  --border-default: rgba(55, 53, 47, 0.14);
-  --border-strong: rgba(55, 53, 47, 0.22);
+  --border-subtle: rgba(32, 31, 27, 0.078);
+  --border-default: rgba(32, 31, 27, 0.125);
+  --border-strong: rgba(32, 31, 27, 0.215);
 
-  --text-primary: #37352f;
-  --text-secondary: #787774;
-  --text-tertiary: #9b9a97;
-  --text-quaternary: rgba(55, 53, 47, 0.38);
+  --text-primary: #22211d;
+  --text-secondary: #676661;
+  --text-tertiary: #92918b;
+  --text-quaternary: rgba(34, 33, 29, 0.36);
   --text-inverse: #ffffff;
 
-  --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.04);
-  --shadow-card: 0 1px 3px rgba(15, 15, 15, 0.045), 0 1px 1px rgba(15, 15, 15, 0.025);
-  --shadow-pop: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 3px 6px,
-    rgba(15, 15, 15, 0.2) 0 9px 24px;
-  --shadow-modal: rgba(15, 15, 15, 0.05) 0 0 0 1px, rgba(15, 15, 15, 0.1) 0 5px 10px,
-    rgba(15, 15, 15, 0.2) 0 15px 40px;
+  --glass-bg: rgba(255, 255, 255, 0.76);
+  --glass-bg-strong: rgba(255, 255, 255, 0.93);
+  --glass-popover-bg: rgba(255, 255, 255, 0.94);
+  --glass-border: rgba(32, 31, 27, 0.095);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.86);
 
-  --scrim: rgba(15, 15, 15, 0.45);
+  --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.04);
+  --shadow-card: 0 1px 3px rgba(15, 15, 15, 0.045), 0 1px 2px rgba(15, 15, 15, 0.025);
+  --shadow-float: 0 1px 2px rgba(15, 15, 15, 0.04), 0 8px 24px -4px rgba(15, 15, 15, 0.1),
+    0 20px 44px -10px rgba(15, 15, 15, 0.08);
+  --shadow-pop: 0 0 0 1px rgba(15, 15, 15, 0.055), 0 4px 12px rgba(15, 15, 15, 0.08),
+    0 16px 36px -4px rgba(15, 15, 15, 0.15);
+  --shadow-modal: 0 0 0 1px rgba(15, 15, 15, 0.06), 0 12px 28px -6px rgba(15, 15, 15, 0.12),
+    0 28px 68px -12px rgba(15, 15, 15, 0.24);
+
+  --scrim: rgba(15, 16, 18, 0.38);
   --accent: #2383e2;
-  --accent-hover: #0077d4;
+  --accent-hover: #0d74d9;
   --accent-contrast: #ffffff;
   --accent-soft: rgba(35, 131, 226, 0.12);
   --accent-softer: rgba(35, 131, 226, 0.07);
-  --accent-ring: rgba(35, 131, 226, 0.35);
+  --accent-ring: rgba(35, 131, 226, 0.36);
   --accent-muted: color-mix(in oklab, var(--accent) 62%, var(--text-tertiary));
-  --selection: rgba(35, 131, 226, 0.22);
+  --selection: rgba(35, 131, 226, 0.21);
 
   --success: #0f7b6c;
   --warning: #cb912f;
@@ -133,10 +142,10 @@
   --highlight: #fbf3db;
 
   --c-primary-shadow: rgba(15, 15, 15, 0.12);
-  --c-code-bg: #f7f6f3;
-  --c-inline-code: #eb5757;
-  --c-inline-code-bg: rgba(135, 131, 120, 0.15);
-  --c-toast-bg: #2f2f2f;
+  --c-code-bg: #f6f5f2;
+  --c-inline-code: #e04a4a;
+  --c-inline-code-bg: rgba(135, 131, 120, 0.14);
+  --c-toast-bg: rgba(24, 24, 28, 0.9);
   --c-info: #2383e2;
   --c-info-bg: #eef6fc;
   --c-warn: #cb912f;
@@ -166,47 +175,55 @@
   --syn-heading: #1f2328;
 }
 
-/* ---------- dark (Notion Dark #191919 & #202020) ---------- */
+/* ---------- dark (Layered Obsidian & Specular Graphite) ---------- */
 :root[data-theme='dark'],
 .dark {
   color-scheme: dark;
 
-  --bg-sunken: #1d1d1d;
-  --bg-base: #151515;
-  --bg-editor: #191919;
-  --bg-surface: #202020;
-  --bg-raised: #2c2c2c;
-  --bg-overlay: #252525;
-  --bg-inset: #252525;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(255, 255, 255, 0.085);
+  --bg-sunken: #131315;
+  --bg-base: #101012;
+  --bg-editor: #171719;
+  --bg-surface: #1e1e21;
+  --bg-raised: #28282c;
+  --bg-overlay: #222226;
+  --bg-inset: #222226;
+  --bg-hover: rgba(255, 255, 255, 0.058);
+  --bg-active: rgba(255, 255, 255, 0.096);
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.13);
-  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-subtle: rgba(255, 255, 255, 0.076);
+  --border-default: rgba(255, 255, 255, 0.122);
+  --border-strong: rgba(255, 255, 255, 0.195);
 
-  --text-primary: rgba(255, 255, 255, 0.86);
-  --text-secondary: #9b9a97;
-  --text-tertiary: #7f7f7f;
-  --text-quaternary: rgba(255, 255, 255, 0.28);
-  --text-inverse: #191919;
+  --text-primary: rgba(255, 255, 255, 0.9);
+  --text-secondary: #a09f9b;
+  --text-tertiary: #797874;
+  --text-quaternary: rgba(255, 255, 255, 0.29);
+  --text-inverse: #171719;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-pop: rgba(15, 15, 15, 0.2) 0 0 0 1px, rgba(15, 15, 15, 0.4) 0 3px 6px,
-    rgba(15, 15, 15, 0.6) 0 9px 24px;
-  --shadow-modal: rgba(15, 15, 15, 0.2) 0 0 0 1px, rgba(15, 15, 15, 0.4) 0 5px 10px,
-    rgba(15, 15, 15, 0.65) 0 15px 40px;
+  --glass-bg: rgba(26, 26, 30, 0.76);
+  --glass-bg-strong: rgba(32, 32, 36, 0.93);
+  --glass-popover-bg: rgba(32, 32, 36, 0.94);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.092);
 
-  --scrim: rgba(0, 0, 0, 0.6);
-  --accent: #2383e2;
-  --accent-hover: #318ef0;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.34);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.055), 0 10px 28px -4px rgba(0, 0, 0, 0.48),
+    0 24px 52px -12px rgba(0, 0, 0, 0.58);
+  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.075), 0 6px 14px rgba(0, 0, 0, 0.44),
+    0 18px 40px -4px rgba(0, 0, 0, 0.64);
+  --shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.085), 0 14px 30px -4px rgba(0, 0, 0, 0.54),
+    0 32px 72px -12px rgba(0, 0, 0, 0.74);
+
+  --scrim: rgba(0, 0, 0, 0.58);
+  --accent: #2f89e8;
+  --accent-hover: #4297f0;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(35, 131, 226, 0.18);
-  --accent-softer: rgba(35, 131, 226, 0.1);
-  --accent-ring: rgba(35, 131, 226, 0.42);
+  --accent-soft: rgba(47, 137, 232, 0.18);
+  --accent-softer: rgba(47, 137, 232, 0.1);
+  --accent-ring: rgba(47, 137, 232, 0.44);
   --accent-muted: color-mix(in oklab, var(--accent) 65%, var(--text-tertiary));
-  --selection: rgba(35, 131, 226, 0.3);
+  --selection: rgba(47, 137, 232, 0.3);
 
   --success: #4dab9a;
   --warning: #d99b26;
@@ -215,10 +232,10 @@
   --highlight: rgba(203, 145, 47, 0.28);
 
   --c-primary-shadow: rgba(0, 0, 0, 0.35);
-  --c-code-bg: #202020;
-  --c-inline-code: #ff7b72;
+  --c-code-bg: #1f1f23;
+  --c-inline-code: #ff8078;
   --c-inline-code-bg: rgba(135, 131, 120, 0.22);
-  --c-toast-bg: #2f2f2f;
+  --c-toast-bg: rgba(34, 34, 40, 0.92);
   --c-info: #529cca;
   --c-info-bg: rgba(82, 156, 202, 0.12);
   --c-warn: #e2ac4b;

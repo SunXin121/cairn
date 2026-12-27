@@ -133,27 +133,9 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
     let edited = false
     let unreported = false
 
-    const tailKey = new PluginKey<number>('qj-progressive-tail')
-    const progressiveTailPlugin = $prose(
-      () =>
-        new Plugin<number>({
-          key: tailKey,
-          state: {
-            init: (_, state) => state.doc.content.size,
-            apply: (tr, pos) => {
-              const set = tr.getMeta(tailKey) as number | undefined
-              const rootTr = (tr.getMeta('appendedTransaction') as Transaction | undefined) ?? tr
-              if (tr.docChanged && tr.getMeta('addToHistory') !== false && rootTr.getMeta(tailKey) === undefined) {
-                edited = unreported = true
-              }
-              return set ?? tr.mapping.map(pos, -1)
-            },
-          },
-        }),
-    )
-
     let hadNonEmptySelection = false
-    const syncEditorOverlays = (v: EditorView) => {
+    const syncEditorOverlays = (v: EditorView | null | undefined) => {
+      if (!v || v.isDestroyed || !v.state?.selection) return
       const nextSlash = detectSlashTrigger(v)
       setSlashTrigger((prev) => {
         if (!prev && !nextSlash) return null
@@ -175,6 +157,32 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
         setSelectionTick((n) => n + 1)
       }
     }
+
+    const tailKey = new PluginKey<number>('qj-progressive-tail')
+    const progressiveTailPlugin = $prose(
+      () =>
+        new Plugin<number>({
+          key: tailKey,
+          state: {
+            init: (_, state) => state.doc.content.size,
+            apply: (tr, pos) => {
+              const set = tr.getMeta(tailKey) as number | undefined
+              const rootTr = (tr.getMeta('appendedTransaction') as Transaction | undefined) ?? tr
+              if (tr.docChanged && tr.getMeta('addToHistory') !== false && rootTr.getMeta(tailKey) === undefined) {
+                edited = unreported = true
+              }
+              return set ?? tr.mapping.map(pos, -1)
+            },
+          },
+          view: () => ({
+            update: (view) => {
+              if (!destroyed && !readonly) {
+                syncEditorOverlays(view)
+              }
+            },
+          }),
+        }),
+    )
     let cachedDoc: PMNode | null = null
     let cachedMd = value
 
@@ -218,19 +226,11 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
           uploader,
           enableHtmlFileUploader: false,
         }))
-        ctx.get(listenerCtx)
-          .updated((c) => {
-            if (!readonly) {
-              syncEditorOverlays(c.get(editorViewCtx))
-            }
-            if (!unreported) return
-            unreported = false
-            onChangeRef.current?.(getMarkdown)
-          })
-          .selectionUpdated((c) => {
-            if (readonly) return
-            syncEditorOverlays(c.get(editorViewCtx))
-          })
+        ctx.get(listenerCtx).updated(() => {
+          if (!unreported) return
+          unreported = false
+          onChangeRef.current?.(getMarkdown)
+        })
       })
       .use(commonmark)
       .use(gfm)
@@ -524,12 +524,14 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
         <div
           role="toolbar"
           aria-label="移动端快捷排版栏"
-          className="no-scrollbar sticky bottom-[calc(var(--statusbar-h)+var(--safe-b))] z-18 -mx-5 mt-6 flex items-center gap-1 overflow-x-auto border-t border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_92%,transparent)] px-3 py-1.5 backdrop-blur-md md:hidden"
+          className="qj-mobile-quickbar no-scrollbar sticky bottom-[calc(10px+var(--safe-b))] z-20 mx-auto mt-6 flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-2xl border border-(--glass-border,var(--border-default)) bg-[color-mix(in_oklab,var(--bg-overlay)_94%,transparent)] p-1 shadow-pop backdrop-blur-2xl backdrop-saturate-180 transition-opacity duration-150 md:hidden"
           onMouseDown={(e) => e.preventDefault()}
         >
           <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-line-subtle bg-surface px-2.5 text-[12px] font-medium text-ink shadow-2xs active:bg-active"
+            title="插入块 (/)"
+            aria-label="插入块 (/)"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent transition-transform active:scale-92"
             onClick={() =>
               runEditorAction((view) => {
                 const { state } = view
@@ -548,12 +550,13 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
               })
             }
           >
-            <IconSlash width={13} height={13} className="text-accent" />
-            <span>插入块</span>
+            <IconSlash width={15} height={15} />
           </button>
           <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-line-subtle bg-surface px-2.5 text-[12px] font-medium text-ink shadow-2xs active:bg-active"
+            title="关联文档双链 [["
+            aria-label="关联文档双链 [["
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() =>
               runEditorAction((view) => {
                 view.focus()
@@ -561,14 +564,13 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
               })
             }
           >
-            <IconLink width={13} height={13} className="text-accent" />
-            <span>双链</span>
+            <IconLink width={15} height={15} />
           </button>
           <button
             type="button"
             title="二级标题"
             aria-label="二级标题"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() => runEditorAction((view) => convertBlock(view, 'h2'))}
           >
             <IconHeading2 width={15} height={15} />
@@ -577,7 +579,7 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
             type="button"
             title="待办清单"
             aria-label="待办清单"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() => runEditorAction((view) => convertBlock(view, 'task'))}
           >
             <IconCheckSquare width={15} height={15} />
@@ -586,16 +588,16 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
             type="button"
             title="无序列表"
             aria-label="无序列表"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() => runEditorAction((view) => convertBlock(view, 'bullet'))}
           >
             <IconListBullet width={15} height={15} />
           </button>
           <button
             type="button"
-            title="提示块"
+            title="插入提示块"
             aria-label="插入提示块"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() => runEditorAction((view) => convertBlock(view, 'callout-INFO'))}
           >
             <IconInfo width={15} height={15} />
@@ -604,17 +606,17 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
             type="button"
             title="上传图片"
             aria-label="上传图片"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={uploadMobileImages}
           >
             <IconImage width={15} height={15} />
           </button>
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" aria-hidden="true" />
           <button
             type="button"
             title="撤销"
             aria-label="撤销"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2 text-ink-2 active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() =>
               runEditorAction((view) => {
                 undo(view.state, view.dispatch)
@@ -628,7 +630,7 @@ export default function Editor({ value, readonly, compact, initialBlockIndex, on
             type="button"
             title="重做"
             aria-label="重做"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md px-2 text-ink-2 active:bg-active"
+            className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-hover active:scale-92 active:bg-active"
             onClick={() =>
               runEditorAction((view) => {
                 redo(view.state, view.dispatch)

@@ -1,14 +1,30 @@
-/* ---------- view tabs & toolbar (Feishu Bitable style) ---------- */
+/* ---------- Unified Translucent Glass View Tabs & Icon-First Toolbar ---------- */
+.bt-chrome {
+  position: sticky;
+  top: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px;
+  background: var(--bt-glass-bg);
+  backdrop-filter: var(--bt-glass-blur);
+  -webkit-backdrop-filter: var(--bt-glass-blur);
+  box-shadow: var(--bt-glass-highlight);
+  border-bottom: 1px solid var(--bt-glass-border);
+  flex: none;
+}
 .bt-tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 5px 14px 0;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-panel);
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 3px 2px;
   overflow-x: auto;
   scrollbar-width: none;
-  flex: none;
 }
 .bt-tabs::-webkit-scrollbar {
   display: none;
@@ -18,43 +34,47 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 220px;
-  height: 34px;
-  padding: 0 11px;
+  max-width: 210px;
+  height: 30px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px 6px 0 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--c-text-2);
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   flex: none;
-  transition: color 0.14s, background 0.14s;
-}
-.bt-tab::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: transparent;
-  transition: background 0.15s;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 .bt-tab:hover {
   color: var(--c-text);
   background: var(--c-hover);
 }
-.bt-tab.active {
-  color: var(--bt-blue);
-  font-weight: 600;
+.bt-tab:active {
+  transform: scale(0.97);
 }
-.bt-tab.active::after {
-  background: var(--bt-blue);
+.bt-tab.active {
+  color: var(--c-text);
+  font-weight: 600;
+  background: var(--bg-raised);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.08),
+    0 0 0 1px var(--border-subtle);
+}
+:root[data-theme='dark'] .bt-tab.active,
+.dark .bt-tab.active {
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.42),
+    0 0 0 1px var(--border-default);
 }
 .bt-tab.dragging {
-  opacity: 0.45;
+  opacity: 0.42;
 }
 .bt-tab.drop-before {
   box-shadow: inset 2px 0 0 var(--bt-blue);
@@ -68,7 +88,7 @@
   justify-content: center;
   flex: none;
   color: var(--c-text-3);
-  transition: color 0.14s;
+  transition: color var(--dur-fast) var(--ease-out);
 }
 .bt-tab:hover .bt-view-icon {
   color: var(--c-text-2);
@@ -79,32 +99,16 @@
 .bt-tab-rename {
   width: 112px;
   height: 22px;
-  padding: 0 5px;
+  padding: 0 6px;
   border: 1px solid var(--bt-blue);
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--c-panel);
   color: var(--c-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   outline: none;
-  box-shadow: 0 0 0 2px var(--bt-blue-ring);
-}
-.bt-tab.add {
-  height: 28px;
-  margin-left: 2px;
-  margin-bottom: 3px;
-  padding: 0 8px;
-  border-radius: 6px;
-  color: var(--c-text-3);
-  font-size: 12.5px;
-}
-.bt-tab.add:hover {
-  color: var(--c-text);
-  background: var(--c-hover);
-}
-.bt-tab-add-label {
-  font-size: 12.5px;
+  box-shadow: 0 0 0 2.5px var(--bt-blue-ring);
 }
 .bt-tab-more {
   display: inline-grid;
@@ -112,26 +116,24 @@
   width: 16px;
   height: 16px;
   margin-right: -3px;
-  border-radius: 4px;
+  border-radius: 5px;
   color: var(--c-text-3);
   font-size: 11px;
   font-weight: 400;
+  transition: background-color var(--dur-fast), color var(--dur-fast);
 }
 .bt-tab-more:hover {
   background: var(--bt-accent-light);
   color: var(--bt-blue);
 }
 
-/* ---------- toolbar ---------- */
+/* ---------- Icon-First Action Cluster ---------- */
 .bt-toolbar {
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 6px 14px;
-  background: var(--c-panel);
-  flex: none;
-  overflow-x: auto;
-  scrollbar-width: none;
+  padding: 3px 2px;
+  flex: 0 0 auto;
 }
 .bt-toolbar::-webkit-scrollbar {
   display: none;
@@ -139,101 +141,62 @@
 .bt-btn-add {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   height: 28px;
-  padding: 0 11px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--bt-blue);
   color: var(--bt-blue-fg);
   font: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   flex: none;
-  transition: background 0.14s, transform 0.1s;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--bt-spring),
+    box-shadow var(--dur-fast) var(--ease-out);
 }
 .bt-btn-add:hover {
   background: var(--bt-blue-hover);
 }
 .bt-btn-add:active {
-  transform: scale(0.98);
+  transform: scale(0.95);
 }
 .bt-toolbar-sep {
   width: 1px;
-  height: 14px;
-  margin: 0 5px;
-  background: var(--c-border);
+  height: 15px;
+  margin: 0 4px;
+  background: var(--border-subtle);
   flex: none;
-}
-.bt-tool {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--c-text-2);
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-  flex: none;
-  transition: background 0.12s, color 0.12s;
-}
-.bt-tool:hover {
-  background: var(--c-hover);
-  color: var(--c-text);
-}
-.bt-tool.on {
-  background: var(--bt-accent-light);
-  color: var(--bt-blue);
-  font-weight: 500;
-}
-.bt-tool.on:hover {
-  background: color-mix(in oklab, var(--bt-blue) 16%, transparent);
-}
-.bt-tool svg {
-  flex: none;
-}
-.bt-tool-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: color-mix(in oklab, var(--bt-blue) 16%, transparent);
-  color: var(--bt-blue);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
 }
 .bt-record-stat {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--c-text-3);
-  padding: 0 6px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  margin-right: 2px;
 }
-.bt-toolbar .icon-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-  background: transparent;
-}
+
+/* ---------- Canvas Body ---------- */
 .bt-body {
   flex: 1;
   min-height: 0;
   position: relative;
-  border-top: 1px solid var(--c-border);
   background: var(--c-panel);
 }
 .bt-body.kanban {
-  border-top: 1px solid var(--c-border);
   background: var(--c-bg);
   overflow: auto;
 }
@@ -243,14 +206,12 @@
   flex-direction: column;
   overflow: hidden;
 }
-.bt-body.form {
-  border-top: 0;
-}
 .bt-grid {
   height: 100%;
   position: relative;
 }
-/* row drag: drop position and the label following the pointer */
+
+/* Row drag drop indicator & floating ghost */
 .bt-drop-line {
   display: none;
   position: absolute;
@@ -278,12 +239,15 @@
   left: 0;
   top: 0;
   max-width: 240px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  background: var(--c-panel);
-  border: 1px solid var(--c-border-strong);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: var(--bt-glass-strong);
+  backdrop-filter: var(--bt-glass-blur);
+  -webkit-backdrop-filter: var(--bt-glass-blur);
+  border: 1px solid var(--bt-glass-border);
+  box-shadow: var(--bt-shadow-float);
   font-size: 13px;
+  font-weight: 500;
   color: var(--c-text);
   z-index: 4;
   pointer-events: none;
@@ -304,13 +268,14 @@ body.bt-row-dragging * {
   background: var(--bt-header-bg);
   color: var(--c-text-3);
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  transition: background-color 0.12s, color 0.12s;
 }
 .bt-add-col:hover {
   color: var(--bt-blue);
   background: var(--bt-header-hover);
 }
-/* floating selection summary capsule (Excel / Feishu Bitable style) */
+
+/* ---------- Floating Frosted-Glass Selection Summary Island ---------- */
 .bt-sel-summary {
   position: absolute;
   right: 14px;
@@ -320,39 +285,40 @@ body.bt-row-dragging * {
   align-items: center;
   gap: 2px;
   max-width: calc(100% - 28px);
-  height: 30px;
-  padding: 0 6px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 15px;
-  background: color-mix(in oklab, var(--c-panel) 94%, transparent);
-  box-shadow: var(--shadow-sm);
+  height: 32px;
+  padding: 0 7px;
+  border: 1px solid var(--bt-glass-border);
+  border-radius: 999px;
+  background: var(--bt-glass-strong);
+  backdrop-filter: var(--bt-glass-blur);
+  -webkit-backdrop-filter: var(--bt-glass-blur);
+  box-shadow: var(--bt-shadow-float);
   overflow-x: auto;
   scrollbar-width: none;
-  animation: qj-pop 0.14s var(--ease-out) both;
+  animation: qj-pop 0.18s var(--bt-spring) both;
 }
 .bt-sel-summary::-webkit-scrollbar {
   display: none;
 }
-@media (max-width: 1024px) {
-  .bt-grid:has(.bt-batch-bar) .bt-sel-summary {
-    bottom: 92px;
-  }
+/* Never allow selection summary to collide with the floating batch bar on ANY pane width */
+.bt-grid:has(.bt-batch-bar) .bt-sel-summary {
+  bottom: 94px;
 }
 .bt-sel-stat {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 999px;
   background: transparent;
   color: var(--c-text);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  transition: background-color 0.12s, color 0.12s;
 }
 .bt-sel-stat:hover {
   background: var(--bt-accent-light);
@@ -369,7 +335,7 @@ body.bt-row-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
-/* batch summary popover */
+/* Batch summary popover */
 .bt-batch-sum-hint {
   font-size: 11.5px;
   font-weight: 400;
@@ -408,21 +374,24 @@ body.bt-row-dragging * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 25px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-surface-low);
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-inset);
   color: var(--c-text);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 0.12s, background 0.12s, color 0.12s;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s, transform 0.12s;
 }
 .bt-batch-sum-chip:hover {
   border-color: var(--bt-blue);
   background: var(--bt-accent-subtle);
   color: var(--bt-blue);
+}
+.bt-batch-sum-chip:active {
+  transform: scale(0.96);
 }
 .bt-batch-sum-label {
   color: var(--c-text-3);
@@ -435,91 +404,82 @@ body.bt-row-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
-/* floating batch action bar (Feishu Bitable multi-row selection) */
+/* ---------- Floating Frosted-Glass Batch Action Island ---------- */
 .bt-batch-bar {
   position: absolute;
   left: 50%;
-  bottom: 46px;
+  bottom: 44px;
   transform: translateX(-50%);
   z-index: 30;
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 40px;
-  padding: 0 8px 0 14px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 20px;
-  background: var(--c-panel);
-  box-shadow: var(--shadow-pop);
-  animation: bt-batch-in 0.16s var(--ease-out);
+  height: 42px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--bt-glass-border);
+  border-radius: 999px;
+  background: var(--bt-glass-strong);
+  backdrop-filter: var(--bt-glass-blur);
+  -webkit-backdrop-filter: var(--bt-glass-blur);
+  box-shadow: var(--bt-shadow-float);
+  animation: bt-batch-in 0.22s var(--bt-spring) both;
   white-space: nowrap;
 }
 @keyframes bt-batch-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 8px);
+    transform: translate(-50%, 10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
   }
 }
 .bt-batch-count {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--c-text);
-  margin-right: 4px;
+  margin-right: 2px;
 }
 .bt-batch-dot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 10px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6.5px;
+  border-radius: 999px;
   background: var(--bt-blue);
   color: var(--bt-blue-fg);
   font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.bt-batch-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 14px;
-  background: transparent;
-  color: var(--c-text-2);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
-}
-.bt-batch-btn:hover {
-  background: var(--c-hover);
-  color: var(--c-text);
-}
-.bt-batch-btn.danger {
-  color: var(--c-danger);
-}
-.bt-batch-btn.danger:hover {
-  background: color-mix(in oklab, var(--c-danger) 12%, transparent);
-}
-/* Glide overlay editors */
+
+/* ---------- Glide Overlay Editors (Portaled at #portal z-250) ---------- */
 #portal .gdg-style {
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  border-radius: 12px;
+  box-shadow: var(--bt-shadow-float);
+  border: 1px solid var(--bt-glass-border);
+  background: var(--glass-bg-strong, var(--bt-glass-strong));
+  backdrop-filter: var(--bt-glass-pop-blur);
+  -webkit-backdrop-filter: var(--bt-glass-pop-blur);
+  overflow: hidden;
 }
 .bt-overlay {
   max-width: calc(100vw - 16px);
-  background: var(--c-panel);
-  border-radius: var(--radius);
+  max-height: min(440px, calc(100dvh - 24px));
+  overflow-y: auto;
+  background: var(--glass-bg-strong, var(--bt-glass-strong));
+  backdrop-filter: var(--bt-glass-pop-blur);
+  -webkit-backdrop-filter: var(--bt-glass-pop-blur);
+  border-radius: 12px;
 }
 .bt-overlay-foot {
   display: flex;
   justify-content: flex-end;
-  padding: 0 10px 10px;
+  padding: 4px 10px 10px;
 }

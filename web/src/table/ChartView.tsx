@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
 import {
   IconClose,
@@ -15,7 +15,7 @@ import {
   IconTrash,
   IconUp,
 } from '../components/icons'
-import { Badge, Button, cn, Input } from '../components/ui'
+import { Badge, Button, cn, IconButton, Input, Select } from '../components/ui'
 import {
   CHART_KINDS,
   CHART_METRICS,
@@ -34,7 +34,7 @@ import {
   type ComputedChartResult,
 } from './charts/chartEngine'
 import { cellMatches, cellValue, displayText, primaryField, searchNeedle, viewRecords, visibleFields } from './engine'
-import { IconChart } from './icons'
+import { FieldTypeIcon, IconChart } from './icons'
 import { tableLookup, type TableModel } from './model'
 import { useVirtualList } from './virtual'
 import {
@@ -164,28 +164,19 @@ export default function ChartView({
         <div className="flex items-center gap-1.5 text-[12.5px] text-ink-3">
           <IconChart width={15} height={15} className="text-accent" />
           <span>
-            共 <strong className="tabular text-ink">{records.length}</strong> 条记录
+            <strong className="tabular font-semibold text-ink">{records.length}</strong> 条记录
           </span>
         </div>
         {!readOnly && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {widgets.length === 0 && (
-              <Button
-                size="sm"
-                icon={<IconSparkles width={14} height={14} className="text-accent" />}
-                onClick={handleGenerateStarter}
-              >
-                智能生成仪表盘
-              </Button>
+              <IconButton size="sm" label="智能生成仪表盘" onClick={handleGenerateStarter}>
+                <IconSparkles width={15} height={15} className="text-accent" />
+              </IconButton>
             )}
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<IconPlus width={14} height={14} />}
-              onClick={() => openEditor()}
-            >
-              添加图表卡片
-            </Button>
+            <IconButton size="sm" variant="primary" label="添加图表卡片" onClick={() => openEditor()}>
+              <IconPlus width={15} height={15} />
+            </IconButton>
           </div>
         )}
       </div>
@@ -422,43 +413,30 @@ function ChartCard({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity group-hover:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
           {!readOnly && (
             <>
-              <button
-                type="button"
-                title={(widget.span ?? 6) === 12 ? '切换为半宽 (6列)' : '切换为全宽 (12列)'}
-                aria-label={(widget.span ?? 6) === 12 ? '切换为半宽' : '切换为全宽'}
+              <IconButton
+                size="sm"
+                label={(widget.span ?? 6) === 12 ? '切换为半宽 (6列)' : '切换为全宽 (12列)'}
                 onClick={onToggleSpan}
-                className="hidden size-7 place-items-center rounded-md text-ink-3 hover:bg-hover hover:text-ink md:grid"
+                className="max-md:hidden"
               >
                 {(widget.span ?? 6) === 12 ? (
                   <IconStandardWidth width={14} height={14} />
                 ) : (
                   <IconFullWidth width={14} height={14} />
                 )}
-              </button>
-              <button
-                type="button"
-                title="编辑图表"
-                aria-label="编辑图表"
-                onClick={onEdit}
-                className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
-              >
+              </IconButton>
+              <IconButton size="sm" label="编辑图表" onClick={onEdit}>
                 <IconEdit width={13.5} height={13.5} />
-              </button>
+              </IconButton>
             </>
           )}
           {(!readOnly || widget.kind !== 'kpi') && (
-            <button
-              type="button"
-              title="更多操作"
-              aria-label="图表更多操作"
-              onClick={(e) => openCardMenu(e.currentTarget)}
-              className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
-            >
+            <IconButton size="sm" label="图表更多操作" onClick={(e) => openCardMenu(e.currentTarget)}>
               <IconMore width={14} height={14} />
-            </button>
+            </IconButton>
           )}
         </div>
       </div>
@@ -903,31 +881,37 @@ function DrillDownDrawer({
   )
   const vList = useVirtualList<HTMLDivElement>(matched.length, 84, 8)
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (document.querySelector('[data-floating-open="1"], .bt-sheet')) return
+      e.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   return (
     <div
-      data-modal
-      className="fixed inset-0 z-[190] flex animate-fade justify-end bg-scrim"
+      data-drill-drawer
+      className="fixed inset-0 z-[195] flex animate-fade justify-end bg-scrim p-0 sm:p-2"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={drill.title}
-        className="flex h-full w-full max-w-[480px] flex-col border-l border-line-subtle bg-overlay shadow-modal"
+        className="flex h-full w-full max-w-[480px] flex-col overflow-hidden border border-line-subtle bg-overlay shadow-modal sm:rounded-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line-subtle px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-line-subtle bg-surface/80 px-5 py-3.5 backdrop-blur-md">
           <div className="min-w-0 flex-1">
             <h3 className="m-0 truncate text-[15px] font-semibold text-ink">{drill.title}</h3>
             <div className="mt-0.5 text-[12px] text-ink-3">{drill.subtitle}</div>
           </div>
-          <button
-            type="button"
-            aria-label="关闭明细抽屉"
-            onClick={onClose}
-            className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
-          >
+          <IconButton size="sm" label="关闭明细抽屉" onClick={onClose}>
             <IconClose width={15} height={15} />
-          </button>
+          </IconButton>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -1112,16 +1096,17 @@ function ChartConfigModal({
           </div>
           <div>
             <label className="mb-1 block text-[12px] font-medium text-ink-2">卡片栅格宽度</label>
-            <select
-              className="bt-input h-9 w-full"
-              value={draft.span ?? 6}
-              onChange={(e) => patch({ span: Number(e.target.value) as 3 | 4 | 6 | 12 })}
-            >
-              <option value={3}>1/4 宽 (3 列)</option>
-              <option value={4}>1/3 宽 (4 列)</option>
-              <option value={6}>半宽 (6 列)</option>
-              <option value={12}>全宽 (12 列)</option>
-            </select>
+            <Select
+              aria-label="卡片栅格宽度"
+              value={String(draft.span ?? 6)}
+              options={[
+                { value: '3', label: '1/4 宽 (3 列)' },
+                { value: '4', label: '1/3 宽 (4 列)' },
+                { value: '6', label: '半宽 (6 列)' },
+                { value: '12', label: '全宽 (12 列)' },
+              ]}
+              onChange={(v) => patch({ span: Number(v) as 3 | 4 | 6 | 12 })}
+            />
           </div>
         </div>
 
@@ -1130,108 +1115,97 @@ function ChartConfigModal({
           {draft.kind !== 'kpi' && (
             <div>
               <label className="mb-1 block text-[12px] font-medium text-ink-2">分组维度字段 (X 轴 / 扇区)</label>
-              <select
-                className="bt-input h-9 w-full"
+              <Select
+                aria-label="分组维度字段"
                 value={draft.group_field ?? ''}
-                onChange={(e) => patch({ group_field: e.target.value || undefined })}
-              >
-                {table.fields.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+                options={table.fields.map((f) => ({
+                  value: f.id,
+                  label: f.name,
+                  icon: <FieldTypeIcon type={f.type} size={13} />,
+                }))}
+                onChange={(v) => patch({ group_field: v || undefined })}
+              />
             </div>
           )}
 
           {draft.kind !== 'kpi' && isDateField(groupField) && (
             <div>
               <label className="mb-1 block text-[12px] font-medium text-ink-2">日期聚合粒度</label>
-              <select
-                className="bt-input h-9 w-full"
+              <Select<ChartDateBucket>
+                aria-label="日期聚合粒度"
                 value={draft.date_bucket ?? 'month'}
-                onChange={(e) => patch({ date_bucket: e.target.value as ChartDateBucket })}
-              >
-                {DATE_BUCKETS.map((b) => (
-                  <option key={b.bucket} value={b.bucket}>
-                    {b.label}
-                  </option>
-                ))}
-              </select>
+                options={DATE_BUCKETS.map((b) => ({ value: b.bucket, label: b.label }))}
+                onChange={(v) => patch({ date_bucket: v })}
+              />
             </div>
           )}
 
           {draft.kind === 'stacked_bar' && (
             <div>
               <label className="mb-1 block text-[12px] font-medium text-ink-2">堆叠拆分字段 (Series)</label>
-              <select
-                className="bt-input h-9 w-full"
+              <Select
+                aria-label="堆叠拆分字段"
                 value={draft.series_field ?? ''}
-                onChange={(e) => patch({ series_field: e.target.value || undefined })}
-              >
-                <option value="">不拆分</option>
-                {table.fields
-                  .filter((f) => f.id !== draft.group_field)
-                  .map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-              </select>
+                options={[
+                  { value: '', label: '不拆分' },
+                  ...table.fields
+                    .filter((f) => f.id !== draft.group_field)
+                    .map((f) => ({
+                      value: f.id,
+                      label: f.name,
+                      icon: <FieldTypeIcon type={f.type} size={13} />,
+                    })),
+                ]}
+                onChange={(v) => patch({ series_field: v || undefined })}
+              />
             </div>
           )}
 
           <div>
             <label className="mb-1 block text-[12px] font-medium text-ink-2">汇总指标 (Y 轴 / 数值)</label>
-            <select
-              className="bt-input h-9 w-full"
+            <Select<ChartMetric>
+              aria-label="汇总指标"
               value={draft.metric}
-              onChange={(e) => handleMetricChange(e.target.value as ChartMetric)}
-            >
-              {CHART_METRICS.map((m) => (
-                <option
-                  key={m.metric}
-                  value={m.metric}
-                  disabled={
-                    (m.needsField === 'numeric' && numericFields.length === 0) ||
-                    (m.needsField === 'checkbox' && checkboxFields.length === 0)
-                  }
-                >
-                  {m.label}
-                </option>
-              ))}
-            </select>
+              options={CHART_METRICS.map((m) => ({
+                value: m.metric,
+                label: m.label,
+                disabled:
+                  (m.needsField === 'numeric' && numericFields.length === 0) ||
+                  (m.needsField === 'checkbox' && checkboxFields.length === 0),
+              }))}
+              onChange={handleMetricChange}
+            />
           </div>
 
           {metricMeta.needsField !== 'none' && (
             <div>
               <label className="mb-1 block text-[12px] font-medium text-ink-2">汇总目标字段</label>
-              <select
-                className="bt-input h-9 w-full"
+              <Select
+                aria-label="汇总目标字段"
                 value={draft.value_field ?? ''}
-                onChange={(e) => patch({ value_field: e.target.value || undefined })}
-              >
-                {(metricMeta.needsField === 'numeric' ? numericFields : checkboxFields).map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+                options={(metricMeta.needsField === 'numeric' ? numericFields : checkboxFields).map((f) => ({
+                  value: f.id,
+                  label: f.name,
+                  icon: <FieldTypeIcon type={f.type} size={13} />,
+                }))}
+                onChange={(v) => patch({ value_field: v || undefined })}
+              />
             </div>
           )}
 
           {draft.kind !== 'kpi' && (
             <div>
               <label className="mb-1 block text-[12px] font-medium text-ink-2">排序方式</label>
-              <select
-                className="bt-input h-9 w-full"
+              <Select
+                aria-label="排序方式"
                 value={draft.sort_by ?? 'field'}
-                onChange={(e) => patch({ sort_by: e.target.value as ChartWidget['sort_by'] })}
-              >
-                <option value="field">按字段选项 / 时间自然顺序</option>
-                <option value="value_desc">按指标值从高到低</option>
-                <option value="value_asc">按指标值从低到高</option>
-              </select>
+                options={[
+                  { value: 'field', label: '按字段自然顺序' },
+                  { value: 'value_desc', label: '按指标值从高到低' },
+                  { value: 'value_asc', label: '按指标值从低到高' },
+                ]}
+                onChange={(v) => patch({ sort_by: v as ChartWidget['sort_by'] })}
+              />
             </div>
           )}
 
@@ -1243,6 +1217,7 @@ function ChartConfigModal({
                   <button
                     key={hex}
                     type="button"
+                    aria-label={`强调色 ${idx + 1}`}
                     onClick={() => patch({ color: idx })}
                     className={cn(
                       'size-5 cursor-pointer rounded-full border border-black/10 transition-transform',

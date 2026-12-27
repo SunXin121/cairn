@@ -1,7 +1,7 @@
-// Pure React 19 Slash Command Menu (`/`) with 7 structured command groups, instant fuzzy
-// search (Chinese label + English keywords), keyboard navigation, and @floating-ui/dom placement.
+// Pure React 19 Slash Command Menu (`/`) — Tactile frosted-glass floating instrument (`z-50`).
+// Clean single-row layout (crisp icon tile + short command title + subtle shortcut/tag) with
+// strict viewport & sticky-header clamping so typing `/` near screen edges NEVER clips or occludes.
 
-import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import type { Ctx } from '@milkdown/ctx'
 import { commandsCtx } from '@milkdown/core'
 import { insertTableCommand } from '@milkdown/preset-gfm'
@@ -29,7 +29,7 @@ interface SlashItem {
   id: string
   group: string
   label: string
-  desc: string
+  tag: string
   keywords: string[]
   svg: string
   run: (helpers: {
@@ -46,10 +46,10 @@ const SLASH_ITEMS: SlashItem[] = [
   // 1. 基础排版
   {
     id: 'paragraph',
-    group: '基础排版',
+    group: '排版',
     label: '正文段落',
-    desc: '普通文本段落',
-    keywords: ['text', 'p', 'paragraph', 'zhengwen'],
+    tag: 'P',
+    keywords: ['text', 'p', 'paragraph', 'zhengwen', '普通文本'],
     svg: iconPath('<path d="M4 7h16M4 12h16M4 17h10"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -58,10 +58,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'h1',
-    group: '基础排版',
+    group: '排版',
     label: '一级标题',
-    desc: '# 大章节标题',
-    keywords: ['h1', 'heading1', 'title', 'biaoti'],
+    tag: '#',
+    keywords: ['h1', 'heading1', 'title', 'biaoti', '大章节'],
     svg: iconPath('<path d="M4 6v12M12 6v12M4 12h8M17 10l2-2v10"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -70,10 +70,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'h2',
-    group: '基础排版',
+    group: '排版',
     label: '二级标题',
-    desc: '## 中章节标题',
-    keywords: ['h2', 'heading2', 'subtitle', 'biaoti'],
+    tag: '##',
+    keywords: ['h2', 'heading2', 'subtitle', 'biaoti', '中章节'],
     svg: iconPath('<path d="M4 6v12M12 6v12M4 12h8M16 10a2.5 2.5 0 015 0c0 2-5 4-5 8h5"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -82,10 +82,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'h3',
-    group: '基础排版',
+    group: '排版',
     label: '三级标题',
-    desc: '### 小节标题',
-    keywords: ['h3', 'heading3', 'biaoti'],
+    tag: '###',
+    keywords: ['h3', 'heading3', 'biaoti', '小节'],
     svg: iconPath('<path d="M4 6v12M12 6v12M4 12h8M16 8h5l-2.5 4a2.5 2.5 0 110 5H16"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -94,10 +94,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'quote',
-    group: '基础排版',
+    group: '排版',
     label: '引用块',
-    desc: '> 引用文字或摘录',
-    keywords: ['quote', 'blockquote', 'yinyong'],
+    tag: '>',
+    keywords: ['quote', 'blockquote', 'yinyong', '摘录'],
     svg: iconPath('<path d="M6 8h4v4H7l-1 4M14 8h4v4h-3l-1 4"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -106,9 +106,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'hr',
-    group: '基础排版',
+    group: '排版',
     label: '分割线',
-    desc: '--- 水平分隔线',
+    tag: '---',
     keywords: ['hr', 'divider', 'line', 'fengexian'],
     svg: iconPath('<path d="M3 12h18"/>'),
     run: ({ view, clearSlashText }) => {
@@ -124,10 +124,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'gfm-table',
-    group: '基础排版',
-    label: 'Markdown 表格',
-    desc: '插入 3×3 表格',
-    keywords: ['table', 'grid', 'biaoge'],
+    group: '排版',
+    label: '表格',
+    tag: '3×3',
+    keywords: ['table', 'grid', 'biaoge', 'markdown'],
     svg: iconPath('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16M15 4v16"/>'),
     run: ({ view, ctx, clearSlashText }) => {
       clearSlashText()
@@ -136,12 +136,12 @@ const SLASH_ITEMS: SlashItem[] = [
     },
   },
 
-  // 2. 列表与待办
+  // 2. 列表
   {
     id: 'bullet',
-    group: '列表与待办',
+    group: '列表',
     label: '无序列表',
-    desc: '- 项目符号列表',
+    tag: '-',
     keywords: ['ul', 'bullet', 'list', 'liebiao'],
     svg: iconPath('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="5" cy="6" r="1.2"/><circle cx="5" cy="12" r="1.2"/><circle cx="5" cy="18" r="1.2"/>'),
     run: ({ view, clearSlashText }) => {
@@ -151,9 +151,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'ordered',
-    group: '列表与待办',
+    group: '列表',
     label: '有序列表',
-    desc: '1. 编号列表',
+    tag: '1.',
     keywords: ['ol', 'ordered', 'number', 'liebiao'],
     svg: iconPath('<path d="M10 6h10M10 12h10M10 18h10M4 6h2v4M4 14h3l-3 4h3"/>'),
     run: ({ view, clearSlashText }) => {
@@ -163,9 +163,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'task',
-    group: '列表与待办',
-    label: '任务待办列表',
-    desc: '- [ ] 可勾选待办事项',
+    group: '列表',
+    label: '待办清单',
+    tag: '[]',
     keywords: ['todo', 'task', 'checkbox', 'daiban'],
     svg: iconPath('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/>'),
     run: ({ view, clearSlashText }) => {
@@ -174,13 +174,13 @@ const SLASH_ITEMS: SlashItem[] = [
     },
   },
 
-  // 3. 提示与折叠块
+  // 3. 提示与折叠
   {
     id: 'callout-info',
-    group: '提示与折叠块',
-    label: '信息提示块',
-    desc: '> [!INFO] 说明与备注',
-    keywords: ['info', 'note', 'callout', 'tishi'],
+    group: '提示',
+    label: '信息提示',
+    tag: 'INFO',
+    keywords: ['info', 'note', 'callout', 'tishi', '备注'],
     svg: iconPath('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -189,10 +189,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-warn',
-    group: '提示与折叠块',
-    label: '警告提示块',
-    desc: '> [!WARNING] 注意事项',
-    keywords: ['warn', 'warning', 'callout', 'jinggao'],
+    group: '提示',
+    label: '警告提示',
+    tag: 'WARN',
+    keywords: ['warn', 'warning', 'callout', 'jinggao', '注意'],
     svg: iconPath('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -201,10 +201,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-success',
-    group: '提示与折叠块',
-    label: '成功提示块',
-    desc: '> [!SUCCESS] 建议与技巧',
-    keywords: ['success', 'tip', 'callout', 'chenggong'],
+    group: '提示',
+    label: '成功提示',
+    tag: 'TIP',
+    keywords: ['success', 'tip', 'callout', 'chenggong', '技巧'],
     svg: iconPath('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -213,10 +213,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-error',
-    group: '提示与折叠块',
-    label: '危险提示块',
-    desc: '> [!ERROR] 错误与高危警示',
-    keywords: ['error', 'danger', 'callout', 'cuowu'],
+    group: '提示',
+    label: '危险警示',
+    tag: 'ERR',
+    keywords: ['error', 'danger', 'callout', 'cuowu', '错误'],
     svg: iconPath('<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -225,9 +225,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'callout-fold',
-    group: '提示与折叠块',
-    label: '可折叠块',
-    desc: '> [!FOLD]- 点击展开/收起内容',
+    group: '提示',
+    label: '折叠块',
+    tag: 'FOLD',
     keywords: ['fold', 'details', 'collapse', 'toggle', 'zhedie'],
     svg: iconPath('<path d="M4 6h16M4 12h10M4 18h10"/><path d="M17 14l2 2 2-2"/>'),
     run: ({ view, clearSlashText }) => {
@@ -252,10 +252,10 @@ const SLASH_ITEMS: SlashItem[] = [
   // 4. 代码与公式
   {
     id: 'code-block',
-    group: '代码与公式',
+    group: '代码与图表',
     label: '代码块',
-    desc: '``` 语法高亮代码编辑器',
-    keywords: ['code', 'pre', 'daima'],
+    tag: '```',
+    keywords: ['code', 'pre', 'daima', '语法高亮'],
     svg: iconPath('<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
     run: ({ view, clearSlashText }) => {
       const { blockStart, blockEnd } = clearSlashText()
@@ -264,9 +264,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'math-block',
-    group: '代码与公式',
-    label: '数学公式块',
-    desc: '$$ LaTeX 独立数学公式',
+    group: '代码与图表',
+    label: '数学公式',
+    tag: '$$',
     keywords: ['math', 'latex', 'katex', 'formula', 'gongshi'],
     svg: iconPath('<path d="M5 5h14M5 5l7 7-7 7h14"/>'),
     run: ({ view, clearSlashText }) => {
@@ -274,14 +274,12 @@ const SLASH_ITEMS: SlashItem[] = [
       insertCodeBlockInView(view, 'LaTeX', 'E = mc^2', { openEditor: true, replaceFrom: blockStart, replaceTo: blockEnd })
     },
   },
-
-  // 5. 绘图 (Mermaid / Excalidraw / draw.io)
   {
     id: 'mermaid',
-    group: '绘图',
+    group: '代码与图表',
     label: 'Mermaid 图表',
-    desc: '文本驱动流程图 / 时序图 / 架构图',
-    keywords: ['mermaid', 'diagram', 'flowchart', 'sequence', 'tubiao'],
+    tag: 'MMD',
+    keywords: ['mermaid', 'diagram', 'flowchart', 'sequence', 'tubiao', '流程图', '时序图'],
     svg: iconPath('<rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/><path d="M6.5 8v4h11v4"/>'),
     run: ({ view, clearSlashText }) => {
       const { blockStart, blockEnd } = clearSlashText()
@@ -294,10 +292,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'excalidraw',
-    group: '绘图',
-    label: 'Excalidraw 手绘画板',
-    desc: '自由白板草图与架构涂鸦',
-    keywords: ['excalidraw', 'board', 'whiteboard', 'draw', 'huaban'],
+    group: '代码与图表',
+    label: 'Excalidraw 画板',
+    tag: 'BOARD',
+    keywords: ['excalidraw', 'board', 'whiteboard', 'draw', 'huaban', '手绘', '白板'],
     svg: iconPath('<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/>'),
     run: ({ view, clearSlashText, onOpenDrawing }) => {
       const { blockStart, blockEnd } = clearSlashText()
@@ -308,10 +306,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'drawio',
-    group: '绘图',
-    label: 'draw.io 专业流程图',
-    desc: '工业级流程图 / UML / 网络拓扑图',
-    keywords: ['drawio', 'diagrams', 'uml', 'flowchart', 'liuchengtu'],
+    group: '代码与图表',
+    label: 'draw.io 流程图',
+    tag: 'UML',
+    keywords: ['drawio', 'diagrams', 'uml', 'flowchart', 'liuchengtu', '架构图'],
     svg: iconPath('<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><path d="M9 6h6M18 9v6"/>'),
     run: ({ view, clearSlashText, onOpenDrawing }) => {
       const { blockStart, blockEnd } = clearSlashText()
@@ -321,13 +319,13 @@ const SLASH_ITEMS: SlashItem[] = [
     },
   },
 
-  // 6. 关联与数据
+  // 5. 关联与媒体
   {
     id: 'doc-link',
-    group: '关联与数据',
-    label: '关联文档双链 [[',
-    desc: '引用或新建知识库文档 / 表格',
-    keywords: ['link', 'doc', 'wiki', 'backlink', 'shuanglian'],
+    group: '关联与媒体',
+    label: '文档双链',
+    tag: '[[',
+    keywords: ['link', 'doc', 'wiki', 'backlink', 'shuanglian', '引用'],
     svg: iconPath('<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M10.5 15.5l3-3M11 12.5h2.5V15"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -336,9 +334,9 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'bitable-embed',
-    group: '关联与数据',
+    group: '关联与媒体',
     label: '嵌入多维表格',
-    desc: '将多维表格视图实时嵌入当前文档',
+    tag: 'DB',
     keywords: ['bitable', 'database', 'embed', 'duoweibiaoge'],
     svg: iconPath('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>'),
     run: ({ view, clearSlashText }) => {
@@ -353,13 +351,11 @@ const SLASH_ITEMS: SlashItem[] = [
         .catch(() => {})
     },
   },
-
-  // 7. 媒体与附件
   {
     id: 'image',
-    group: '媒体与附件',
+    group: '关联与媒体',
     label: '图片',
-    desc: '上传本地图片或粘贴远程图片 URL',
+    tag: 'IMG',
     keywords: ['image', 'img', 'photo', 'picture', 'tupian'],
     svg: iconPath('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>'),
     run: ({ view, clearSlashText }) => {
@@ -379,10 +375,10 @@ const SLASH_ITEMS: SlashItem[] = [
   },
   {
     id: 'attachment',
-    group: '媒体与附件',
-    label: '文件与音视频附件',
-    desc: '上传 PDF / 音频 / 视频 / 任意文件卡片',
-    keywords: ['file', 'attachment', 'pdf', 'video', 'audio', 'fujian'],
+    group: '关联与媒体',
+    label: '音视频与文件',
+    tag: 'MEDIA',
+    keywords: ['file', 'attachment', 'pdf', 'video', 'audio', 'fujian', '音频', '视频', '附件'],
     svg: iconPath('<path d="M20 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/>'),
     run: ({ view, clearSlashText }) => {
       clearSlashText()
@@ -391,8 +387,8 @@ const SLASH_ITEMS: SlashItem[] = [
   },
 ]
 
-export function detectSlashTrigger(view: EditorView): SlashTriggerState | null {
-  if (!view.editable) return null
+export function detectSlashTrigger(view: EditorView | null | undefined): SlashTriggerState | null {
+  if (!view || view.isDestroyed || !view.editable || !view.state?.selection) return null
   const { selection } = view.state
   if (!selection.empty) return null
   const { $from } = selection
@@ -407,11 +403,15 @@ export function detectSlashTrigger(view: EditorView): SlashTriggerState | null {
   const m = /^\/([^\s/]{0,24})$/.exec(textBefore)
   if (!m) return null
   const slashPos = $from.start()
-  const coords = view.coordsAtPos(slashPos)
-  return {
-    slashPos,
-    query: m[1],
-    rect: { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
+  try {
+    const coords = view.coordsAtPos(slashPos)
+    return {
+      slashPos,
+      query: m[1],
+      rect: { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
+    }
+  } catch {
+    return null
   }
 }
 
@@ -430,7 +430,7 @@ export default function SlashMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
   const [activeIndex, setActiveIndex] = useState(0)
-  const [pos, setPos] = useState<{ x: number; y: number }>({ x: -9999, y: -9999 })
+  const [layout, setLayout] = useState<{ x: number; y: number; maxH: number; originTop: boolean } | null>(null)
 
   const filtered = useMemo(() => {
     if (!trigger) return []
@@ -440,7 +440,7 @@ export default function SlashMenu({
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q) ||
-        item.desc.toLowerCase().includes(q) ||
+        item.tag.toLowerCase().includes(q) ||
         item.keywords.some((k) => k.includes(q)),
     )
   }, [trigger])
@@ -449,28 +449,71 @@ export default function SlashMenu({
     setActiveIndex(0)
   }, [trigger?.query])
 
-  useLayoutEffect(() => {
+  const updatePosition = useCallback(() => {
     const el = menuRef.current
-    if (!trigger || !el) return
-    const virtualEl = {
-      getBoundingClientRect: () => ({
-        x: trigger.rect.left,
-        y: trigger.rect.top,
-        left: trigger.rect.left,
-        right: trigger.rect.right,
-        top: trigger.rect.top,
-        bottom: trigger.rect.bottom,
-        width: Math.max(2, trigger.rect.right - trigger.rect.left),
-        height: Math.max(18, trigger.rect.bottom - trigger.rect.top),
-      }),
+    if (!trigger || !el) {
+      setLayout(null)
+      return
     }
-    computePosition(virtualEl, el, {
-      placement: 'bottom-start',
-      middleware: [offset(6), flip({ padding: 12 }), shift({ padding: 12 })],
-    }).then(({ x, y }) => {
-      setPos({ x, y })
-    })
-  }, [trigger, filtered.length])
+    let anchor = trigger.rect
+    if (view && !view.isDestroyed) {
+      try {
+        const live = view.coordsAtPos(Math.min(trigger.slashPos, view.state.doc.content.size))
+        anchor = { left: live.left, right: live.right, top: live.top, bottom: live.bottom }
+      } catch {
+        /* keep trigger.rect */
+      }
+    }
+
+    const menuW = el.offsetWidth || 256
+    const dialogScope = view?.dom.closest('[data-modal], .bt-sheet, [role="dialog"]')
+    const paneScope = dialogScope ?? view?.dom.closest('[data-split-primary], [data-split-secondary], .share-shell') ?? document
+    const headerEl = paneScope.querySelector('header, .bt-sheet-head')
+    const headerBottom = headerEl ? Math.max(0, headerEl.getBoundingClientRect().bottom) : 0
+    const minY = Math.max(10, headerBottom + 8)
+    const bottomLimit = window.innerHeight - 12
+
+    const availBelow = bottomLimit - (anchor.bottom + 6)
+    const availAbove = anchor.top - 6 - minY
+    const naturalH = Math.min(360, el.scrollHeight || 340)
+
+    const placeAbove = availBelow < Math.min(200, naturalH) && availAbove > availBelow
+    const maxH = Math.max(140, Math.min(368, placeAbove ? availAbove : availBelow))
+    const renderedH = Math.min(naturalH, maxH)
+
+    const rawY = placeAbove ? anchor.top - 6 - renderedH : anchor.bottom + 6
+    const y = Math.round(Math.min(Math.max(minY, rawY), Math.max(minY, bottomLimit - renderedH)))
+    const x = Math.round(Math.min(Math.max(10, anchor.left), Math.max(10, window.innerWidth - menuW - 10)))
+
+    setLayout((prev) =>
+      prev && prev.x === x && prev.y === y && prev.maxH === maxH && prev.originTop === !placeAbove
+        ? prev
+        : { x, y, maxH, originTop: !placeAbove },
+    )
+  }, [trigger, view])
+
+  useLayoutEffect(() => {
+    updatePosition()
+  }, [updatePosition, filtered.length])
+
+  useEffect(() => {
+    if (!trigger) return
+    let raf = 0
+    const onScrollOrResize = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        updatePosition()
+      })
+    }
+    window.addEventListener('scroll', onScrollOrResize, { capture: true, passive: true })
+    window.addEventListener('resize', onScrollOrResize, { passive: true })
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [trigger, updatePosition])
 
   useEffect(() => {
     const el = menuRef.current?.querySelector<HTMLElement>(`[data-slash-idx="${activeIndex}"]`)
@@ -555,16 +598,30 @@ export default function SlashMenu({
       ref={menuRef}
       role="listbox"
       aria-label="斜杠插入命令菜单"
-      style={{ left: pos.x, top: pos.y }}
-      className="fixed z-[220] max-h-[min(420px,62vh)] w-[296px] overflow-y-auto overscroll-contain rounded-xl border border-line bg-overlay p-1.5 shadow-pop animate-pop"
+      data-floating-open={layout ? '1' : undefined}
+      style={{
+        left: layout ? layout.x : -9999,
+        top: layout ? layout.y : -9999,
+        maxHeight: layout ? layout.maxH : 360,
+        visibility: layout ? 'visible' : 'hidden',
+        transformOrigin: layout?.originTop ? 'top left' : 'bottom left',
+      }}
+      className={cn(
+        'fixed z-[220] w-[252px] overflow-y-auto overscroll-contain rounded-2xl p-1.5',
+        'border border-(--glass-border,var(--border-default))',
+        'bg-(--glass-bg-strong,color-mix(in_oklab,var(--bg-overlay)_86%,transparent))',
+        'backdrop-blur-xl backdrop-saturate-180',
+        'shadow-[inset_0_1px_0_var(--glass-highlight,rgba(255,255,255,0.14)),var(--shadow-pop)]',
+        layout && 'animate-pop',
+      )}
       onMouseDown={(e) => e.preventDefault()}
     >
       {groups.length === 0 ? (
-        <div className="px-3 py-4 text-center text-[12.5px] text-ink-3">没有匹配的插入命令</div>
+        <div className="px-3 py-3.5 text-center text-[12px] text-ink-3">无匹配命令</div>
       ) : (
         groups.map((g, gi) => (
           <div key={g.name} className={cn(gi > 0 && 'mt-1 border-t border-line-subtle pt-1')}>
-            <div className="px-2.5 py-1 text-[11px] font-semibold tracking-wide text-ink-4">{g.name}</div>
+            <div className="px-2 py-0.5 text-[10.5px] font-semibold tracking-wider text-ink-4 uppercase">{g.name}</div>
             {g.entries.map(({ item, flatIndex }) => {
               const active = flatIndex === activeIndex
               return (
@@ -577,27 +634,33 @@ export default function SlashMenu({
                   onMouseEnter={() => setActiveIndex(flatIndex)}
                   onClick={() => executeItem(item)}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors',
-                    active ? 'bg-active text-ink' : 'text-ink-2 hover:bg-hover',
+                    'flex h-8.5 w-full items-center gap-2.5 rounded-xl px-2 text-left transition-colors duration-(--dur-fast)',
+                    active ? 'bg-active text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
                   )}
                 >
-                  <span className="grid size-7 shrink-0 place-items-center rounded-md border border-line-subtle bg-surface text-ink-2">
+                  <span
+                    className={cn(
+                      'grid size-6.5 shrink-0 place-items-center rounded-lg border transition-colors duration-(--dur-fast)',
+                      active
+                        ? 'border-accent/25 bg-accent-soft text-accent'
+                        : 'border-line-subtle bg-surface/80 text-ink-3',
+                    )}
+                  >
                     <svg
                       viewBox="0 0 24 24"
-                      width="15"
-                      height="15"
+                      width="14"
+                      height="14"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.8"
+                      strokeWidth="1.85"
                       strokeLinecap="round"
                       strokeLinejoin="round"
+                      aria-hidden="true"
                       dangerouslySetInnerHTML={{ __html: item.svg }}
                     />
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium text-ink">{item.label}</span>
-                    <span className="block truncate text-[11px] text-ink-3">{item.desc}</span>
-                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{item.label}</span>
+                  <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-4">{item.tag}</span>
                 </button>
               )
             })}

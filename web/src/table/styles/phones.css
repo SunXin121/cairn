@@ -24,35 +24,47 @@
   color: var(--c-text-3);
 }
 
-/* ---------- phones ---------- */
+/* ---------- Responsive & Mobile Touch Layout (zero badge/focus clipping) ---------- */
 @media (max-width: 767px) {
   .bt-mobile-cards-toggle {
     display: inline-flex;
   }
-  .bt-tabs,
-  .bt-toolbar {
-    padding-left: 10px;
-    padding-right: 10px;
+  .bt-chrome {
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 10px 5px;
   }
-  .bt-tool-label {
-    display: none;
+  .bt-tabs {
+    flex: 1 1 100%;
+    padding: 3px 2px;
+  }
+  .bt-toolbar {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    padding: 5px 2px 3px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .bt-search input {
-    width: 96px;
+    width: 104px;
     font-size: 16px;
   }
-  .bt-tool.on .bt-tool-label {
-    display: inline;
-  }
-  .bt-tool {
-    height: 34px;
-    padding: 0 9px;
-  }
   .bt-btn-add {
-    height: 34px;
+    height: 32px;
+    padding: 0 11px;
+  }
+  .bt-sheet-backdrop.mode-drawer {
+    padding: 0;
   }
   .bt-sheet {
     width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .bt-sheet-hero-input,
+  .bt-sheet-hero-static {
+    font-size: 22px;
   }
   .bt-sheet-field {
     grid-template-columns: minmax(0, 1fr);
@@ -62,15 +74,15 @@
     height: 26px;
   }
   .bt-sheet-body {
-    padding: 14px 16px calc(32px + var(--safe-b));
+    padding: 16px 16px calc(32px + var(--safe-b));
   }
   .bt-input {
-    height: 40px;
-    font-size: 16px; /* no zoom-on-focus in iOS Safari */
+    height: 38px;
+    font-size: 16px; /* prevents zoom-on-focus in iOS Safari */
   }
   .bt-input.sm {
-    height: 36px;
-    font-size: 15px;
+    height: 34px;
+    font-size: 14px;
   }
   .bt-cond {
     flex-wrap: wrap;
@@ -79,18 +91,14 @@
     padding-left: 0;
     flex-wrap: wrap;
   }
-  .bt-kanban-empty select {
-    width: 100%;
-  }
   .bt-cond-conj {
-    flex-basis: 36px;
+    flex-basis: 44px;
   }
-  .bt-cond > select,
-  .bt-cond > input {
-    flex: 1 1 40%;
+  .bt-cond-field {
+    flex: 1 1 45%;
   }
   .bt-cond .bt-cond-op {
-    flex: 1 1 30%;
+    flex: 1 1 35%;
   }
   .bt-cond .bt-cond-value {
     flex: 1 1 100%;
@@ -110,23 +118,20 @@
     overflow-x: auto;
     padding-left: 10px;
   }
-  .bt-lightbox-stage {
-    padding: 8px 12px 24px;
-  }
 }
 
-/* type-to-edit box over a grid cell (frozen columns, IME input) */
+/* Type-to-edit box over a grid cell (frozen columns, IME input) */
 .bt-type-editor {
   position: fixed;
   z-index: 60;
   display: none;
   margin: 0;
-  padding: 8px 9px;
+  padding: 8px 10px;
   border: 2px solid var(--bt-blue);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--c-panel);
   color: var(--c-text);
-  box-shadow: var(--shadow-pop);
+  box-shadow: var(--bt-shadow-float);
   font: inherit;
   font-size: 13px;
   line-height: 1.4;
@@ -137,7 +142,8 @@
 .bt-overlay-number {
   width: 100%;
   min-width: 120px;
-  height: 26px;
+  height: 28px;
+  padding: 0 8px;
   border: 0;
   background: transparent;
   color: var(--c-text);

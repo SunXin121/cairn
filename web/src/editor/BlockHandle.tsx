@@ -1,13 +1,14 @@
-// Pure React 19 Left-Gutter Block Action & Drag-to-Reorder Handle (`+` & `⋮⋮`).
-// Uses O(1) coordinate hit-testing (`view.posAtCoords` / `document.elementFromPoint`) instead of
-// looping over `0 .. doc.childCount` with `getBoundingClientRect()` on every mousemove frame,
-// preserving 60fps pointer responsiveness and `content-visibility: auto` on 10,000-block docs.
+// Pure React 19 Left-Gutter Block Action & Drag-to-Reorder Handle (`+` & `⋮⋮`, `z-30`).
+// Uses O(1) coordinate hit-testing (`view.posAtCoords` / `document.elementFromPoint`) with
+// smooth magnetic `translate3d` glide and strict >= 8px gutter clearance so it NEVER overlaps
+// list bullets, task checkboxes, or adjacent click targets.
 
 import { NodeSelection, TextSelection } from '@milkdown/prose/state'
 import type { EditorView } from '@milkdown/prose/view'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { copyText, openMenu } from '../components/dialog'
-import { IconGrip, IconPlus } from '../components/icons'
+import { IconCopy, IconCopyPlus, IconGrip, IconPlus, IconRefresh, IconTrash } from '../components/icons'
+import { cn } from '../components/ui'
 import { openTurnIntoMenu } from './blockConversions'
 import { deleteBlockAt } from './previewBlocks'
 
@@ -38,7 +39,7 @@ function hitTestTopBlockAtY(
   if (doc.childCount === 0) return null
 
   const probeX = Math.min(
-    Math.max(containerRect.left + 32, (containerRect.left + containerRect.right) * 0.5),
+    Math.max(containerRect.left + 36, (containerRect.left + containerRect.right) * 0.5),
     Math.max(containerRect.left + 8, containerRect.right - 24),
   )
 
@@ -111,6 +112,14 @@ function hitTestTopBlockAtY(
   }
 }
 
+function firstLineTopOffset(dom: HTMLElement): number {
+  const tag = dom.tagName
+  if (tag === 'H1') return 8
+  if (tag === 'H2') return 6
+  if (tag === 'H3') return 4
+  return 3
+}
+
 export default function BlockHandle({
   view,
   containerRef,
@@ -131,17 +140,31 @@ export default function BlockHandle({
       const containerRect = container.getBoundingClientRect()
       const b = hitTestTopBlockAtY(view, containerRect, clientY)
       if (!b) return null
+
+      // Respect leftmost interactive content (task checkboxes, list bullets, callout borders)
+      let contentLeft = b.rect.left
+      const taskBox = b.dom.querySelector<HTMLElement>('.qj-task-box')
+      if (taskBox) {
+        contentLeft = Math.min(contentLeft, taskBox.getBoundingClientRect().left)
+      }
+
       const clipHost = container.closest('.bt-sheet-body, [data-split-primary], [data-split-secondary], article, main')
       const clipLeft = clipHost ? clipHost.getBoundingClientRect().left : 0
-      const availGutter = b.rect.left - clipLeft
-      const compact = availGutter < 52
-      const offset = compact ? Math.min(22, Math.max(16, availGutter - 3)) : 48
+      const availGutter = contentLeft - clipLeft
+
+      // If gutter is narrower than 30px, hide handle rather than overlapping bullets/checkboxes!
+      if (availGutter < 30) return null
+
+      // Non-compact capsule width is 48px (22 + 2 + 22 + 2px pad); keep >= 8px gap before contentLeft!
+      const compact = availGutter < 60
+      const capsuleW = compact ? 24 : 48
+      const offset = capsuleW + 8
       return {
         index: b.index,
         pos: b.pos,
         endPos: b.endPos,
-        top: b.rect.top - containerRect.top,
-        left: b.rect.left - containerRect.left - offset,
+        top: b.rect.top - containerRect.top + firstLineTopOffset(b.dom),
+        left: contentLeft - containerRect.left - offset,
         compact,
       }
     },
@@ -160,8 +183,8 @@ export default function BlockHandle({
       if (dragSourceRef.current) return
       if (handleWrapRef.current?.contains(e.target as Node)) return
       const rect = container.getBoundingClientRect()
-      if (e.clientX < rect.left - 72 || e.clientX > rect.right + 24) {
-        setHovered((prev) => (prev === null ? null : null))
+      if (e.clientX < rect.left - 80 || e.clientX > rect.right + 24) {
+        setHovered(null)
         return
       }
       if (raf) cancelAnimationFrame(raf)
@@ -240,16 +263,19 @@ export default function BlockHandle({
       btnEl,
       [
         {
-          label: '在下方插入块 (/)',
+          label: '在下方插入块',
+          icon: <IconPlus />,
           onClick: () => insertSlashBelowBlock(targetBlock),
         },
         {
-          label: '转换为…',
+          label: '转换块类型…',
+          icon: <IconRefresh />,
           divider: true,
           onClick: () => openTurnIntoMenu(view, btnEl),
         },
         {
           label: '创建块副本',
+          icon: <IconCopyPlus />,
           onClick: () => {
             const cur = view.state.doc.nodeAt(targetBlock.pos)
             if (!cur) return
@@ -261,6 +287,7 @@ export default function BlockHandle({
         },
         {
           label: '复制内容',
+          icon: <IconCopy />,
           onClick: () => {
             const cur = view.state.doc.nodeAt(targetBlock.pos)
             if (!cur) return
@@ -269,6 +296,7 @@ export default function BlockHandle({
         },
         {
           label: '删除块',
+          icon: <IconTrash />,
           danger: true,
           divider: true,
           onClick: () => {
@@ -280,7 +308,7 @@ export default function BlockHandle({
           },
         },
       ],
-      { align: 'left', width: 164 },
+      { align: 'left', width: 168 },
     )
   }
 
@@ -304,7 +332,6 @@ export default function BlockHandle({
         setDropIndicatorY((before ? b.rect.top : b.rect.bottom) - cRect.top)
         return
       }
-      // Fallback near top/bottom edge of editor
       const pmRect = view.dom.getBoundingClientRect()
       if (ev.clientY <= pmRect.top + 16) {
         dropTargetPosRef.current = 0
@@ -346,41 +373,45 @@ export default function BlockHandle({
 
   return (
     <>
-      {hovered && (
-        <div
-          ref={handleWrapRef}
-          style={{ top: hovered.top + 2, left: hovered.left }}
-          className="absolute z-20 flex items-center gap-0.5 select-none max-md:hidden"
-        >
-          {!hovered.compact && (
-            <button
-              type="button"
-              title="在下方插入块 (/)"
-              aria-label="在下方插入块"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => insertSlashBelowBlock(hovered)}
-              className="grid size-6 place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink"
-            >
-              <IconPlus width={14} height={14} />
-            </button>
-          )}
+      <div
+        ref={handleWrapRef}
+        aria-hidden={!hovered}
+        style={{
+          transform: hovered ? `translate3d(${hovered.left}px, ${hovered.top}px, 0)` : 'translate3d(-9999px, 0, 0)',
+          opacity: hovered ? 1 : 0,
+          pointerEvents: hovered ? 'auto' : 'none',
+        }}
+        className={cn(
+          'absolute top-0 left-0 z-30 flex items-center gap-0.5 rounded-lg p-px select-none max-md:hidden',
+          'transition-[transform,opacity,background-color,box-shadow] duration-150 ease-out',
+          'hover:bg-(--glass-bg,color-mix(in_oklab,var(--bg-surface)_85%,transparent)) hover:shadow-2xs hover:backdrop-blur-md',
+        )}
+      >
+        {hovered && !hovered.compact && (
           <button
             type="button"
-            draggable
-            title={hovered.compact ? '点击插入或转换块 · 拖拽移动块' : '拖拽移动块 · 点击打开块菜单'}
-            aria-label="块操作与拖拽手柄"
-            onDragStart={onDragStart}
-            onClick={(e) => openBlockActions(e.currentTarget)}
-            className={
-              hovered.compact
-                ? 'grid size-5 cursor-grab place-items-center rounded text-ink-4 transition-colors hover:bg-hover hover:text-ink active:cursor-grabbing'
-                : 'grid size-6 cursor-grab place-items-center rounded-md text-ink-4 transition-colors hover:bg-hover hover:text-ink active:cursor-grabbing'
-            }
+            title="在下方插入块 (/)"
+            aria-label="在下方插入块"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => hovered && insertSlashBelowBlock(hovered)}
+            className="grid size-5.5 place-items-center rounded-md text-ink-4 transition-[background-color,color,transform] duration-(--dur-fast) hover:bg-hover hover:text-ink active:scale-90"
           >
-            <IconGrip width={hovered.compact ? 13 : 14} height={hovered.compact ? 13 : 14} />
+            <IconPlus width={13.5} height={13.5} />
           </button>
-        </div>
-      )}
+        )}
+        <button
+          type="button"
+          draggable={Boolean(hovered)}
+          title={hovered?.compact ? '点击块菜单 · 拖拽移动块' : '拖拽移动块 · 点击块菜单'}
+          aria-label="块操作与拖拽手柄"
+          onDragStart={onDragStart}
+          onClick={(e) => openBlockActions(e.currentTarget)}
+          className="grid size-5.5 cursor-grab place-items-center rounded-md text-ink-4 transition-[background-color,color,transform] duration-(--dur-fast) hover:bg-hover hover:text-ink active:scale-92 active:cursor-grabbing"
+        >
+          <IconGrip width={13.5} height={13.5} />
+        </button>
+      </div>
+
       {dropIndicatorY !== null && (
         <div
           style={{ top: dropIndicatorY }}

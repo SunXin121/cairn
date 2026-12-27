@@ -16,8 +16,8 @@ const FULL_WIDTH_KEY = 'qj.fullWidth'
 const LEGACY_APPEARANCE_KEY = 'qj.appearance'
 
 const THEME_COLOR = {
-  light: '#f7f7f5',
-  dark: '#202020',
+  light: '#fafaf8',
+  dark: '#171719',
 } as const
 
 const getMatchMedia = () => (typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : undefined)

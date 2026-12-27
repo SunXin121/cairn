@@ -13,7 +13,7 @@ import {
   IconZoomIn,
   IconZoomOut,
 } from './icons'
-import { cn } from './ui'
+import { cn, IconButton } from './ui'
 
 export interface LightboxItem {
   kind: 'image' | 'svg'
@@ -157,6 +157,9 @@ export function openMediaLightbox(items: LightboxItem[], initialIndex = 0) {
   mount((close) => <MediaLightbox items={items} initialIndex={initialIndex} onClose={close} />)
 }
 
+const HUD_ICON_BTN =
+  'size-8 md:size-8 rounded-full text-white/85 hover:bg-white/16 hover:text-white active:scale-92'
+
 export default function MediaLightbox({
   items,
   initialIndex = 0,
@@ -170,9 +173,6 @@ export default function MediaLightbox({
   const cur = items[idx]
   const isVector = cur?.kind === 'svg' || Boolean(cur?.src && /\.svg(?:[?#]|$)/i.test(cur.src))
 
-  // Default backdrop: vector diagrams (Excalidraw, draw.io, transparent black-line SVGs) start on
-  // a crisp light paper card when they come from drawings; Mermaid dark SVGs follow theme; users
-  // can invert backdrop anytime with 1 click!
   const [lightBackdrop, setLightBackdrop] = useState<boolean>(() => {
     if (cur?.svgMarkup) return !isDark()
     if (isVector) return true
@@ -183,15 +183,16 @@ export default function MediaLightbox({
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [rotation, setRotation] = useState(0)
   const [dragging, setDragging] = useState(false)
+  const [wheeling, setWheeling] = useState(false)
+  const wheelTimerRef = useRef<number>(0)
   const [intrinsic, setIntrinsic] = useState<{ width: number; height: number }>({ width: 800, height: 520 })
   const [fetchedSvgText, setFetchedSvgText] = useState<string>('')
   const stageRef = useRef<HTMLDivElement>(null)
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1200,
-    height: typeof window !== 'undefined' ? window.innerHeight - 120 : 760,
+    height: typeof window !== 'undefined' ? Math.max(240, window.innerHeight - 160) : 740,
   })
 
-  // Active pointers for mouse drag & two-finger mobile pinch-to-zoom
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map())
   const gestureRef = useRef<{
     lastMidX: number
@@ -204,6 +205,13 @@ export default function MediaLightbox({
     setPan({ x: 0, y: 0 })
     setRotation(0)
   }, [])
+
+  useEffect(
+    () => () => {
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current)
+    },
+    [],
+  )
 
   useEffect(() => {
     resetTransform()
@@ -232,12 +240,18 @@ export default function MediaLightbox({
   useEffect(() => {
     const el = stageRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const update = () => setStageSize({ width: el.clientWidth || 1000, height: el.clientHeight || 700 })
+    // Reserve breathing room for the floating top & bottom glass HUD capsules so media is never occluded
+    const hudReserve = items.length > 1 ? 188 : 132
+    const update = () =>
+      setStageSize({
+        width: Math.max(240, (el.clientWidth || 1000) - (items.length > 1 ? 72 : 16)),
+        height: Math.max(220, (el.clientHeight || 700) - hudReserve),
+      })
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [items.length])
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow
@@ -312,12 +326,15 @@ export default function MediaLightbox({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [items.length, onClose, stepZoom, resetTransform])
 
-  // Non-passive wheel listener for smooth cursor-anchored zooming without scrolling the page
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      setWheeling(true)
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current)
+      wheelTimerRef.current = window.setTimeout(() => setWheeling(false), 120)
+
       const rect = el.getBoundingClientRect()
       const cx = e.clientX - (rect.left + rect.width / 2)
       const cy = e.clientY - (rect.top + rect.height / 2)
@@ -352,7 +369,7 @@ export default function MediaLightbox({
   }
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, a')) return
+    if ((e.target as HTMLElement).closest('button, a, [data-hud]')) return
     e.currentTarget.setPointerCapture(e.pointerId)
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     setDragging(true)
@@ -425,7 +442,7 @@ export default function MediaLightbox({
       document.body.appendChild(a)
       a.click()
       a.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000)
       return
     }
     if (cur.src) {
@@ -478,7 +495,7 @@ export default function MediaLightbox({
       document.body.appendChild(a)
       a.click()
       a.remove()
-      setTimeout(() => URL.revokeObjectURL(dlUrl), 5000)
+      window.setTimeout(() => URL.revokeObjectURL(dlUrl), 5000)
       toast('已导出高清 PNG')
     } catch (err: any) {
       toast(err.message || '导出 PNG 失败')
@@ -489,11 +506,9 @@ export default function MediaLightbox({
 
   const zoomPct = Math.round(zoom * 100)
   const isAtFit = Math.abs(zoom - 1) < 0.04 && Math.abs(pan.x) < 4 && Math.abs(pan.y) < 4
-  const toolBtn =
-    'inline-flex h-8 items-center justify-center gap-1 rounded-lg px-2 text-[12px] font-medium text-white/85 transition-colors hover:bg-white/14 hover:text-white disabled:opacity-40'
+  const springActive = !dragging && !wheeling
 
-  // Vector SVGs scale via explicit layout width & height (NOT GPU bitmap scale!) so glyphs and
-  // vector lines remain razor-sharp at up to 800% zoom!
+  // Vector SVGs scale via explicit layout dimensions so curves & glyphs remain razor-sharp at 800%
   const vectorWidth = Math.max(24, Math.round(fitted.width * zoom))
   const vectorHeight = Math.max(24, Math.round(fitted.height * zoom))
 
@@ -503,70 +518,48 @@ export default function MediaLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={cur.title || '媒体灯箱预览'}
-      className="fixed inset-0 z-[280] flex animate-fade flex-col bg-black/88 text-white select-none backdrop-blur-xs"
+      className="fixed inset-0 z-[280] flex animate-fade flex-col bg-black/84 text-white select-none backdrop-blur-md"
     >
-      {/* Top Toolbar */}
-      <div className="flex min-h-13 shrink-0 flex-wrap items-center gap-1 border-b border-white/10 bg-black/45 px-3 py-1.5 pt-[calc(6px+var(--safe-t))] md:px-4">
-        <div className="flex min-w-0 items-center gap-2 pr-2">
-          <span className="truncate text-[13px] font-medium text-white/95">{cur.title || cur.alt || '预览'}</span>
+      {/* Floating Frosted-Glass Top HUD Capsules (zero collision on 390px mobile & 1440px desktop) */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2.5 px-3 pt-[calc(12px+var(--safe-t))] sm:px-5 sm:pt-4">
+        {/* Top-Left Title & Counter Capsule */}
+        <div
+          data-hud
+          className="pointer-events-auto flex max-w-[calc(100vw-156px)] min-w-0 items-center gap-2 rounded-full bg-white/10 px-3.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/14 backdrop-blur-xl sm:max-w-[440px]"
+        >
+          <span className="truncate text-[12.5px] font-medium text-white/95">{cur.title || cur.alt || '预览'}</span>
           {items.length > 1 && (
-            <span className="tabular shrink-0 rounded-full bg-white/12 px-2 py-0.5 text-[11px] text-white/75">
-              {idx + 1} / {items.length}
+            <span className="tabular shrink-0 rounded-full bg-white/14 px-2 py-0.5 font-mono text-[10.5px] text-white/80">
+              {idx + 1}/{items.length}
             </span>
           )}
-          {isVector && <span className="shrink-0 rounded bg-accent/30 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-200 max-sm:hidden">矢量无损</span>}
+          {isVector && (
+            <span className="shrink-0 rounded-full bg-[#2f89e8]/30 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-blue-200 max-sm:hidden">
+              SVG
+            </span>
+          )}
         </div>
 
-        <span className="flex-1" />
-
-        <div className="flex flex-wrap items-center gap-0.5">
-          <button type="button" className={toolBtn} title="缩小 (-)" aria-label="缩小" disabled={zoom <= MIN_ZOOM} onClick={() => stepZoom(0.8)}>
-            <IconZoomOut width={15} height={15} />
-          </button>
-          <span className="tabular min-w-12 text-center font-mono text-[12px] text-white/85">{zoomPct}%</span>
-          <button type="button" className={toolBtn} title="放大 (+)" aria-label="放大" disabled={zoom >= MAX_ZOOM} onClick={() => stepZoom(1.25)}>
-            <IconZoomIn width={15} height={15} />
-          </button>
-          <button
-            type="button"
-            className={toolBtn}
-            title={isAtFit ? '切换到 1:1 原始比例（或双击画面）' : '适应屏幕 (0)'}
-            onClick={() => toggleFitOrActual()}
+        {/* Top-Right Export / Download / Close Capsule */}
+        <div
+          data-hud
+          className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full bg-white/10 p-1 shadow-[0_8px_28px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/14 backdrop-blur-xl"
+        >
+          <IconButton label="导出高清 PNG" tooltipSide="bottom" onClick={exportPng} className={HUD_ICON_BTN}>
+            <IconImage width={15} height={15} />
+          </IconButton>
+          <IconButton
+            label={isVector ? '下载 SVG 源文件' : '下载原图'}
+            tooltipSide="bottom"
+            onClick={downloadOriginal}
+            className={HUD_ICON_BTN}
           >
-            <IconMaximize width={14} height={14} />
-            <span className="max-sm:hidden">{isAtFit ? '1:1' : '适应屏幕'}</span>
-          </button>
-          <button
-            type="button"
-            className={toolBtn}
-            title="顺时针旋转 90° (R)"
-            aria-label="旋转 90°"
-            onClick={() => setRotation((r) => (r + 90) % 360)}
-          >
-            <IconRotateCw width={14} height={14} />
-            <span className="max-md:hidden">旋转</span>
-          </button>
-          <button
-            type="button"
-            className={cn(toolBtn, lightBackdrop && 'bg-white/16 text-white')}
-            title="切换画布浅色/深色底色（适配透明背景线条图）"
-            onClick={() => setLightBackdrop((v) => !v)}
-          >
-            <IconContrast width={14} height={14} />
-            <span className="max-md:hidden">底色反转</span>
-          </button>
-          <button type="button" className={toolBtn} title="导出高清 PNG 图片" onClick={exportPng}>
-            <IconImage width={14} height={14} />
-            <span className="max-lg:hidden">导出 PNG</span>
-          </button>
-          <button type="button" className={toolBtn} title={isVector ? '下载原始 SVG' : '下载原图'} onClick={downloadOriginal}>
-            <IconDownload width={14} height={14} />
-            <span className="max-lg:hidden">{isVector ? '下载 SVG' : '下载原图'}</span>
-          </button>
-          <span className="mx-1 h-4 w-px bg-white/15" />
-          <button type="button" className={toolBtn} title="关闭 (Esc)" aria-label="关闭" onClick={onClose}>
-            <IconClose width={17} height={17} />
-          </button>
+            <IconDownload width={15} height={15} />
+          </IconButton>
+          <span aria-hidden className="mx-0.5 h-4 w-px bg-white/16" />
+          <IconButton label="关闭 (Esc)" tooltipSide="bottom" onClick={onClose} className={HUD_ICON_BTN}>
+            <IconClose width={16} height={16} />
+          </IconButton>
         </div>
       </div>
 
@@ -581,8 +574,11 @@ export default function MediaLightbox({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && isAtFit) onClose()
+        }}
         onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest('button, a')) return
+          if ((e.target as HTMLElement).closest('button, a, [data-hud]')) return
           const rect = e.currentTarget.getBoundingClientRect()
           const cx = e.clientX - (rect.left + rect.width / 2)
           const cy = e.clientY - (rect.top + rect.height / 2)
@@ -590,29 +586,32 @@ export default function MediaLightbox({
         }}
       >
         {items.length > 1 && (
-          <button
-            type="button"
-            aria-label="上一张"
-            title="上一张 (←)"
-            className="absolute left-3 z-10 grid size-10 place-items-center rounded-full bg-black/50 text-white/90 ring-1 ring-white/15 transition-colors hover:bg-black/75"
+          <IconButton
+            label="上一张 (←)"
+            tooltipSide="right"
             onClick={(e) => {
               e.stopPropagation()
               setIdx((i) => (i - 1 + items.length) % items.length)
             }}
+            className="absolute left-3 z-20 size-10 rounded-full bg-white/10 text-white/90 shadow-2xl ring-1 ring-white/16 backdrop-blur-xl hover:bg-white/20 hover:text-white md:size-10 sm:left-4"
           >
             <IconBack width={18} height={18} />
-          </button>
+          </IconButton>
         )}
 
         <div
+          data-modal-panel
           className={cn(
-            'pointer-events-none flex items-center justify-center rounded-xl shadow-2xl transition-colors duration-150',
-            lightBackdrop ? 'bg-[#fbfbfa] p-3 text-[#191919]' : 'bg-[#18181b] p-3 text-white',
+            'pointer-events-none flex items-center justify-center rounded-2xl shadow-[0_24px_70px_rgba(0,0,0,0.62)] ring-1',
+            lightBackdrop ? 'bg-[#fbfbfa] p-3 text-[#191919] ring-black/10' : 'bg-[#17171a] p-3 text-white ring-white/12',
           )}
           style={{
             transform: isVector
               ? `translate3d(${pan.x}px, ${pan.y}px, 0) rotate(${rotation}deg)`
               : `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
+            transition: springActive
+              ? 'transform 240ms var(--ease-spring), background-color 180ms var(--ease-out)'
+              : 'background-color 180ms var(--ease-out)',
             willChange: isVector ? undefined : 'transform',
           }}
         >
@@ -626,6 +625,7 @@ export default function MediaLightbox({
                 height: vectorHeight,
                 maxWidth: 'none',
                 maxHeight: 'none',
+                transition: springActive ? 'width 240ms var(--ease-spring), height 240ms var(--ease-spring)' : undefined,
               }}
               className="block select-none"
             />
@@ -644,56 +644,125 @@ export default function MediaLightbox({
                 width: fitted.width,
                 height: fitted.height,
               }}
-              className="block rounded-md object-contain select-none"
+              className="block rounded-lg object-contain select-none"
             />
           )}
         </div>
 
         {items.length > 1 && (
-          <button
-            type="button"
-            aria-label="下一张"
-            title="下一张 (→)"
-            className="absolute right-3 z-10 grid size-10 place-items-center rounded-full bg-black/50 text-white/90 ring-1 ring-white/15 transition-colors hover:bg-black/75"
+          <IconButton
+            label="下一张 (→)"
+            tooltipSide="left"
             onClick={(e) => {
               e.stopPropagation()
               setIdx((i) => (i + 1) % items.length)
             }}
+            className="absolute right-3 z-20 size-10 rounded-full bg-white/10 text-white/90 shadow-2xl ring-1 ring-white/16 backdrop-blur-xl hover:bg-white/20 hover:text-white md:size-10 sm:right-4"
           >
             <IconForward width={18} height={18} />
-          </button>
+          </IconButton>
         )}
       </div>
 
-      {/* Bottom Gallery Filmstrip */}
-      {items.length > 1 && (
+      {/* Floating Frosted-Glass Bottom HUD Dock & Optional Filmstrip */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2.5 px-3 pb-[calc(14px+var(--safe-b))] sm:pb-5">
+        {/* Zoom / Fit / Rotate / Contrast Floating Capsule */}
         <div
-          role="tablist"
-          aria-label="文档媒体胶片导航"
-          className="no-scrollbar flex shrink-0 items-center justify-center gap-2 overflow-x-auto border-t border-white/10 bg-black/55 px-4 py-2 pb-[calc(8px+var(--safe-b))]"
+          data-hud
+          className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-white/10 p-1 shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/15 backdrop-blur-xl"
         >
-          {items.map((it, i) => {
-            const thumbSrc = it.svgMarkup ? svgToDataUrl(it.svgMarkup) : it.src
-            const active = i === idx
-            return (
-              <button
-                key={i}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                title={it.title || `第 ${i + 1} 项`}
-                onClick={() => setIdx(i)}
-                className={cn(
-                  'relative h-11 w-16 shrink-0 overflow-hidden rounded-md border bg-white/90 p-0.5 transition-all',
-                  active ? 'scale-105 border-accent ring-2 ring-accent' : 'border-white/20 opacity-65 hover:opacity-100',
-                )}
-              >
-                {thumbSrc && <img src={thumbSrc} alt="" className="size-full object-contain" loading="lazy" />}
-              </button>
-            )
-          })}
+          <IconButton
+            label="缩小 (-)"
+            tooltipSide="top"
+            disabled={zoom <= MIN_ZOOM}
+            onClick={() => stepZoom(0.8)}
+            className={HUD_ICON_BTN}
+          >
+            <IconZoomOut width={15} height={15} />
+          </IconButton>
+
+          <button
+            type="button"
+            aria-label={isAtFit ? '切换到 1:1 原始比例' : '重置缩放 (0)'}
+            onClick={() => toggleFitOrActual()}
+            className="tabular h-7 min-w-12 rounded-full px-2 font-mono text-[11.5px] font-medium text-white/90 transition-[background-color,transform] duration-150 ease-spring hover:bg-white/14 hover:text-white active:scale-94"
+          >
+            {zoomPct}%
+          </button>
+
+          <IconButton
+            label="放大 (+)"
+            tooltipSide="top"
+            disabled={zoom >= MAX_ZOOM}
+            onClick={() => stepZoom(1.25)}
+            className={HUD_ICON_BTN}
+          >
+            <IconZoomIn width={15} height={15} />
+          </IconButton>
+
+          <span aria-hidden className="mx-0.5 h-4 w-px bg-white/16" />
+
+          <IconButton
+            label={isAtFit ? '1:1 原始比例' : '适应屏幕 (0)'}
+            tooltipSide="top"
+            active={!isAtFit}
+            onClick={() => toggleFitOrActual()}
+            className={cn(HUD_ICON_BTN, !isAtFit && 'bg-white/20 text-white shadow-none')}
+          >
+            <IconMaximize width={14} height={14} />
+          </IconButton>
+
+          <IconButton
+            label="顺时针旋转 90° (R)"
+            tooltipSide="top"
+            onClick={() => setRotation((r) => (r + 90) % 360)}
+            className={HUD_ICON_BTN}
+          >
+            <IconRotateCw width={14} height={14} />
+          </IconButton>
+
+          <IconButton
+            label="切换浅色/深色画布底色"
+            tooltipSide="top"
+            active={lightBackdrop}
+            onClick={() => setLightBackdrop((v) => !v)}
+            className={cn(HUD_ICON_BTN, lightBackdrop && 'bg-white/20 text-white shadow-none')}
+          >
+            <IconContrast width={14} height={14} />
+          </IconButton>
         </div>
-      )}
+
+        {/* Floating Gallery Filmstrip Capsule when multiple items exist */}
+        {items.length > 1 && (
+          <div
+            data-hud
+            role="tablist"
+            aria-label="文档媒体胶片导航"
+            className="no-scrollbar pointer-events-auto flex max-w-[min(92vw,680px)] items-center gap-1.5 overflow-x-auto rounded-2xl bg-white/10 p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.14)] ring-1 ring-white/14 backdrop-blur-xl"
+          >
+            {items.map((it, i) => {
+              const thumbSrc = it.svgMarkup ? svgToDataUrl(it.svgMarkup) : it.src
+              const active = i === idx
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={it.title || `第 ${i + 1} 项`}
+                  onClick={() => setIdx(i)}
+                  className={cn(
+                    'relative h-10 w-14 shrink-0 overflow-hidden rounded-lg border bg-white/92 p-0.5 transition-[transform,opacity,border-color] duration-150 ease-spring',
+                    active ? 'scale-105 border-accent ring-2 ring-accent' : 'border-white/20 opacity-60 hover:opacity-100',
+                  )}
+                >
+                  {thumbSrc && <img src={thumbSrc} alt="" className="size-full object-contain" loading="lazy" />}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

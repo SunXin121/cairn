@@ -13,12 +13,11 @@ import {
 } from '../components/icons'
 import { Button, cn, EmptyState, IconButton, Input, Loading } from '../components/ui'
 import { setPageMeta } from '../seo'
+import { DateField } from '../table/DatePicker'
 import {
   compileFormShowIfMap,
   FORM_COVER_PRESETS,
-  fromHtmlDateInput,
   initialFormAnswers,
-  toHtmlDateInput,
   validateFormSubmission,
 } from '../table/formEngine'
 import { ratingMax, type AttachmentValue, type Field } from '../table/types'
@@ -161,18 +160,18 @@ export default function FormPage() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-sunken/70 text-ink">
-      {/* Minimal Top Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between px-4 md:px-6">
+      {/* Minimal Frosted-Glass Top Bar */}
+      <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-line-subtle/50 bg-surface/75 px-4 backdrop-blur-md md:px-6">
         <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2">
           <Logo size={22} className="rounded-[5px]" />
-          <span>Cairn Forms</span>
+          <span>Cairn</span>
         </div>
         <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" onClick={toggleTheme}>
           {dark ? <IconSun width={15} height={15} /> : <IconMoon width={15} height={15} />}
         </IconButton>
       </header>
 
-      <main id="main-content" className="flex flex-1 flex-col items-center px-4 pt-2 pb-16">
+      <main id="main-content" className="flex flex-1 flex-col items-center px-4 pt-5 pb-16">
         {state === 'loading' && <Loading className="py-24" />}
 
         {state === 'error' && (
@@ -245,16 +244,16 @@ export default function FormPage() {
           <form
             onSubmit={handleSubmit}
             noValidate
-            className="w-full max-w-[640px] overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card"
+            className="w-full max-w-[656px] overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card"
           >
-            <div className="h-24 w-full" style={{ background: cover }} />
+            <div className="h-28 w-full" style={{ background: cover }} />
 
-            <div className="border-b border-line-subtle px-6 pt-6 pb-5 md:px-9">
-              <h1 className="m-0 text-[24px] leading-snug font-bold text-ink">
+            <div className="border-b border-line-subtle px-6 pt-7 pb-6 md:px-10">
+              <h1 className="m-0 text-[26px] leading-tight font-bold tracking-tight text-ink md:text-[30px]">
                 {schema.title?.trim() || '信息收集表单'}
               </h1>
               {schema.description && (
-                <p className="mt-2 mb-0 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-2">
+                <p className="mt-2.5 mb-0 whitespace-pre-wrap text-[14.5px] leading-relaxed text-ink-2">
                   {schema.description}
                 </p>
               )}
@@ -360,11 +359,11 @@ function PublicFieldInput({
 
     case 'date':
       return (
-        <input
-          type={field.options?.time ? 'datetime-local' : 'date'}
-          value={toHtmlDateInput(value, field.options?.time)}
-          onChange={(e) => onChange(fromHtmlDateInput(e.target.value, field.options?.time))}
-          className="h-10 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none transition-colors focus:border-accent"
+        <DateField
+          value={typeof value === 'string' && value ? value : undefined}
+          withTime={Boolean(field.options?.time)}
+          onChange={onChange}
+          placeholder={placeholder || (field.options?.time ? '请选择日期时间…' : '请选择日期…')}
         />
       )
 

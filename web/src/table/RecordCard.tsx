@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, toast } from '../components/dialog'
 import {
   IconChevron,
   IconClose,
   IconCopy,
   IconDown,
+  IconHistory,
   IconLink,
   IconMaximize,
   IconPlus,
@@ -13,6 +14,7 @@ import {
   IconTrash,
   IconUp,
 } from '../components/icons'
+import { IconButton, Segmented } from '../components/ui'
 import { FieldInput } from './editors'
 import { cellValue, displayText, fmtDateTime, orderedFields } from './engine'
 import { openFieldEditor } from './FieldEditor'
@@ -49,7 +51,7 @@ interface Props {
 }
 
 /**
- * Notion-style 3-Mode Record Workspace (`右侧抽屉` | `居中弹窗` | `全屏展开`) unifying structured
+ * 3-Mode Floating Glass Record Workspace (`右侧抽屉` | `居中弹窗` | `全屏展开`) unifying structured
  * Bitable fields with an independent full-featured Markdown Document (`bt_records.doc_id`).
  */
 export default function RecordCard({
@@ -79,6 +81,8 @@ export default function RecordCard({
 
   const [layout, setLayout] = useState<RecordLayoutMode>(loadLayoutMode)
   const [propsCollapsed, setPropsCollapsed] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const historyAnchorRef = useRef<HTMLDivElement>(null)
 
   const changeLayout = (nextMode: RecordLayoutMode) => {
     setLayout(nextMode)
@@ -105,13 +109,13 @@ export default function RecordCard({
       const t = e.target as HTMLElement
       const typing = t.closest?.('input, textarea, select, [contenteditable], .cm-editor, .ProseMirror')
       if (e.key === 'Escape') {
-        if (document.querySelector('.popover, [data-modal], .ink-board-modal, [role="listbox"]')) return
+        if (document.querySelector('[data-floating-open="1"], [data-modal]:not([data-closing="1"]), .ink-board-modal')) return
         e.stopPropagation()
         if (typing) (t as HTMLElement).blur()
         else onClose()
         return
       }
-      if (typing || t.closest?.('.popover')) return
+      if (typing || t.closest?.('[data-floating-panel], .popover')) return
       if ((e.key === 'ArrowUp' || e.key === 'k') && prev) onNavigate(prev)
       if ((e.key === 'ArrowDown' || e.key === 'j') && next) onNavigate(next)
     }
@@ -143,6 +147,18 @@ export default function RecordCard({
     if (path) void copyText(path, '已复制记录直达链接')
   }
 
+  const toggleHistory = () => {
+    setHistoryOpen((cur) => {
+      const nextState = !cur
+      if (nextState) {
+        requestAnimationFrame(() => {
+          historyAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        })
+      }
+      return nextState
+    })
+  }
+
   const bodyVisible = fields.filter((f, idx) => (idx === 0 ? primary?.type !== 'text' : !hidden.has(f.id)))
   const hiddenFields = fields.filter((f, idx) => idx > 0 && hidden.has(f.id))
 
@@ -151,15 +167,15 @@ export default function RecordCard({
       className={`bt-sheet-backdrop mode-${layout}`}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <aside className={`bt-sheet mode-${layout}`} role="dialog" aria-label="记录详情工作区">
+      <aside className={`bt-sheet mode-${layout}`} role="dialog" aria-modal="true" aria-label="记录详情工作区">
         <header className="bt-sheet-head">
           <div className="bt-sheet-nav">
-            <button className="icon-btn sm" title="上一条 (↑)" aria-label="上一条 (↑)" disabled={!prev} onClick={() => prev && onNavigate(prev)}>
-              <IconUp width={15} height={15} />
-            </button>
-            <button className="icon-btn sm" title="下一条 (↓)" aria-label="下一条 (↓)" disabled={!next} onClick={() => next && onNavigate(next)}>
-              <IconDown width={15} height={15} />
-            </button>
+            <IconButton size="sm" label="上一条记录 (↑)" disabled={!prev} onClick={() => prev && onNavigate(prev)}>
+              <IconUp width={14.5} height={14.5} />
+            </IconButton>
+            <IconButton size="sm" label="下一条记录 (↓)" disabled={!next} onClick={() => next && onNavigate(next)}>
+              <IconDown width={14.5} height={14.5} />
+            </IconButton>
             {i >= 0 && list.length > 0 && (
               <span className="bt-sheet-pos">
                 {i + 1} / {list.length}
@@ -167,48 +183,53 @@ export default function RecordCard({
             )}
           </div>
 
-          <div className="bt-sheet-layout-seg" role="group" aria-label="窗口形态切换">
-            <button
-              type="button"
-              className={layout === 'drawer' ? 'active' : ''}
-              title="右侧抽屉 (Side Peek)"
-              onClick={() => changeLayout('drawer')}
-            >
-              <IconSidebarOpen width={13} height={13} style={{ transform: 'scaleX(-1)' }} />
-              <span>抽屉</span>
-            </button>
-            <button
-              type="button"
-              className={layout === 'modal' ? 'active' : ''}
-              title="居中弹窗 (Center Peek)"
-              onClick={() => changeLayout('modal')}
-            >
-              <IconStandardWidth width={13} height={13} />
-              <span>居中</span>
-            </button>
-            <button
-              type="button"
-              className={layout === 'full' ? 'active' : ''}
-              title="全屏工作区 (Full Page)"
-              onClick={() => changeLayout('full')}
-            >
-              <IconMaximize width={13} height={13} />
-              <span>全屏</span>
-            </button>
-          </div>
+          <Segmented<RecordLayoutMode>
+            size="sm"
+            label="窗口布局切换"
+            className="ml-1.5 max-sm:hidden"
+            value={layout}
+            onChange={changeLayout}
+            options={[
+              {
+                value: 'drawer',
+                title: '右侧抽屉',
+                icon: <IconSidebarOpen width={13.5} height={13.5} style={{ transform: 'scaleX(-1)' }} />,
+              },
+              {
+                value: 'modal',
+                title: '居中弹窗',
+                icon: <IconStandardWidth width={13.5} height={13.5} />,
+              },
+              {
+                value: 'full',
+                title: '全屏展开',
+                icon: <IconMaximize width={13.5} height={13.5} />,
+              },
+            ]}
+          />
 
           <span className="spacer" />
 
-          <button className="icon-btn sm" title="复制记录直达链接" aria-label="复制记录链接" onClick={copyRecordLink}>
+          {!readOnly && !model.readOnly && (
+            <IconButton
+              size="sm"
+              label={historyOpen ? '收起修改记录' : '修改记录'}
+              active={historyOpen}
+              onClick={toggleHistory}
+            >
+              <IconHistory width={15} height={15} />
+            </IconButton>
+          )}
+
+          <IconButton size="sm" label="复制记录链接" onClick={copyRecordLink}>
             <IconLink width={15} height={15} />
-          </button>
+          </IconButton>
 
           {!readOnly && (
             <>
-              <button
-                className="icon-btn sm"
-                title="复制记录"
-                aria-label="复制记录"
+              <IconButton
+                size="sm"
+                label="创建记录副本"
                 onClick={() => {
                   const [newRecId] = model.addRecords([JSON.parse(JSON.stringify(rec.data))], rec.id)
                   toast('已复制记录')
@@ -216,11 +237,11 @@ export default function RecordCard({
                 }}
               >
                 <IconCopy width={15} height={15} />
-              </button>
-              <button
-                className="icon-btn sm"
-                title="删除记录"
-                aria-label="删除记录"
+              </IconButton>
+              <IconButton
+                size="sm"
+                variant="danger-ghost"
+                label="删除记录"
                 onClick={() => {
                   const target = next ?? prev
                   model.deleteRecords([rec.id])
@@ -238,25 +259,23 @@ export default function RecordCard({
                 }}
               >
                 <IconTrash width={15} height={15} />
-              </button>
+              </IconButton>
             </>
           )}
-          <button className="icon-btn sm" title="关闭 (Esc)" aria-label="关闭" onClick={onClose}>
+
+          <IconButton size="sm" label="关闭 (Esc)" onClick={onClose}>
             <IconClose width={16} height={16} />
-          </button>
+          </IconButton>
         </header>
 
         <div className="bt-sheet-body">
           <div className="bt-sheet-content">
             {primary && (
               <div className="bt-sheet-hero">
-                <div className="bt-sheet-hero-caption">
-                  <FieldTypeIcon type={primary.type} size={12} />
-                  <span>{primary.name}</span>
-                </div>
                 {heroEditable ? (
                   <input
                     className="bt-sheet-hero-input"
+                    aria-label={primary.name || '记录标题'}
                     value={heroTitle}
                     placeholder="未命名记录"
                     onChange={(e) => setHeroTitle(e.target.value)}
@@ -272,20 +291,30 @@ export default function RecordCard({
             {/* Collapsible Structured Properties Section */}
             {(bodyVisible.length > 0 || hiddenFields.length > 0 || (!readOnly && !model.readOnly)) && (
               <section className="bt-sheet-props-section">
-                <button
-                  type="button"
-                  className="bt-sheet-props-toggle"
-                  aria-expanded={!propsCollapsed}
-                  onClick={() => setPropsCollapsed((v) => !v)}
-                >
-                  <IconChevron
-                    width={13}
-                    height={13}
-                    style={{ transform: propsCollapsed ? 'none' : 'rotate(90deg)', transition: 'transform 0.15s' }}
-                  />
-                  <span>属性字段 ({bodyVisible.length})</span>
-                  <span className="bt-sheet-props-hint">{propsCollapsed ? '展开属性' : '收起属性'}</span>
-                </button>
+                <div className="bt-sheet-props-head">
+                  <button
+                    type="button"
+                    className="bt-sheet-props-toggle"
+                    aria-expanded={!propsCollapsed}
+                    onClick={() => setPropsCollapsed((v) => !v)}
+                  >
+                    <IconChevron
+                      width={13}
+                      height={13}
+                      style={{ transform: propsCollapsed ? 'none' : 'rotate(90deg)', transition: 'transform 0.16s' }}
+                    />
+                    <span>属性 ({bodyVisible.length})</span>
+                  </button>
+                  {!readOnly && !model.readOnly && !propsCollapsed && (
+                    <IconButton
+                      size="sm"
+                      label="新建属性字段"
+                      onClick={(e) => openFieldEditor(e.currentTarget, model, { viewId, after: fields.at(-1)?.id })}
+                    >
+                      <IconPlus width={14} height={14} />
+                    </IconButton>
+                  )}
+                </div>
 
                 {!propsCollapsed && (
                   <div className="bt-sheet-props-panel">
@@ -295,7 +324,7 @@ export default function RecordCard({
                           <button
                             type="button"
                             className="bt-sheet-label"
-                            title={readOnly ? fieldTypeLabel(f.type) : `${f.name}（${fieldTypeLabel(f.type)}）· 点击编辑字段`}
+                            title={readOnly ? fieldTypeLabel(f.type) : `${f.name}（${fieldTypeLabel(f.type)}）· 点击编辑`}
                             disabled={readOnly}
                             onClick={(e) => !readOnly && openFieldEditor(e.currentTarget, model, { field: f })}
                           >
@@ -311,7 +340,7 @@ export default function RecordCard({
 
                     {hiddenFields.length > 0 && (
                       <details className="bt-sheet-hidden">
-                        <summary>展开 {hiddenFields.length} 个当前视图隐藏的字段</summary>
+                        <summary>隐藏属性 ({hiddenFields.length})</summary>
                         <div className={`bt-sheet-fields ${layout !== 'drawer' ? 'wide-grid' : ''}`}>
                           {hiddenFields.map((f) => (
                             <div key={rec.id + f.id} className="bt-sheet-field">
@@ -333,23 +362,13 @@ export default function RecordCard({
                         </div>
                       </details>
                     )}
-
-                    {!readOnly && !model.readOnly && (
-                      <button
-                        type="button"
-                        className="btn ghost sm bt-sheet-add-field"
-                        onClick={(e) => openFieldEditor(e.currentTarget, model, { viewId, after: fields.at(-1)?.id })}
-                      >
-                        <IconPlus width={14} height={14} /> 新建字段
-                      </button>
-                    )}
                   </div>
                 )}
               </section>
             )}
 
             {/* Independent Full-Featured Markdown Sub-Document Workspace */}
-            <Suspense fallback={<div className="py-4 text-[12.5px] text-ink-3">加载记录文档中…</div>}>
+            <Suspense fallback={<div className="py-4 text-[12.5px] text-ink-3">加载正文中…</div>}>
               <RecordDocSection
                 key={rec.id}
                 tableId={table.id}
@@ -364,13 +383,16 @@ export default function RecordCard({
             </Suspense>
 
             <div className="bt-sheet-meta">
-              创建于 {fmtDateTime(rec.created_at)} · 最后修改 {fmtDateTime(rec.updated_at)}
+              创建 {fmtDateTime(rec.created_at)} · 更新 {fmtDateTime(rec.updated_at)}
             </div>
-            {!readOnly && !model.readOnly && (
-              <Suspense fallback={null}>
-                <RecordHistory key={rec.id} model={model} recordId={rec.id} />
-              </Suspense>
-            )}
+
+            <div ref={historyAnchorRef}>
+              {!readOnly && !model.readOnly && historyOpen && (
+                <Suspense fallback={null}>
+                  <RecordHistory key={rec.id} model={model} recordId={rec.id} onClose={() => setHistoryOpen(false)} />
+                </Suspense>
+              )}
+            </div>
           </div>
         </div>
       </aside>

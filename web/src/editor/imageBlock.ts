@@ -19,6 +19,7 @@ import { $nodeSchema, $prose, $remark, $view } from '@milkdown/utils'
 import { uploadFile } from '../api'
 import { toast } from '../components/dialog'
 import { collectDocumentMedia, openMediaLightbox } from '../components/MediaLightbox'
+import { mountMediaPlayers } from '../components/MediaPlayer'
 import { classifyAttachmentUrl, handlePdfToggleClick, renderAttachmentCardHtml } from './attachmentUtils'
 import { convertStandaloneImages, isImageRatio, type ImageMdNode } from './imageAst'
 import { imageSize, rememberImageSize } from './sizeMemo'
@@ -106,7 +107,15 @@ export const imageBlockSchema = $nodeSchema('image-block', () => ({
 }))
 
 const ZOOM_SVG =
-  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>'
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>'
+const DOWNLOAD_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>'
+const RESET_WIDTH_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+const UPLOAD_SVG =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>'
+const CHECK_SVG =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
 
 export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, view, getPos) => {
   let node: PMNode = initialNode
@@ -146,19 +155,24 @@ export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, v
       const uploadBtn = document.createElement('button')
       uploadBtn.type = 'button'
       uploadBtn.className = 'btn sm'
-      uploadBtn.textContent = uploading ? '正在上传图片…' : '上传图片'
+      uploadBtn.setAttribute('aria-label', uploading ? '正在上传图片' : '上传本地图片')
+      uploadBtn.title = uploading ? '正在上传图片…' : '上传本地图片'
+      uploadBtn.innerHTML = UPLOAD_SVG
       uploadBtn.disabled = uploading
 
       const urlInput = document.createElement('input')
       urlInput.type = 'url'
-      urlInput.placeholder = '或粘贴图片链接后回车…'
+      urlInput.setAttribute('aria-label', '图片链接地址')
+      urlInput.placeholder = '粘贴图片 URL 回车…'
       urlInput.className = 'qj-image-url-input'
       urlInput.disabled = uploading
 
       const confirmBtn = document.createElement('button')
       confirmBtn.type = 'button'
       confirmBtn.className = 'btn primary sm'
-      confirmBtn.textContent = '确定'
+      confirmBtn.setAttribute('aria-label', '确认图片链接')
+      confirmBtn.title = '确认图片链接'
+      confirmBtn.innerHTML = CHECK_SVG
       confirmBtn.disabled = uploading
 
       const doUpload = async (file: File) => {
@@ -264,11 +278,13 @@ export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, v
 
     const actions = document.createElement('div')
     actions.className = 'qj-image-actions'
+
     const zoomBtn = document.createElement('button')
     zoomBtn.type = 'button'
     zoomBtn.className = 'qj-media-pill'
+    zoomBtn.setAttribute('aria-label', '灯箱放大查看')
     zoomBtn.title = '灯箱放大查看'
-    zoomBtn.innerHTML = `${ZOOM_SVG}<span>放大</span>`
+    zoomBtn.innerHTML = ZOOM_SVG
     zoomBtn.addEventListener('mousedown', (e) => e.preventDefault())
     zoomBtn.addEventListener('click', (e) => {
       e.preventDefault()
@@ -276,6 +292,33 @@ export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, v
       openLightbox()
     })
     actions.appendChild(zoomBtn)
+
+    if (view.editable && Number.isFinite(ratio) && ratio < 0.98) {
+      const resetBtn = document.createElement('button')
+      resetBtn.type = 'button'
+      resetBtn.className = 'qj-media-pill'
+      resetBtn.setAttribute('aria-label', '恢复原始宽度')
+      resetBtn.title = '恢复原始宽度'
+      resetBtn.innerHTML = RESET_WIDTH_SVG
+      resetBtn.addEventListener('mousedown', (e) => e.preventDefault())
+      resetBtn.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        updateAttrs({ ratio: 1 })
+      })
+      actions.appendChild(resetBtn)
+    }
+
+    const dlLink = document.createElement('a')
+    dlLink.href = src
+    dlLink.target = '_blank'
+    dlLink.rel = 'noopener noreferrer'
+    dlLink.className = 'qj-media-pill'
+    dlLink.setAttribute('aria-label', '新窗口查看原图')
+    dlLink.title = '新窗口查看原图'
+    dlLink.innerHTML = DOWNLOAD_SVG
+    dlLink.addEventListener('mousedown', (e) => e.stopPropagation())
+    actions.appendChild(dlLink)
 
     stage.append(img, actions)
 
@@ -318,6 +361,7 @@ export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, v
       const capInput = document.createElement('input')
       capInput.type = 'text'
       capInput.value = caption
+      capInput.setAttribute('aria-label', '图片说明')
       capInput.placeholder = '添加图片说明…'
       capInput.className = 'qj-image-caption-input'
       capInput.addEventListener('keydown', (e) => {
@@ -391,6 +435,7 @@ export const imageBlockView = $view(imageBlockSchema.node, () => (initialNode, v
 // ---------- Rich Attachment Preview Cards for standalone `/files/<id>/<name>` links ----------
 
 const attachmentDecoKey = new PluginKey<DecorationSet>('qj-attachment-cards')
+const widgetMediaCleanups = new WeakMap<Node, () => void>()
 
 function standaloneAttachmentLink(para: PMNode): ReturnType<typeof classifyAttachmentUrl> {
   if (para.type.name !== 'paragraph' || para.childCount === 0) return null
@@ -431,6 +476,17 @@ function attachmentDecorationsInRange(doc: PMNode, from: number, to: number): De
               host.className = 'qj-att-widget'
               host.contentEditable = 'false'
               host.innerHTML = renderAttachmentCardHtml(att)
+              if (att.kind === 'video' || att.kind === 'audio') {
+                const mediaEl = host.querySelector('video, audio')
+                if (mediaEl && !mediaEl.getAttribute('title')) {
+                  mediaEl.setAttribute('title', att.name)
+                }
+                queueMicrotask(() => {
+                  if (host.isConnected && !widgetMediaCleanups.has(host)) {
+                    widgetMediaCleanups.set(host, mountMediaPlayers(host))
+                  }
+                })
+              }
               host.addEventListener('click', (e) => {
                 const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-qj-pdf-toggle]')
                 if (btn) {
@@ -445,6 +501,10 @@ function attachmentDecorationsInRange(doc: PMNode, from: number, to: number): De
               side: 1,
               ignoreSelection: true,
               key: `att-${att.kind}-${att.url}-${att.name}`,
+              destroy: (dom) => {
+                widgetMediaCleanups.get(dom)?.()
+                widgetMediaCleanups.delete(dom)
+              },
             },
           ),
         )

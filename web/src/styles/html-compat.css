@@ -95,15 +95,20 @@
   margin-left: auto;
 }
 
-/* sanitized HTML blocks */
+/* sanitized HTML blocks — generous rhythm & zero overflow clipping for inline media */
 .ink-editor .milkdown .ProseMirror .ink-html-block {
   position: relative;
-  margin: 12px 0;
+  margin: 18px 0;
+  overflow: visible;
+}
+.ink-editor .milkdown .ProseMirror .ink-html-block:has(video, audio, [data-qj-media-host], [data-qj-media-mounted]) {
+  margin: 22px 0;
+  overflow: visible;
 }
 .ink-editor .milkdown .ProseMirror .ink-html-block.ProseMirror-selectednode {
   outline: 2px solid color-mix(in srgb, var(--c-primary) 45%, transparent);
-  outline-offset: 2px;
-  border-radius: 8px;
+  outline-offset: 3px;
+  border-radius: 12px;
 }
 .ink-editor .milkdown .ProseMirror .ink-html-block.ink-html-comment {
   margin: 6px 0;
@@ -121,32 +126,49 @@
   white-space: pre-wrap;
 }
 
-/* hover edit button */
+/* hover floating glass icon edit button */
 .ink-editor .ink-html-edit-btn {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 3;
-  padding: 3px 9px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-panel);
+  top: 8px;
+  right: 8px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--glass-border, var(--c-border));
+  border-radius: 8px;
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-overlay) 84%, transparent));
+  backdrop-filter: var(--glass-blur, blur(16px) saturate(170%));
   color: var(--c-text-2);
   font-family: var(--font-ui);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1;
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-fast), background var(--dur-fast), color var(--dur-fast);
-  box-shadow: var(--shadow-sm);
+  transform: translateY(-2px) scale(0.96);
+  transition: opacity var(--dur-fast) var(--ease-out), transform 150ms var(--ease-spring, var(--ease-out)),
+    background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  box-shadow: var(--shadow-float, var(--shadow-sm));
+}
+/* For compact inline audio blocks, lift the edit pill slightly above the top-right corner so it never overlaps right-side volume/download buttons */
+.ink-editor .ink-html-block:has(audio, [data-qj-player='audio'], [data-qj-media-kind='audio']) > .ink-html-edit-btn {
+  top: -12px;
+  right: 8px;
 }
 .ink-editor .ink-html-block:hover .ink-html-edit-btn,
 .ink-editor .ink-html-edit-btn:focus-visible {
   opacity: 1;
+  transform: none;
 }
 .ink-editor .ink-html-edit-btn:hover {
-  background: var(--c-hover);
+  background: var(--c-hover-strong);
   color: var(--c-text);
+}
+.ink-editor .ink-html-edit-btn:active {
+  transform: scale(0.92);
 }
 .ink-editor.readonly .ink-html-edit-btn,
 .ink-editor .ink-html-block.ink-html-comment .ink-html-edit-btn {
@@ -156,34 +178,45 @@
 /* source editor for HTML blocks */
 .ink-editor .ink-html-editor {
   border: 1px solid var(--c-border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--c-surface);
   overflow: hidden;
+  box-shadow: var(--shadow-card);
 }
 .ink-editor .ink-html-editor-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-bg);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--glass-bg, color-mix(in oklab, var(--c-bg) 85%, transparent));
 }
 .ink-editor .ink-html-editor-hint {
-  font-size: 12px;
-  font-weight: 500;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
   color: var(--c-text-3);
+  letter-spacing: 0.02em;
 }
 .ink-editor .ink-html-done-btn {
-  padding: 2px 10px;
-  border: 1px solid var(--c-border);
-  border-radius: 6px;
-  background: var(--c-panel);
-  color: var(--c-text);
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--c-primary);
+  color: var(--accent-contrast);
   cursor: pointer;
+  transition: background-color 120ms ease-out, transform 120ms ease-out;
 }
 .ink-editor .ink-html-done-btn:hover {
-  background: var(--c-hover);
+  background: var(--c-primary-hover);
+}
+.ink-editor .ink-html-done-btn:active {
+  transform: scale(0.93);
 }
 .ink-editor .ink-html-textarea {
   display: block;
@@ -200,8 +233,11 @@
   box-sizing: border-box;
 }
 
-/* rendered HTML block content typography */
+/* rendered HTML block content typography — zero overflow clipping on media containers */
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview {
+  overflow: visible;
+}
+.ink-editor .milkdown .ProseMirror .ink-html-block-preview:has(> table):not(:has(video, audio, [data-qj-media-host], [data-qj-media-mounted])) {
   overflow-x: auto;
 }
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview table {
@@ -230,9 +266,10 @@
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview figure {
   margin: 0;
   text-align: center;
+  overflow: visible;
 }
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview figcaption {
-  margin-top: 6px;
+  margin-top: 8px;
   font-size: 13px;
   color: var(--c-text-3);
 }
@@ -251,9 +288,13 @@
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview video,
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview audio {
   max-width: 100%;
-  border-radius: var(--radius);
+  border-radius: 12px;
 }
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview video,
 .ink-editor .milkdown .ProseMirror .ink-html-block-preview audio {
   display: block;
+}
+.ink-editor .milkdown .ProseMirror [data-qj-media-host],
+.ink-editor .milkdown .ProseMirror [data-qj-media-mounted] {
+  overflow: visible;
 }

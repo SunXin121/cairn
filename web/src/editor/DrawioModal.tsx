@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getConfig, uploadFile } from '../api'
 import { confirmDialog, toast } from '../components/dialog'
+import { IconClose } from '../components/icons'
+import { IconButton, Loading, Spinner } from '../components/ui'
 import { DRAWINGS, dataURLToText, parseDrawing, prefersDark } from './previews'
 
 interface Props {
@@ -71,8 +73,6 @@ export default function DrawioModal({ content, onSave, onClose }: Props) {
           post({ action: 'load', xml: await xmlP, autosave: 0, title: DRAWINGS.drawio.label })
           break
         case 'load':
-          // a new diagram starts from draw.io's template library (flowchart, UML, ER, ...);
-          // cancelling it leaves a blank canvas instead of closing the editor
           if (!ref.scene && !templateShown) {
             templateShown = true
             post({ action: 'template', noExitOnCancel: 1 })
@@ -115,6 +115,15 @@ export default function DrawioModal({ content, onSave, onClose }: Props) {
   }, [src, content])
 
   useEffect(() => {
+    if (ready) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [ready])
+
+  useEffect(() => {
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
@@ -123,17 +132,24 @@ export default function DrawioModal({ content, onSave, onClose }: Props) {
   }, [])
 
   return createPortal(
-    <div className="ink-board-modal drawio-modal">
+    <div className="ink-board-modal drawio-modal" role="dialog" aria-modal="true" aria-label="draw.io 流程图编辑器">
       {src ? (
         <iframe ref={frame} src={src} title="draw.io" className="drawio-frame" />
       ) : (
-        <div className="ink-loading">正在加载 draw.io…</div>
+        <Loading className="flex-1" label="draw.io…" />
       )}
-      {saving && <div className="drawio-saving">保存中…</div>}
+      {saving && (
+        <div className="drawio-saving-pill" role="status" aria-live="polite">
+          <Spinner size={13} />
+          <span>同步中</span>
+        </div>
+      )}
       {!ready && (
-        <button className="btn sm drawio-close" onClick={() => closeRef.current()}>
-          取消
-        </button>
+        <div className="drawio-close-pill">
+          <IconButton label="关闭流程图编辑器 (Esc)" onClick={() => closeRef.current()}>
+            <IconClose width={16} height={16} />
+          </IconButton>
+        </div>
       )}
     </div>,
     document.body,

@@ -14,7 +14,7 @@ import { repoCollabBadge } from './RepoMembersDialog'
 import { openShareDialog } from './ShareDialog'
 import { openShortcutsDialog } from './ShortcutsDialog'
 import { openTemplateDialog } from './TemplateDialog'
-import { Button, Caption, cn, IconButton, Kbd } from './ui'
+import { Caption, cn, IconButton } from './ui'
 import { useWindowed } from './useWindowed'
 import {
   IconChevron,
@@ -126,48 +126,56 @@ export default function Sidebar() {
     <aside
       aria-label="主导航侧边栏"
       className={cn(
-        'fixed inset-y-0 left-0 z-30 flex w-(--side-w) flex-col border-r border-line-subtle bg-sunken pt-(--safe-t)',
+        'fixed inset-y-0 left-0 z-40 flex w-(--side-w) flex-col border-r border-line-subtle pt-(--safe-t)',
+        'bg-[var(--glass-bg-strong,color-mix(in_oklab,var(--bg-sunken)_88%,transparent))] backdrop-blur-xl backdrop-saturate-160',
         !sidebarResizing && 'transition-transform duration-(--dur-base) ease-out',
-        'max-md:w-[min(300px,84vw)] max-md:-translate-x-full',
+        'max-md:w-[min(304px,85vw)] max-md:-translate-x-full max-md:bg-[color-mix(in_oklab,var(--bg-sunken)_95%,var(--bg-surface))]',
         sidebarOpen && 'max-md:translate-x-0 max-md:shadow-modal',
         sidebarCollapsed && 'md:-translate-x-full',
       )}
       onClick={(e) => (e.target as Element).closest('a') && setSidebarOpen(false)}
     >
       <div className="flex h-12 shrink-0 items-center justify-between px-3">
-        <Link to="/" className="-ml-1 flex items-center gap-2.5 rounded-md px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover" title="返回 Cairn 首页">
+        <Link
+          to="/"
+          aria-label="返回 Cairn 首页"
+          className="-ml-1 flex items-center gap-2.5 rounded-lg px-1.5 py-1 transition-colors duration-(--dur-fast) hover:bg-hover"
+        >
           <Logo size={24} className="rounded-[6px] shadow-sm" />
-          <span className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink">Cairn</span>
+          <span className="text-[16px] font-bold tracking-[-0.025em] text-ink">Cairn</span>
         </Link>
         <div className="flex items-center gap-0.5">
+          <IconButton
+            data-agent-action="open-search"
+            label="搜索与命令面板 (Ctrl+K)"
+            size="sm"
+            tooltipSide="bottom"
+            onClick={() => setSearchOpen(true)}
+          >
+            <IconSearch width={15} height={15} />
+          </IconButton>
           {repoId && (
-            <IconButton label="返回首页" size="sm" onClick={() => navigate('/')}>
+            <IconButton label="返回首页" size="sm" tooltipSide="bottom" onClick={() => navigate('/')}>
               <IconHome width={15} height={15} />
             </IconButton>
           )}
-          <IconButton label="收起侧边栏 (Ctrl+\\)" size="sm" className="max-md:hidden" onClick={() => setSidebarCollapsed(true)}>
+          <IconButton
+            label="收起侧边栏 (Ctrl+\\)"
+            size="sm"
+            tooltipSide="bottom"
+            className="max-md:hidden"
+            onClick={() => setSidebarCollapsed(true)}
+          >
             <IconSidebarClose width={15} height={15} />
           </IconButton>
         </div>
       </div>
 
-      <button
-        type="button"
-        aria-label="全文搜索与命令面板 (Ctrl+K)"
-        data-agent-action="open-search"
-        className="group mx-2.5 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-lg border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_76%,transparent)] px-2.5 text-[12.5px] text-ink-3 shadow-[0_1px_1px_rgb(0_0_0/0.02)] transition-[border-color,color,background-color,box-shadow] duration-(--dur-fast) hover:border-line hover:bg-surface hover:text-ink md:h-8"
-        onClick={() => setSearchOpen(true)}
-      >
-        <IconSearch width={14} height={14} className="text-ink-4 transition-colors group-hover:text-ink-2" />
-        <span className="flex-1 text-left">搜索 / 命令</span>
-        <Kbd keys={['Ctrl', 'K']} className="max-md:hidden" />
-      </button>
-
       {repoId ? (
         <RepoTree repoId={repoId} onNewRepo={newRepo} />
       ) : (
         <>
-          <nav aria-label="全局页面" className="flex flex-col gap-0.5 px-2">
+          <nav aria-label="全局页面" className="mt-1 flex flex-col gap-0.5 px-2">
             <SideLink to="/" end icon={<IconHome />}>
               首页
             </SideLink>
@@ -183,40 +191,48 @@ export default function Sidebar() {
           </nav>
 
           {pins.length > 0 && (
-            <div className="mt-3 px-2">
+            <div className="mt-3.5 px-2">
               <button
                 type="button"
+                aria-expanded={pinsOpen}
                 className="flex h-6 w-full items-center gap-1 rounded-md px-2 text-[11.5px] font-medium tracking-wide text-ink-4 transition-colors hover:text-ink-2"
                 onClick={() => setPinsOpen((v) => !v)}
               >
-                <IconChevron width={12} height={12} className={cn('transition-transform duration-(--dur-fast)', pinsOpen && 'rotate-90')} />
+                <IconChevron
+                  width={12}
+                  height={12}
+                  className={cn('transition-transform duration-(--dur-base) ease-spring', pinsOpen && 'rotate-90')}
+                />
                 <span>收藏置顶</span>
                 <span className="tabular ml-auto text-[11px]">{pins.length}</span>
               </button>
               {pinsOpen && (
-                <div className="mt-0.5 flex max-h-40 flex-col gap-px overflow-y-auto">
+                <div className="mt-0.5 flex max-h-40 flex-col gap-0.5 overflow-y-auto">
                   {pins.map((p) => (
-                    <div key={p.id} className="group/pin relative flex items-center">
+                    <div
+                      key={p.id}
+                      className="group/pin flex items-center gap-0.5 rounded-lg pr-0.5 transition-colors duration-(--dur-fast) hover:bg-hover"
+                    >
                       <SideLink
                         to={nodePath(p)}
                         title={`${p.repo_name}${p.path ? ' / ' + p.path : ''} / ${nodeTitle(p)}`}
                         icon={p.type === 'table' ? <IconTable /> : <IconDoc />}
+                        className="min-w-0 flex-1 hover:bg-transparent"
                       >
                         {nodeTitle(p)}
                       </SideLink>
-                      <button
-                        type="button"
-                        aria-label="取消置顶"
-                        title="取消置顶"
-                        className="absolute right-1.5 hidden size-5 place-items-center rounded-xs text-warning opacity-85 hover:bg-active hover:opacity-100 group-hover/pin:grid"
+                      <IconButton
+                        label="取消收藏置顶"
+                        size="sm"
+                        className="hidden shrink-0 text-warning opacity-85 hover:bg-active hover:opacity-100 group-hover/pin:inline-flex focus-visible:inline-flex touch:inline-flex"
                         onClick={(e) => {
                           e.preventDefault()
                           e.stopPropagation()
                           togglePin(p.id).then(() => toast('已取消收藏置顶'))
                         }}
                       >
-                        <IconStar width={12} height={12} fill="currentColor" />
-                      </button>
+                        <IconStar width={12.5} height={12.5} fill="currentColor" />
+                      </IconButton>
                     </div>
                   ))}
                 </div>
@@ -225,7 +241,7 @@ export default function Sidebar() {
           )}
 
           <Caption
-            className="mt-3 px-4"
+            className="mt-3.5 px-4"
             action={
               <IconButton label="新建知识库" size="sm" onClick={newRepo} className="-mr-1">
                 <IconPlus width={14} height={14} />
@@ -251,13 +267,11 @@ export default function Sidebar() {
               )
             })}
             {repos.length === 0 && (
-              <button
-                type="button"
-                className="flex h-9 w-full items-center gap-2 rounded-md border border-dashed border-line-strong px-2.5 text-[12.5px] text-ink-3 transition-colors duration-(--dur-fast) hover:border-accent hover:text-accent"
-                onClick={newRepo}
-              >
-                <IconPlus width={14} height={14} /> 新建第一个知识库
-              </button>
+              <div className="flex justify-center py-4">
+                <IconButton label="新建知识库" variant="secondary" size="md" onClick={newRepo}>
+                  <IconPlus width={15} height={15} />
+                </IconButton>
+              </div>
             )}
           </nav>
         </>
@@ -266,11 +280,13 @@ export default function Sidebar() {
       <div className="flex shrink-0 items-center gap-0.5 border-t border-line-subtle px-2 pt-2 pb-[calc(8px+var(--safe-b))]">
         <NavLink
           to="/settings"
-          title="账号与安全"
+          aria-label="账号与系统设置"
           className={({ isActive }) =>
             cn(
-              'flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-[13px] transition-colors duration-(--dur-fast) md:h-8',
-              isActive ? 'bg-active font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              'flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors duration-(--dur-fast) md:h-8',
+              isActive
+                ? 'bg-active font-medium text-ink shadow-[inset_0_0_0_1px_var(--border-subtle)]'
+                : 'text-ink-2 hover:bg-hover hover:text-ink',
             )
           }
         >
@@ -283,13 +299,13 @@ export default function Sidebar() {
             {currentUser ? currentUser.display_name || currentUser.username : '设置'}
           </span>
         </NavLink>
-        <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" onClick={toggleTheme}>
+        <IconButton label={dark ? '切换到浅色模式' : '切换到深色模式'} size="sm" tooltipSide="top" onClick={toggleTheme}>
           {dark ? <IconSun width={15} height={15} /> : <IconMoon width={15} height={15} />}
         </IconButton>
-        <IconButton label="键盘快捷键 (?)" size="sm" className="max-md:hidden" onClick={openShortcutsDialog}>
+        <IconButton label="键盘快捷键 (?)" size="sm" tooltipSide="top" className="max-md:hidden" onClick={openShortcutsDialog}>
           <IconKeyboard width={15} height={15} />
         </IconButton>
-        <IconButton label="退出登录" size="sm" onClick={logout}>
+        <IconButton label="退出登录" size="sm" tooltipSide="top" onClick={logout}>
           <IconLogout width={15} height={15} />
         </IconButton>
       </div>
@@ -302,7 +318,7 @@ export default function Sidebar() {
         title="拖拽调整宽度 · 双击恢复默认"
         className={cn(
           'absolute inset-y-0 -right-[3px] z-40 w-[6px] cursor-col-resize select-none max-md:hidden',
-          'after:absolute after:inset-y-0 after:left-[2px] after:w-[2px] after:transition-colors hover:after:bg-accent/45',
+          'after:absolute after:inset-y-0 after:left-[2px] after:w-[2px] after:transition-colors hover:after:bg-accent/55',
           sidebarResizing && 'after:bg-accent',
         )}
         onPointerDown={startResize}
@@ -320,6 +336,7 @@ function SideLink({
   badge,
   count,
   title,
+  className,
   children,
 }: {
   to: string
@@ -328,6 +345,7 @@ function SideLink({
   badge?: string
   count?: number
   title?: string
+  className?: string
   children: React.ReactNode
 }) {
   return (
@@ -337,9 +355,12 @@ function SideLink({
       title={title}
       className={({ isActive }) =>
         cn(
-          'group flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors duration-(--dur-fast) md:h-8 touch:h-10',
-          '[&>svg]:size-4 [&>svg]:shrink-0',
-          isActive ? 'bg-active font-medium text-ink [&>svg]:text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink [&>svg]:text-ink-3',
+          'group relative flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-[background-color,color,box-shadow] duration-(--dur-fast) md:h-8 touch:h-10',
+          '[&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:transition-transform [&>svg]:duration-(--dur-fast) group-hover:[&>svg]:scale-[1.05]',
+          isActive
+            ? 'bg-active font-medium text-ink shadow-[inset_2px_0_0_var(--accent)] [&>svg]:text-ink'
+            : 'text-ink-2 hover:bg-hover hover:text-ink [&>svg]:text-ink-3',
+          className,
         )
       }
       onClick={(e) => {
@@ -352,7 +373,7 @@ function SideLink({
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {badge && (
-        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
+        <span className="shrink-0 rounded-md bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
           {badge}
         </span>
       )}
@@ -373,13 +394,13 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string; ro
         resolve(id)
       }
       return (
-        <Modal title={`移动「${nodeName}」到其他知识库`} onClose={() => done(null)}>
+        <Modal title={`移动「${nodeName}」`} onClose={() => done(null)}>
           <ModalBody className="flex flex-col gap-1.5">
             {targets.map((r) => (
               <button
                 key={r.id}
                 type="button"
-                className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 text-left text-[13px] font-medium text-ink transition-colors hover:border-accent hover:bg-accent-softer"
+                className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-line-subtle bg-surface px-3 text-left text-[13px] font-medium text-ink transition-colors hover:border-accent hover:bg-accent-softer"
                 onClick={() => done(r.id)}
               >
                 <RepoMark repo={r} size={20} />
@@ -388,7 +409,9 @@ function pickMoveRepoDialog(repos: { id: string; name: string; icon?: string; ro
             ))}
           </ModalBody>
           <ModalActions>
-            <Button onClick={() => done(null)}>取消</Button>
+            <IconButton label="取消" variant="secondary" size="md" onClick={() => done(null)}>
+              <IconClose width={15} height={15} />
+            </IconButton>
           </ModalActions>
         </Modal>
       )
@@ -418,7 +441,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [drag, setDrag] = useState<{ id: string; over?: string; pos?: DropPos } | null>(null)
-  // files dragged in from the desktop: false = none, null = the root, else the node to import into
   const [fileDrop, setFileDrop] = useState<string | null | false>(false)
   const treeScrollRef = useRef<HTMLDivElement>(null)
   const repo = repos.find((r) => r.id === repoId)
@@ -454,7 +476,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     return false
   }, [expanded, kids])
 
-  // make sure the active doc is visible
   useEffect(() => {
     if (!activeId) return
     let cur = byId.get(activeId)
@@ -629,7 +650,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     await loadTree(repoId)
   }
 
-  /** compute parent + sort for dropping `node` relative to `target` */
   const placement = (target: TreeNode, pos: DropPos): [string | null, number] => {
     if (pos === 'inside') {
       const list = kids.get(target.id) ?? []
@@ -850,7 +870,6 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
   const trimmedFilter = filter.trim().toLowerCase()
   const flat = useMemo(() => {
     if (trimmedFilter) {
-      // When filtering, include matching nodes and their ancestors so hierarchy stays clear
       const keep = new Set<string>()
       for (const n of nodes) {
         if (nodeTitle(n).toLowerCase().includes(trimmedFilter)) {
@@ -896,6 +915,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
     const rowCanDrag = Boolean(repo && repo.role !== 'viewer') || Boolean(n.parent_id && byId.get(n.parent_id)?.can_edit_subtree)
     const dropInside = (drag?.over === n.id && drag.pos === 'inside') || fileDrop === n.id
     const label = nodeTitle(n)
+    const hasTrailingBadges = inSplit || Boolean(n.member_count && n.member_count > 0) || isPinned
     const activate = (altSplit = false) => {
       if (isRenaming) return
       if (altSplit) {
@@ -919,10 +939,10 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         aria-expanded={children.length > 0 ? open : undefined}
         aria-selected={active}
         className={cn(
-          'group relative mb-px flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none select-none touch:h-10',
-          'transition-colors duration-(--dur-fast) focus-visible:ring-2 focus-visible:ring-accent-ring',
+          'group relative mb-px flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-1 text-[13px] outline-none select-none touch:h-10',
+          'transition-[background-color,color,box-shadow] duration-(--dur-fast) focus-visible:ring-2 focus-visible:ring-accent-ring',
           active
-            ? 'bg-active font-medium text-ink'
+            ? 'bg-active font-medium text-ink shadow-[inset_2px_0_0_var(--accent)]'
             : inSplit
               ? 'bg-accent-softer/75 font-medium text-ink ring-1 ring-inset ring-accent/25'
               : 'text-ink-2 hover:bg-hover hover:text-ink',
@@ -931,7 +951,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           drag?.over === n.id && drag.pos === 'before' && 'before:absolute before:inset-x-2 before:-top-px before:h-0.5 before:rounded-full before:bg-accent',
           drag?.over === n.id && drag.pos === 'after' && 'after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent',
         )}
-        style={{ paddingLeft: 6 + depth * 16 }}
+        style={{ paddingLeft: 6 + depth * 15 }}
         draggable={rowCanDrag && !trimmedFilter && !isRenaming}
         onDragStart={(e) => {
           if (!rowCanDrag) return
@@ -973,7 +993,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         <button
           type="button"
           className={cn(
-            'grid size-5 shrink-0 place-items-center rounded-[4px] text-ink-4 transition-[transform,background-color] duration-(--dur-fast) ease-out hover:bg-active hover:text-ink-2',
+            'grid size-5 shrink-0 place-items-center rounded-[5px] text-ink-4 transition-[transform,background-color,color] duration-(--dur-base) ease-spring hover:bg-active hover:text-ink-2',
             open && 'rotate-90',
             !children.length && 'invisible',
           )}
@@ -993,7 +1013,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
             aria-label="重命名节点"
             value={renameText}
             placeholder={n.type === 'table' ? '未命名表格' : '无标题文档'}
-            className="ml-1 h-6 min-w-0 flex-1 rounded-xs border border-accent bg-surface px-1.5 text-[12.5px] font-normal text-ink outline-none"
+            className="ml-1 h-6 min-w-0 flex-1 rounded-sm border border-accent bg-surface px-1.5 text-[12.5px] font-normal text-ink outline-none"
             onClick={(e) => e.stopPropagation()}
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setRenameText(e.target.value)}
@@ -1014,21 +1034,23 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         ) : (
           <span className="min-w-0 flex-1 truncate pl-1">{label}</span>
         )}
-        {!isRenaming && inSplit && (
-          <span title="已在右侧分屏打开" className="mr-0.5 inline-flex shrink-0 text-accent opacity-85 group-hover:hidden">
-            <IconSplit width={11.5} height={11.5} />
+        {!isRenaming && hasTrailingBadges && (
+          <span className="flex shrink-0 items-center gap-1 pr-1 group-hover:hidden group-focus-within:hidden touch:hidden">
+            {inSplit && (
+              <span title="已在右侧分屏打开" className="inline-flex text-accent opacity-85">
+                <IconSplit width={11.5} height={11.5} />
+              </span>
+            )}
+            {Boolean(n.member_count && n.member_count > 0) && (
+              <span title={`${n.member_count} 位页面协作者`} className="inline-flex text-accent opacity-80">
+                <IconUsers width={11.5} height={11.5} />
+              </span>
+            )}
+            {isPinned && <IconStar width={11} height={11} fill="currentColor" className="text-warning opacity-80" />}
           </span>
-        )}
-        {!isRenaming && Boolean(n.member_count && n.member_count > 0) && (
-          <span title={`${n.member_count} 位页面协作者`} className="mr-0.5 inline-flex shrink-0 text-accent opacity-80 group-hover:hidden">
-            <IconUsers width={11.5} height={11.5} />
-          </span>
-        )}
-        {!isRenaming && isPinned && (
-          <IconStar width={11} height={11} fill="currentColor" className="mr-0.5 shrink-0 text-warning opacity-80 group-hover:hidden" />
         )}
         {!isRenaming && (
-          <span className="hidden shrink-0 gap-px group-hover:flex group-focus-within:flex touch:flex">
+          <span className="hidden shrink-0 items-center gap-0.5 pl-0.5 group-hover:inline-flex group-focus-within:inline-flex touch:inline-flex">
             {rowCanCreateSub && (
               <IconButton
                 label="新建子文档"
@@ -1039,7 +1061,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                   create(n.id, 'doc')
                 }}
               >
-                <IconPlus width={14} height={14} />
+                <IconPlus width={13.5} height={13.5} />
               </IconButton>
             )}
             <IconButton
@@ -1051,7 +1073,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                 nodeMenu(e.currentTarget, n)
               }}
             >
-              <IconMore width={14} height={14} />
+              <IconMore width={13.5} height={13.5} />
             </IconButton>
           </span>
         )}
@@ -1064,14 +1086,14 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       <div className="flex shrink-0 items-center gap-0.5 px-2 pb-1.5">
         <button
           type="button"
-          className="group/sw flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13.5px] font-semibold text-ink transition-colors hover:bg-hover"
-          title={repo ? '切换知识库或前往知识库目录' : '前往「与我共享」或切换知识库'}
+          aria-label={repo ? `切换知识库（当前：${repo.name}）` : '切换知识库'}
+          className="group/sw flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13.5px] font-semibold text-ink transition-colors hover:bg-hover"
           onClick={(e) => openSwitcher(e.currentTarget)}
         >
           {repo ? <RepoMark repo={repo} size={20} /> : <IconUsers width={16} height={16} className="shrink-0 text-accent" />}
           <span className="min-w-0 flex-1 truncate">{repo?.name ?? '与我共享'}</span>
           {repoCollab && (
-            <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
+            <span className="shrink-0 rounded-md bg-active px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ink-3">
               {repoCollab.label}
             </span>
           )}
@@ -1079,7 +1101,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         </button>
         {repo && !isViewer && (
           <IconButton
-            label="新建内容"
+            label="新建页面"
             size="sm"
             onClick={(e) =>
               openMenu(e.currentTarget, [
@@ -1117,16 +1139,17 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       </div>
 
       {repoPins.length > 0 && !trimmedFilter && (
-        <div className="mx-2 mb-1.5 rounded-lg border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_45%,transparent)] px-1.5 py-1">
+        <div className="mx-2 mb-1.5 rounded-xl border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_50%,transparent)] px-1.5 py-1">
           <button
             type="button"
+            aria-expanded={pinsOpen}
             className="flex h-5 w-full items-center gap-1 px-1 text-[11px] font-medium text-ink-4 hover:text-ink-2"
             onClick={() => setPinsOpen((v) => !v)}
           >
             <IconStar width={11} height={11} fill="currentColor" className="text-warning" />
-            <span>本库置顶</span>
+            <span>置顶</span>
             <span className="tabular ml-auto">{repoPins.length}</span>
-            <IconChevron width={11} height={11} className={cn('transition-transform', pinsOpen && 'rotate-90')} />
+            <IconChevron width={11} height={11} className={cn('transition-transform duration-(--dur-base) ease-spring', pinsOpen && 'rotate-90')} />
           </button>
           {pinsOpen && (
             <div className="mt-0.5 flex max-h-28 flex-col gap-px overflow-y-auto">
@@ -1145,7 +1168,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
                     }}
                     title={p.path ? `${p.path} / ${nodeTitle(p)}` : nodeTitle(p)}
                     className={cn(
-                      'flex h-7 items-center gap-1.5 rounded-sm px-1.5 text-[12.5px] transition-colors',
+                      'flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] transition-colors',
                       on
                         ? 'bg-active font-medium text-ink'
                         : inSplit
@@ -1165,25 +1188,30 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
       )}
 
       {nodes.length > 0 && (
-        <div className="mx-2.5 mb-1.5 flex shrink-0 items-center gap-1">
-          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_55%,transparent)] px-2 text-[12px] focus-within:border-line-strong focus-within:bg-surface">
+        <div className="mx-2 mb-1.5 flex shrink-0 items-center gap-1">
+          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_60%,transparent)] px-2 text-[12px] transition-colors focus-within:border-line-strong focus-within:bg-surface">
             <IconSearch width={12} height={12} className="shrink-0 text-ink-4" />
             <input
               value={filter}
               aria-label="筛选目录"
-              placeholder="筛选目录…"
+              placeholder="筛选…"
               className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
               onChange={(e) => setFilter(e.target.value)}
               onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
             />
             {filter && (
-              <button type="button" aria-label="清除筛选" className="grid size-4 place-items-center rounded-xs text-ink-4 hover:text-ink" onClick={() => setFilter('')}>
+              <button
+                type="button"
+                aria-label="清除筛选"
+                className="grid size-4 shrink-0 place-items-center rounded-xs text-ink-4 hover:text-ink"
+                onClick={() => setFilter('')}
+              >
                 <IconClose width={11} height={11} />
               </button>
             )}
           </div>
           {activeId && (
-            <IconButton label="定位当前文档" size="sm" onClick={locateActive}>
+            <IconButton label="定位当前页面" size="sm" onClick={locateActive}>
               <IconLocate width={13} height={13} />
             </IconButton>
           )}
@@ -1201,7 +1229,7 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
         aria-label={`${repo?.name ?? '知识库'}目录树`}
         className={cn(
           'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2',
-          fileDrop === null && 'rounded-md bg-accent-softer shadow-[inset_0_0_0_1px_var(--accent-ring)]',
+          fileDrop === null && 'rounded-lg bg-accent-softer shadow-[inset_0_0_0_1px_var(--accent-ring)]',
         )}
         onContextMenu={(e) => {
           if (isNodeOnlyScope || isViewer || (e.target as HTMLElement).closest('[data-row]')) return
@@ -1241,34 +1269,27 @@ const RepoTree = memo(function RepoTree({ repoId, onNewRepo }: { repoId: string;
           (isViewer ? (
             <div className="px-3 py-6 text-center text-[12px] text-ink-4">暂无内容</div>
           ) : (
-            <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
-              <button
-                type="button"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-[12.5px] font-medium text-ink shadow-sm transition-colors hover:bg-hover"
-                onClick={() => create(null, 'doc')}
-              >
-                <IconDocPlus width={15} height={15} /> 新建第一篇文档
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                onClick={() => create(null, 'table')}
-              >
-                <IconTable width={13.5} height={13.5} /> 或新建多维表格
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-accent transition-colors hover:bg-accent-softer"
-                onClick={() => openTemplateDialog({ repoId, parentId: null, repos: writableRepos })}
-              >
-                <IconSparkles width={13} height={13} /> 从模板新建…
-              </button>
+            <div className="flex flex-col items-center py-6">
+              <div className="glass-pill inline-flex items-center gap-1 rounded-xl border border-line-subtle bg-surface/80 p-1 shadow-sm">
+                <IconButton label="新建文档" variant="primary" size="md" onClick={() => create(null, 'doc')}>
+                  <IconDocPlus width={15} height={15} />
+                </IconButton>
+                <IconButton label="新建多维表格" size="md" onClick={() => create(null, 'table')}>
+                  <IconTable width={15} height={15} />
+                </IconButton>
+                <IconButton
+                  label="从模板新建"
+                  size="md"
+                  onClick={() => openTemplateDialog({ repoId, parentId: null, repos: writableRepos })}
+                >
+                  <IconSparkles width={15} height={15} />
+                </IconButton>
+              </div>
             </div>
           ))}
         {nodes.length > 0 && trimmedFilter && flat.length === 0 && (
-          <div className="px-3 py-6 text-center text-[12px] text-ink-4">没有匹配的目录项</div>
+          <div className="px-3 py-6 text-center text-[12px] text-ink-4">无匹配项</div>
         )}
-        {/* drop zone to move items to the end of root */}
         {!isViewer && (
           <div
             className="h-10"

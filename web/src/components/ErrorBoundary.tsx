@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { IconRefresh } from './icons'
-import { Button } from './ui'
+import { IconRefresh, IconRestore } from './icons'
+import { IconButton } from './ui'
 
 interface Props {
   children: ReactNode
@@ -30,25 +30,27 @@ export default class ErrorBoundary extends Component<Props, { error: Error | nul
   render() {
     const { error } = this.state
     if (!error) return this.props.children
-    // a chunk of an older build that the server no longer has: only a reload helps
     const stale = /dynamically imported module|Importing a module script failed|Failed to fetch/i.test(error.message)
     return (
       <div className="flex min-h-[70dvh] flex-col items-center justify-center px-6 py-16 text-center" role="alert">
         <div className="max-w-md rounded-2xl border border-line-subtle bg-surface p-6 shadow-card">
-          <strong className="block text-[16px] font-semibold text-ink">{stale ? '应用已更新' : '页面出错了'}</strong>
-          <p className="mt-2 mb-0 text-[13px] leading-relaxed text-ink-3">
-            {stale ? '请重新加载页面以使用新版本。' : '这个页面渲染时出现了问题，已保存的内容不受影响。'}
-          </p>
+          <strong className="block text-[18px] font-bold tracking-[-0.02em] text-ink">
+            {stale ? '应用版本已更新' : '页面渲染异常'}
+          </strong>
           {!stale && (
-            <pre className="mt-3.5 max-h-32 overflow-auto rounded-lg border border-line-subtle bg-inset p-3 text-left font-mono text-[11.5px] whitespace-pre-wrap break-words text-ink-2">
+            <pre className="mt-3.5 max-h-32 overflow-auto rounded-xl border border-line-subtle bg-inset p-3 text-left font-mono text-[11.5px] whitespace-pre-wrap break-words text-ink-2">
               {error.message}
             </pre>
           )}
-          <div className="mt-5 flex justify-center gap-2">
-            {!stale && <Button onClick={() => this.setState({ error: null })}>重试</Button>}
-            <Button variant="primary" icon={<IconRefresh width={14} height={14} />} onClick={() => location.reload()}>
-              重新加载
-            </Button>
+          <div className="mt-5 inline-flex items-center gap-1.5 rounded-xl border border-line-subtle bg-inset/60 p-1">
+            {!stale && (
+              <IconButton label="重试当前页面" size="md" variant="secondary" onClick={() => this.setState({ error: null })}>
+                <IconRestore width={15} height={15} />
+              </IconButton>
+            )}
+            <IconButton label="重新加载应用" size="md" variant="primary" onClick={() => location.reload()}>
+              <IconRefresh width={15} height={15} />
+            </IconButton>
           </div>
         </div>
       </div>

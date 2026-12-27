@@ -46,11 +46,34 @@ import {
 } from './syntaxTheme'
 
 const ZOOM_SVG =
-  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>'
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg>'
+const COPY_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+const COPIED_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+const WRAP_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><path d="M3 18h7"/></svg>'
+const EDIT_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+const TRASH_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+const DONE_SVG =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
 const CHEVRON_SVG =
   '<svg class="ink-lang-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
 const CHECK_SVG =
   '<svg class="ink-lang-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+
+function flashCopyFeedback(btn: HTMLButtonElement) {
+  btn.innerHTML = COPIED_SVG
+  btn.classList.add('is-copied')
+  window.setTimeout(() => {
+    if (btn.isConnected) {
+      btn.innerHTML = COPY_SVG
+      btn.classList.remove('is-copied')
+    }
+  }, 1400)
+}
 
 let svgPurifier: ReturnType<typeof DOMPurify> | null = null
 function sanitizeMermaidSvg(rawHtml: string): string {
@@ -86,10 +109,11 @@ function mountLanguageChip(
   wrap.className = 'ink-lang'
   const input = document.createElement('input')
   input.className = 'ink-lang-input'
-  input.placeholder = '纯文本'
+  input.placeholder = 'text'
   input.spellcheck = false
   input.autocomplete = 'off'
-  input.title = '代码语言：输入或从列表中选择'
+  input.setAttribute('aria-label', '选择代码语言')
+  input.title = '选择代码语言'
   input.value = initialLang
   input.readOnly = readonly
   wrap.appendChild(input)
@@ -213,6 +237,7 @@ function mountLanguageChip(
     if (menu || input.readOnly) return
     menu = document.createElement('div')
     menu.className = 'ink-lang-menu'
+    menu.dataset.floatingOpen = '1'
     menu.setAttribute('role', 'listbox')
     wrap.classList.add('open')
     document.body.appendChild(menu)
@@ -304,10 +329,12 @@ function createCodeMirrorEditor(opts: {
   cm: CMEditorView
   setDoc: (next: string) => void
   setLang: (lang: string) => void
+  setWrap: (wrap: boolean) => void
   focus: () => void
   destroy: () => void
 } {
   const langComp = new Compartment()
+  const wrapComp = new Compartment()
   let syncingFromPM = false
 
   const loadLang = (langName: string, cmView: CMEditorView) => {
@@ -384,7 +411,7 @@ function createCodeMirrorEditor(opts: {
         langComp.of([]),
         CMEditorState.readOnly.of(opts.readonly),
         CMEditorView.editable.of(!opts.readonly),
-        ...(opts.lineWrapping ? [CMEditorView.lineWrapping] : []),
+        wrapComp.of(opts.lineWrapping ? CMEditorView.lineWrapping : []),
         history(),
         escapeKeys,
         cmKeymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
@@ -410,6 +437,9 @@ function createCodeMirrorEditor(opts: {
     },
     setLang(lang: string) {
       loadLang(lang, cm)
+    },
+    setWrap(wrap: boolean) {
+      cm.dispatch({ effects: wrapComp.reconfigure(wrap ? CMEditorView.lineWrapping : []) })
     },
     focus() {
       cm.focus()
@@ -468,7 +498,7 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
   dom.className = 'milkdown-code-block ink-textdiagram'
   dom.contentEditable = 'false'
 
-  // Floating hover pills when collapsed
+  // Floating glass hover pills when collapsed (100% icon-only action pills)
   const hoverBar = document.createElement('div')
   hoverBar.className = 'qj-diagram-hoverbar'
   const hoverBadge = document.createElement('span')
@@ -477,40 +507,57 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
   const zoomHoverBtn = document.createElement('button')
   zoomHoverBtn.type = 'button'
   zoomHoverBtn.className = 'qj-media-pill'
-  zoomHoverBtn.title = '灯箱矢量放大查看'
-  zoomHoverBtn.innerHTML = `${ZOOM_SVG}<span>放大</span>`
-  hoverBar.append(hoverBadge, zoomHoverBtn)
+  zoomHoverBtn.setAttribute('aria-label', '灯箱放大查看')
+  zoomHoverBtn.title = '灯箱放大查看'
+  zoomHoverBtn.innerHTML = ZOOM_SVG
+  const copyHoverBtn = document.createElement('button')
+  copyHoverBtn.type = 'button'
+  copyHoverBtn.className = 'qj-media-pill'
+  copyHoverBtn.setAttribute('aria-label', '复制 Mermaid 代码')
+  copyHoverBtn.title = '复制 Mermaid 代码'
+  copyHoverBtn.innerHTML = COPY_SVG
+  hoverBar.append(hoverBadge, zoomHoverBtn, copyHoverBtn)
 
   const editHoverBtn = document.createElement('button')
   editHoverBtn.type = 'button'
   editHoverBtn.className = 'qj-media-pill qj-open-block-editor'
-  editHoverBtn.textContent = '编辑'
+  editHoverBtn.setAttribute('aria-label', '编辑 Mermaid 图表')
+  editHoverBtn.title = '编辑 Mermaid 图表'
+  editHoverBtn.innerHTML = EDIT_SVG
   if (view.editable) hoverBar.appendChild(editHoverBtn)
 
-  // Split editing toolbar
+  // Split editing toolbar (icon-only floating glass controls)
   const toolbar = document.createElement('div')
   toolbar.className = 'td-toolbar'
   const badge = document.createElement('span')
   badge.className = 'td-badge'
-  badge.textContent = 'Mermaid 图表'
+  badge.textContent = 'Mermaid'
   const spacer = document.createElement('span')
   spacer.className = 'td-spacer'
   const zoomEditBtn = document.createElement('button')
   zoomEditBtn.type = 'button'
   zoomEditBtn.className = 'td-btn'
-  zoomEditBtn.textContent = '灯箱放大'
+  zoomEditBtn.setAttribute('aria-label', '灯箱放大预览')
+  zoomEditBtn.title = '灯箱放大预览'
+  zoomEditBtn.innerHTML = ZOOM_SVG
   const copyBtn = document.createElement('button')
   copyBtn.type = 'button'
   copyBtn.className = 'td-btn'
-  copyBtn.textContent = '复制代码'
+  copyBtn.setAttribute('aria-label', '复制代码')
+  copyBtn.title = '复制代码'
+  copyBtn.innerHTML = COPY_SVG
   const delBtn = document.createElement('button')
   delBtn.type = 'button'
   delBtn.className = 'td-btn danger'
-  delBtn.textContent = '删除'
+  delBtn.setAttribute('aria-label', '删除图表块')
+  delBtn.title = '删除图表块'
+  delBtn.innerHTML = TRASH_SVG
   const doneBtn = document.createElement('button')
   doneBtn.type = 'button'
   doneBtn.className = 'td-btn primary'
-  doneBtn.textContent = '完成'
+  doneBtn.setAttribute('aria-label', '完成编辑')
+  doneBtn.title = '完成编辑'
+  doneBtn.innerHTML = DONE_SVG
   toolbar.append(badge, spacer, zoomEditBtn, copyBtn, delBtn, doneBtn)
 
   const body = document.createElement('div')
@@ -555,6 +602,9 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
       })
       .catch((err: any) => {
         if (destroyed || mySeq !== renderSeq) return
+        if (previewContent.querySelector('.ink-preview-hint') && !previewContent.querySelector('svg')) {
+          previewContent.innerHTML = ''
+        }
         dom.classList.add('has-error')
         errorBox.hidden = false
         errorBox.innerHTML = ''
@@ -609,6 +659,12 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
 
   zoomHoverBtn.addEventListener('click', triggerZoom)
   zoomEditBtn.addEventListener('click', triggerZoom)
+  copyHoverBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    void copyText(node.textContent, '已复制 Mermaid 代码')
+    flashCopyFeedback(copyHoverBtn)
+  })
   editHoverBtn.addEventListener('click', (e) => {
     e.preventDefault()
     e.stopPropagation()
@@ -617,6 +673,7 @@ function createMermaidBlockView(initialNode: PMNode, view: EditorView, getPos: (
   copyBtn.addEventListener('click', (e) => {
     e.preventDefault()
     void copyText(node.textContent, '已复制 Mermaid 代码')
+    flashCopyFeedback(copyBtn)
   })
   delBtn.addEventListener('click', (e) => {
     e.preventDefault()
@@ -702,15 +759,16 @@ function createDrawingBlockView(
     hoverBar.className = 'qj-diagram-hoverbar'
     const chip = document.createElement('span')
     chip.className = 'qj-diagram-chip'
-    chip.textContent = kind === 'excalidraw' ? 'Excalidraw 画板' : 'draw.io 流程图'
+    chip.textContent = kind === 'excalidraw' ? 'Excalidraw' : 'draw.io'
     hoverBar.appendChild(chip)
 
     if (ref.svg) {
       const zoomBtn = document.createElement('button')
       zoomBtn.type = 'button'
       zoomBtn.className = 'qj-media-pill'
-      zoomBtn.title = '灯箱矢量放大查看'
-      zoomBtn.innerHTML = `${ZOOM_SVG}<span>放大</span>`
+      zoomBtn.setAttribute('aria-label', '灯箱放大查看')
+      zoomBtn.title = '灯箱放大查看'
+      zoomBtn.innerHTML = ZOOM_SVG
       zoomBtn.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -732,7 +790,10 @@ function createDrawingBlockView(
       const editBtn = document.createElement('button')
       editBtn.type = 'button'
       editBtn.className = 'qj-media-pill'
-      editBtn.textContent = `编辑${meta.label}`
+      const editLabel = `编辑${meta.label}`
+      editBtn.setAttribute('aria-label', editLabel)
+      editBtn.title = editLabel
+      editBtn.innerHTML = EDIT_SVG
       editBtn.addEventListener('click', (e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -792,29 +853,58 @@ function createMathBlockView(initialNode: PMNode, view: EditorView, getPos: () =
   hoverBar.className = 'qj-diagram-hoverbar'
   const chip = document.createElement('span')
   chip.className = 'qj-diagram-chip'
-  chip.textContent = 'LaTeX 公式'
-  hoverBar.appendChild(chip)
+  chip.textContent = 'LaTeX'
+  const copyHoverBtn = document.createElement('button')
+  copyHoverBtn.type = 'button'
+  copyHoverBtn.className = 'qj-media-pill'
+  copyHoverBtn.setAttribute('aria-label', '复制 LaTeX 公式')
+  copyHoverBtn.title = '复制 LaTeX 公式'
+  copyHoverBtn.innerHTML = COPY_SVG
+  copyHoverBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    void copyText(node.textContent, '已复制公式')
+    flashCopyFeedback(copyHoverBtn)
+  })
+  hoverBar.append(chip, copyHoverBtn)
 
   const editBtn = document.createElement('button')
   editBtn.type = 'button'
   editBtn.className = 'qj-media-pill qj-open-block-editor'
-  editBtn.textContent = '编辑公式'
+  editBtn.setAttribute('aria-label', '编辑数学公式')
+  editBtn.title = '编辑数学公式'
+  editBtn.innerHTML = EDIT_SVG
   if (view.editable) hoverBar.appendChild(editBtn)
 
   const editorWrap = document.createElement('div')
   editorWrap.className = 'qj-math-editor hidden'
   const editorBar = document.createElement('div')
   editorBar.className = 'td-toolbar'
-  editorBar.innerHTML = '<span class="td-badge">LaTeX 公式块</span><span class="td-spacer"></span>'
+  editorBar.innerHTML = '<span class="td-badge">LaTeX</span><span class="td-spacer"></span>'
+  const copyEditBtn = document.createElement('button')
+  copyEditBtn.type = 'button'
+  copyEditBtn.className = 'td-btn'
+  copyEditBtn.setAttribute('aria-label', '复制公式')
+  copyEditBtn.title = '复制公式'
+  copyEditBtn.innerHTML = COPY_SVG
+  copyEditBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    void copyText(node.textContent, '已复制公式')
+    flashCopyFeedback(copyEditBtn)
+  })
   const delBtn = document.createElement('button')
   delBtn.type = 'button'
   delBtn.className = 'td-btn danger'
-  delBtn.textContent = '删除'
+  delBtn.setAttribute('aria-label', '删除公式块')
+  delBtn.title = '删除公式块'
+  delBtn.innerHTML = TRASH_SVG
   const doneBtn = document.createElement('button')
   doneBtn.type = 'button'
   doneBtn.className = 'td-btn primary'
-  doneBtn.textContent = '完成'
-  editorBar.append(delBtn, doneBtn)
+  doneBtn.setAttribute('aria-label', '完成编辑')
+  doneBtn.title = '完成编辑'
+  doneBtn.innerHTML = DONE_SVG
+  editorBar.append(copyEditBtn, delBtn, doneBtn)
   const cmHost = document.createElement('div')
   cmHost.className = 'qj-math-cm'
   editorWrap.append(editorBar, cmHost)
@@ -941,8 +1031,10 @@ function createTableEmbedBlockView(initialNode: PMNode, view: EditorView, getPos
   if (view.editable) {
     const delBtn = document.createElement('button')
     delBtn.type = 'button'
-    delBtn.className = 'qj-media-pill'
-    delBtn.textContent = '移除嵌入'
+    delBtn.className = 'qj-media-pill danger'
+    delBtn.setAttribute('aria-label', '移除多维表格嵌入')
+    delBtn.title = '移除多维表格嵌入'
+    delBtn.innerHTML = TRASH_SVG
     delBtn.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1036,6 +1128,7 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
   let unobserve: (() => void) | null = null
   let destroyed = false
   let placeholderSeq = 0
+  let lineWrapped = false
 
   const dom = document.createElement('div')
   dom.className = 'milkdown-code-block qj-code-block'
@@ -1052,16 +1145,41 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
     view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...cur.attrs, language: nextLang }))
   })
 
+  const actionGroup = document.createElement('div')
+  actionGroup.className = 'qj-code-actions'
+
+  const wrapBtn = document.createElement('button')
+  wrapBtn.type = 'button'
+  wrapBtn.className = 'qj-ro-code-copy'
+  wrapBtn.setAttribute('aria-label', '切换自动换行')
+  wrapBtn.setAttribute('aria-pressed', 'false')
+  wrapBtn.title = '切换自动换行'
+  wrapBtn.innerHTML = WRAP_SVG
+  wrapBtn.addEventListener('mousedown', (e) => e.preventDefault())
+  wrapBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    lineWrapped = !lineWrapped
+    dom.classList.toggle('is-wrapped', lineWrapped)
+    wrapBtn.classList.toggle('is-active', lineWrapped)
+    wrapBtn.setAttribute('aria-pressed', String(lineWrapped))
+    cmHandle?.setWrap(lineWrapped)
+  })
+
   const copyBtn = document.createElement('button')
   copyBtn.type = 'button'
   copyBtn.className = 'qj-ro-code-copy'
-  copyBtn.textContent = '复制'
+  copyBtn.setAttribute('aria-label', '复制代码')
+  copyBtn.title = '复制代码'
+  copyBtn.innerHTML = COPY_SVG
   copyBtn.addEventListener('mousedown', (e) => e.preventDefault())
   copyBtn.addEventListener('click', (e) => {
     e.preventDefault()
     void copyText(node.textContent, '已复制')
+    flashCopyFeedback(copyBtn)
   })
-  tools.appendChild(copyBtn)
+
+  actionGroup.append(wrapBtn, copyBtn)
+  tools.appendChild(actionGroup)
 
   const host = document.createElement('div')
   host.className = 'codemirror-host qj-cm-host'
@@ -1107,7 +1225,7 @@ function createStandardCodeBlockView(initialNode: PMNode, view: EditorView, getP
       doc: node.textContent,
       language: String(node.attrs.language ?? ''),
       readonly: !view.editable,
-      lineWrapping: false,
+      lineWrapping: lineWrapped,
       onTextChange: (nextCode) => replaceBlockText(view, getPos, nextCode),
       onExit: (dir) => {
         if (dir === 'up' || dir === 'down') moveCaretOutsideBlock(view, getPos, dir)

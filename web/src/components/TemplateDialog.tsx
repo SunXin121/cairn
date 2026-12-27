@@ -1,3 +1,4 @@
+import { Maximize2, Minimize2 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import {
   api,
@@ -24,14 +25,19 @@ import { confirmDialog, Modal, ModalActions, ModalBody, mount, openPopover, toas
 import IconPicker from './IconPicker'
 import {
   IconCheck,
+  IconClose,
   IconDoc,
+  IconEye,
+  IconGlobe,
+  IconLibrary,
   IconSearch,
   IconSparkles,
   IconTable,
   IconTrash,
   NodeIcon,
+  RepoMark,
 } from './icons'
-import { Badge, Button, cn, Input, Loading } from './ui'
+import { Badge, Button, cn, IconButton, Input, Loading, Segmented, Select, type SelectOption } from './ui'
 
 const LazyShareMarkdownView = lazy(() => import('./ShareMarkdownView'))
 
@@ -89,9 +95,9 @@ export function openDefaultRecordTemplateDialog(opts: {
 }
 
 const KIND_LABELS: Record<TemplateKind, string> = {
-  doc: '文档模板',
-  table: '多维表格模板',
-  record_doc: '记录正文模板',
+  doc: '文档',
+  table: '多维表格',
+  record_doc: '记录模板',
 }
 
 function TemplateGalleryModal({
@@ -114,6 +120,8 @@ function TemplateGalleryModal({
   const [details, setDetails] = useState<Record<string, TemplateDetail>>({})
   const [detailLoading, setDetailLoading] = useState(false)
   const [applying, setApplying] = useState(false)
+  const [zenPreview, setZenPreview] = useState(false)
+  const [mobilePreview, setMobilePreview] = useState(false)
 
   useEffect(() => {
     if (!initialRepos?.length && !targetDocId) {
@@ -127,25 +135,29 @@ function TemplateGalleryModal({
     }
   }, [initialRepos, targetDocId, chosenRepoId])
 
-  const loadList = async () => {
-    setLoading(true)
-    try {
-      const items = await api.templates({ repo_id: chosenRepoId || repoId })
-      setList(items)
-      if (items.length && !items.some((x) => x.id === selectedId)) {
-        const firstMatching =
-          items.find((x) => (targetDocId ? x.kind !== 'table' : tab === 'all' || x.kind === tab)) ?? items[0]
-        setSelectedId(firstMatching?.id ?? '')
-      }
-    } catch (e: any) {
-      toast(e?.message || '加载模板列表失败')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   useEffect(() => {
-    void loadList()
+    let alive = true
+    setLoading(true)
+    api
+      .templates({ repo_id: chosenRepoId || repoId })
+      .then((items) => {
+        if (!alive) return
+        setList(items)
+        if (items.length && !items.some((x) => x.id === selectedId)) {
+          const firstMatching =
+            items.find((x) => (targetDocId ? x.kind !== 'table' : tab === 'all' || x.kind === tab)) ?? items[0]
+          setSelectedId(firstMatching?.id ?? '')
+        }
+      })
+      .catch((e: any) => {
+        if (alive) toast(e?.message || '加载模板列表失败')
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosenRepoId, repoId])
 
@@ -202,41 +214,40 @@ function TemplateGalleryModal({
     }
   }
 
-  const handleApply = async () => {
-    if (!selectedSummary) return
+  const handleApply = async (overrideTpl?: TemplateSummary) => {
+    const tpl = overrideTpl ?? selectedSummary
+    if (!tpl) return
     if (!targetDocId && !chosenRepoId) {
-      toast('请先选择或创建一个目标知识库')
+      toast('请先选择目标知识库')
       return
     }
     setApplying(true)
     try {
       if (targetDocId) {
-        const res = await api.applyTemplate(selectedSummary.id, {
+        const res = await api.applyTemplate(tpl.id, {
           target_doc_id: targetDocId,
           ...(customTitle.trim() ? { title: customTitle.trim() } : {}),
         })
-        toast(`已应用模板「${selectedSummary.title}」`)
+        toast(`已应用模板「${tpl.title}」`)
         onApplied?.(res)
         onClose()
         return
       }
 
-      // Creating a brand-new node from template
       let res: { node: TreeNode; doc?: Doc }
-      if (selectedSummary.kind === 'record_doc') {
-        // Record-doc template applied at repo level: create a doc node and populate from template
+      if (tpl.kind === 'record_doc') {
         const created = await api.createNode(
           chosenRepoId,
           parentId ?? null,
           'doc',
-          customTitle.trim() || selectedSummary.title,
+          customTitle.trim() || tpl.title,
         )
-        res = await api.applyTemplate(selectedSummary.id, {
+        res = await api.applyTemplate(tpl.id, {
           target_doc_id: created.id,
-          title: customTitle.trim() || selectedSummary.title,
+          title: customTitle.trim() || tpl.title,
         })
       } else {
-        res = await api.applyTemplate(selectedSummary.id, {
+        res = await api.applyTemplate(tpl.id, {
           repo_id: chosenRepoId,
           parent_id: parentId ?? null,
           ...(customTitle.trim() ? { title: customTitle.trim() } : {}),
@@ -244,7 +255,7 @@ function TemplateGalleryModal({
       }
 
       emitAppEvent('qj-tree-changed', chosenRepoId)
-      toast(`已从模板创建「${res.node?.title || selectedSummary.title}」`)
+      toast(`已从模板创建「${res.node?.title || tpl.title}」`)
       if (onApplied) {
         onApplied(res)
       } else if (res.node) {
@@ -258,115 +269,199 @@ function TemplateGalleryModal({
     }
   }
 
-  const tabs: { id: GalleryTab; label: string; hidden?: boolean }[] = [
-    { id: 'all', label: '全部' },
-    { id: 'doc', label: '文档模板' },
-    { id: 'table', label: '多维表格模板', hidden: Boolean(targetDocId) },
-    { id: 'record_doc', label: '记录正文模板' },
-  ]
+  const tabOptions = useMemo(() => {
+    const items: { value: GalleryTab; label: string }[] = [
+      { value: 'all', label: '全部' },
+      { value: 'doc', label: '文档' },
+      ...(!targetDocId ? [{ value: 'table' as GalleryTab, label: '多维表格' }] : []),
+      { value: 'record_doc', label: '记录' },
+    ]
+    return items
+  }, [targetDocId])
+
+  const repoOptions = useMemo<SelectOption[]>(
+    () =>
+      repos.map((r) => ({
+        value: r.id,
+        label: r.name,
+        icon: <RepoMark repo={r} size={14} />,
+      })),
+    [repos],
+  )
 
   return (
-    <Modal title="模板中心" onClose={onClose} wide className="sm:max-w-[920px]">
-      <ModalBody className="flex flex-col gap-3 p-0">
-        {/* Top Filter & Search Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle px-5 py-3">
-          <div className="flex flex-wrap items-center gap-1">
-            {tabs
-              .filter((t) => !t.hidden)
-              .map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={cn(
-                    'cursor-pointer rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors',
-                    tab === t.id ? 'bg-active text-ink' : 'text-ink-3 hover:bg-hover hover:text-ink',
-                  )}
-                >
-                  {t.label}
-                </button>
-              ))}
-          </div>
+    <Modal
+      title={
+        <span className="inline-flex items-center gap-2">
+          <span className="grid size-6 place-items-center rounded-md bg-accent-soft text-accent">
+            <IconSparkles width={14} height={14} />
+          </span>
+          <span>模板中心</span>
+        </span>
+      }
+      onClose={onClose}
+      wide
+      className="sm:max-w-[960px]"
+    >
+      <ModalBody className="flex flex-col p-0">
+        {/* Top Filter + Search + Preview Toggle Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-5 py-2.5">
+          <Segmented
+            size="sm"
+            label="模板分类"
+            value={tab}
+            options={tabOptions}
+            onChange={(next) => {
+              setTab(next)
+              setMobilePreview(false)
+            }}
+          />
 
-          <div className="flex h-8 w-56 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] focus-within:border-accent">
-            <IconSearch width={13} height={13} className="shrink-0 text-ink-4" />
-            <input
-              value={q}
-              placeholder="搜索模板…"
-              onChange={(e) => setQ(e.target.value)}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
-            />
+          <div className="flex items-center gap-1.5">
+            <label className="flex h-7.5 w-48 items-center gap-1.5 rounded-lg border border-line-subtle bg-inset/60 px-2.5 text-[12.5px] transition-[border-color,background-color,box-shadow] focus-within:border-accent focus-within:bg-surface focus-within:shadow-[0_0_0_3px_var(--accent-softer)] sm:w-56">
+              <IconSearch width={13} height={13} className="shrink-0 text-ink-4" />
+              <input
+                value={q}
+                placeholder="搜索模板…"
+                aria-label="搜索模板"
+                onChange={(e) => setQ(e.target.value)}
+                className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
+              />
+              {q && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setQ('')}
+                  className="grid size-4 place-items-center rounded-full text-ink-4 hover:bg-active hover:text-ink"
+                >
+                  <IconClose width={10.5} height={10.5} />
+                </button>
+              )}
+            </label>
+
+            <IconButton
+              size="sm"
+              active={mobilePreview}
+              label={mobilePreview ? '返回模板列表' : '预览模板内容'}
+              onClick={() => setMobilePreview((v) => !v)}
+              className="md:hidden"
+            >
+              <IconEye width={14.5} height={14.5} />
+            </IconButton>
+
+            <IconButton
+              size="sm"
+              active={zenPreview}
+              label={zenPreview ? '显示模板目录' : '全宽沉浸预览'}
+              onClick={() => setZenPreview((v) => !v)}
+              className="max-md:hidden"
+            >
+              {zenPreview ? <Minimize2 width={14} height={14} /> : <Maximize2 width={14} height={14} />}
+            </IconButton>
           </div>
         </div>
 
-        {/* Split Gallery List + Live Preview */}
-        <div className="grid h-[min(58vh,480px)] grid-cols-1 overflow-hidden md:grid-cols-[290px_minmax(0,1fr)]">
-          {/* Left Template List */}
-          <div className="flex flex-col gap-1 overflow-y-auto border-b border-line-subtle p-2.5 md:border-r md:border-b-0">
-            {loading ? (
-              <Loading className="py-12" />
-            ) : filtered.length === 0 ? (
-              <div className="px-3 py-10 text-center text-[12.5px] text-ink-3">没有匹配的模板</div>
-            ) : (
-              filtered.map((tpl) => {
-                const active = tpl.id === selectedSummary?.id
-                return (
-                  <div
-                    key={tpl.id}
-                    onClick={() => setSelectedId(tpl.id)}
-                    className={cn(
-                      'group flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors',
-                      active ? 'bg-accent-softer ring-1 ring-accent/30' : 'hover:bg-hover',
-                    )}
-                  >
-                    <div className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-surface text-ink-2 shadow-xs">
-                      <NodeIcon
-                        icon={tpl.icon}
-                        type={tpl.kind === 'table' ? 'table' : 'doc'}
-                        size={16}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13px] font-semibold text-ink">{tpl.title}</span>
-                        {tpl.builtin && (
-                          <span className="shrink-0 rounded bg-inset px-1.5 py-px text-[10px] text-ink-3">
-                            内置
-                          </span>
+        {/* Split Visual Gallery + Live Preview */}
+        <div
+          className={cn(
+            'grid h-[min(60vh,510px)] grid-cols-1 overflow-hidden',
+            !zenPreview && 'md:grid-cols-[300px_minmax(0,1fr)]',
+          )}
+        >
+          {/* Left Visual Gallery */}
+          {!zenPreview && (
+            <div
+              className={cn(
+                'flex flex-col gap-1 overflow-y-auto border-line-subtle p-2.5 md:border-r',
+                mobilePreview && 'max-md:hidden',
+              )}
+            >
+              {loading ? (
+                <Loading className="py-12" />
+              ) : filtered.length === 0 ? (
+                <div className="px-3 py-12 text-center text-[12.5px] text-ink-3">未找到匹配模板</div>
+              ) : (
+                filtered.map((tpl) => {
+                  const active = tpl.id === selectedSummary?.id
+                  return (
+                    <div
+                      key={tpl.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedId(tpl.id)}
+                      onDoubleClick={() => void handleApply(tpl)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedId(tpl.id)
+                        }
+                      }}
+                      className={cn(
+                        'group relative flex cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 text-left outline-none',
+                        'transition-[background-color,box-shadow,transform] duration-(--dur-fast) ease-out',
+                        active
+                          ? 'bg-accent-softer shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_32%,transparent)]'
+                          : 'hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent-ring',
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          'mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl border transition-colors',
+                          active
+                            ? 'border-accent/30 bg-surface text-accent shadow-xs'
+                            : 'border-line-subtle bg-surface text-ink-2 shadow-2xs',
                         )}
+                      >
+                        <NodeIcon
+                          icon={tpl.icon}
+                          type={tpl.kind === 'table' ? 'table' : 'doc'}
+                          size={17}
+                        />
                       </div>
-                      {tpl.description && (
-                        <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-ink-3">
-                          {tpl.description}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-ink">
+                            {tpl.title}
+                          </span>
                         </div>
+                        <div className="mt-0.5 line-clamp-1 text-[11.5px] text-ink-3">
+                          {tpl.description || KIND_LABELS[tpl.kind]}
+                        </div>
+                      </div>
+
+                      {!tpl.builtin && (
+                        <IconButton
+                          size="sm"
+                          variant="danger-ghost"
+                          label={`删除模板 ${tpl.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleDelete(tpl)
+                          }}
+                          className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100"
+                        >
+                          <IconTrash width={13} height={13} />
+                        </IconButton>
                       )}
                     </div>
-                    {!tpl.builtin && (
-                      <button
-                        type="button"
-                        title="删除自定义模板"
-                        aria-label={`删除模板 ${tpl.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void handleDelete(tpl)
-                        }}
-                        className="hidden size-6 shrink-0 place-items-center rounded text-ink-4 hover:bg-active hover:text-danger group-hover:grid"
-                      >
-                        <IconTrash width={13} height={13} />
-                      </button>
-                    )}
-                  </div>
-                )
-              })
-            )}
-          </div>
+                  )
+                })
+              )}
+            </div>
+          )}
 
-          {/* Right Live Preview */}
-          <div className="min-h-0 overflow-y-auto bg-sunken/35 p-5">
+          {/* Right Live Preview Canvas */}
+          <div
+            className={cn(
+              'min-h-0 overflow-y-auto bg-sunken/45 p-5 md:p-6',
+              !mobilePreview && 'max-md:hidden',
+            )}
+          >
             {!selectedSummary ? (
-              <div className="py-16 text-center text-[13px] text-ink-3">请从左侧选择一个模板预览</div>
+              <div className="py-20 text-center text-[13px] text-ink-3">选择左侧模板预览</div>
             ) : detailLoading && !selectedDetail ? (
-              <Loading className="py-16" />
+              <Loading className="py-20" />
             ) : (
               <TemplatePreviewPane summary={selectedSummary} detail={selectedDetail} />
             )}
@@ -374,44 +469,37 @@ function TemplateGalleryModal({
         </div>
       </ModalBody>
 
-      <ModalActions className="flex-wrap justify-between gap-2">
+      <ModalActions className="flex-wrap justify-between gap-2 border-t border-line-subtle pt-3">
         <div className="flex flex-wrap items-center gap-2">
           {!targetDocId && repos.length > 1 && (
-            <select
+            <Select
+              size="sm"
               aria-label="选择目标知识库"
-              className="bt-input h-8 text-[12.5px]"
               value={chosenRepoId}
-              onChange={(e) => setChosenRepoId(e.target.value)}
-            >
-              {repos.map((r) => (
-                <option key={r.id} value={r.id}>
-                  存入：{r.name}
-                </option>
-              ))}
-            </select>
+              options={repoOptions}
+              onChange={setChosenRepoId}
+            />
           )}
           {!targetDocId && (
             <Input
-              className="h-8 w-48 text-[12.5px]"
+              className="h-8 w-44 text-[12.5px] sm:w-52"
               value={customTitle}
-              placeholder={selectedSummary ? `标题（默认：${selectedSummary.title}）` : '自定义标题（可选）'}
+              aria-label="自定义标题"
+              placeholder={selectedSummary ? selectedSummary.title : '自定义标题（可选）'}
               onChange={(e) => setCustomTitle(e.target.value)}
             />
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button onClick={onClose}>取消</Button>
-          <Button
-            variant="primary"
-            disabled={!selectedSummary}
-            loading={applying}
-            icon={<IconSparkles width={14} height={14} />}
-            onClick={handleApply}
-          >
-            {targetDocId ? '套用至当前文档' : '使用此模板'}
-          </Button>
-        </div>
+        <Button
+          variant="primary"
+          disabled={!selectedSummary}
+          loading={applying}
+          icon={<IconSparkles width={14} height={14} />}
+          onClick={() => void handleApply()}
+        >
+          {targetDocId ? '套用模板' : '使用模板'}
+        </Button>
       </ModalActions>
     </Modal>
   )
@@ -428,14 +516,17 @@ function TemplatePreviewPane({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-start gap-3 border-b border-line-subtle pb-3.5">
-        <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-line-subtle bg-surface shadow-xs">
-          <NodeIcon icon={summary.icon} type={summary.kind === 'table' ? 'table' : 'doc'} size={20} />
+      <div className="flex items-start gap-3.5">
+        <div className="grid size-12 shrink-0 place-items-center rounded-2xl border border-line-subtle bg-surface text-accent shadow-xs">
+          <NodeIcon icon={summary.icon} type={summary.kind === 'table' ? 'table' : 'doc'} size={24} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="m-0 text-[16px] font-bold text-ink">{summary.title}</h3>
+            <h3 className="m-0 text-[19px] leading-snug font-bold tracking-[-0.02em] text-ink">
+              {summary.title}
+            </h3>
             <Badge tone="accent">{KIND_LABELS[summary.kind]}</Badge>
+            {summary.builtin && <Badge tone="neutral">内置</Badge>}
           </div>
           {summary.description && (
             <p className="mt-1 mb-0 text-[12.5px] leading-relaxed text-ink-3">{summary.description}</p>
@@ -444,40 +535,36 @@ function TemplatePreviewPane({
       </div>
 
       {summary.kind === 'table' ? (
-        <div className="flex flex-col gap-4">
-          {/* Table Views Preview */}
+        <div className="flex flex-col gap-4 rounded-2xl border border-line-subtle bg-surface p-5 shadow-card">
           <div>
-            <div className="mb-2 text-[12px] font-semibold text-ink-2">
-              预设视图 ({payload?.views?.length ?? 0})
+            <div className="mb-2 text-[11.5px] font-semibold tracking-wide text-ink-3">
+              视图 · {payload?.views?.length ?? 0}
             </div>
             <div className="flex flex-wrap gap-2">
               {(payload?.views ?? []).map((v, idx) => (
                 <span
                   key={v.id || idx}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface px-2.5 py-1.5 text-[12.5px] font-medium text-ink shadow-2xs"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-inset/55 px-2.5 py-1.5 text-[12.5px] font-medium text-ink"
                 >
-                  {tplViewIcon((v.type || 'grid') as ViewType)}
+                  <span className="text-accent">{tplViewIcon((v.type || 'grid') as ViewType)}</span>
                   <span>{v.name}</span>
                 </span>
               ))}
             </div>
           </div>
 
-          {/* Table Fields Preview */}
           <div>
-            <div className="mb-2 text-[12px] font-semibold text-ink-2">
-              字段结构 ({payload?.fields?.length ?? 0})
+            <div className="mb-2 text-[11.5px] font-semibold tracking-wide text-ink-3">
+              字段 · {payload?.fields?.length ?? 0}
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {(payload?.fields ?? []).map((f, idx) => (
                 <div
                   key={f.id || idx}
-                  className="flex items-center justify-between rounded-lg border border-line-subtle bg-surface px-3 py-2 text-[12.5px]"
+                  className="flex items-center justify-between rounded-xl border border-line-subtle bg-inset/35 px-3 py-2 text-[12.5px]"
                 >
                   <span className="truncate font-medium text-ink">{f.name}</span>
-                  <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 text-[11px] text-ink-3">
-                    {fieldTypeLabel(f.type)}
-                  </span>
+                  <Badge tone="neutral">{fieldTypeLabel(f.type)}</Badge>
                 </div>
               ))}
             </div>
@@ -485,16 +572,16 @@ function TemplatePreviewPane({
 
           {payload?.sample_records && payload.sample_records.length > 0 && (
             <div className="text-[12px] text-ink-3">
-              含 <strong className="text-ink">{payload.sample_records.length}</strong> 条示例记录
+              预置 <strong className="text-ink">{payload.sample_records.length}</strong> 条示例记录
             </div>
           )}
         </div>
       ) : (
-        <div className="rounded-xl border border-line-subtle bg-surface p-4 shadow-2xs md:p-6">
+        <div className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card md:p-6">
           {payload?.tags && payload.tags.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-1.5">
+            <div className="mb-3.5 flex flex-wrap gap-1.5">
               {payload.tags.map((t) => (
-                <span key={t} className="rounded-full bg-accent-softer px-2 py-0.5 text-[11px] text-accent">
+                <span key={t} className="rounded-full bg-accent-softer px-2 py-0.5 text-[11px] font-medium text-accent">
                   #{t}
                 </span>
               ))}
@@ -505,13 +592,23 @@ function TemplatePreviewPane({
               <LazyShareMarkdownView markdown={payload.markdown} />
             </Suspense>
           ) : (
-            <div className="py-8 text-center text-[12.5px] text-ink-4">空白模板正文</div>
+            <div className="py-10 text-center text-[12.5px] text-ink-4">空白正文</div>
           )}
         </div>
       )}
     </div>
   )
 }
+
+const SAVE_KIND_OPTIONS: SelectOption<TemplateKind>[] = [
+  { value: 'doc', label: '通用文档模板', icon: <IconDoc width={14} height={14} /> },
+  { value: 'record_doc', label: '表格记录模板', icon: <IconTable width={14} height={14} /> },
+]
+
+const SCOPE_OPTIONS: SelectOption<'global' | 'repo'>[] = [
+  { value: 'global', label: '全局可用', icon: <IconGlobe width={14} height={14} /> },
+  { value: 'repo', label: '仅当前知识库', icon: <IconLibrary width={14} height={14} /> },
+]
 
 function SaveAsTemplateModal({
   fromNodeId,
@@ -550,7 +647,7 @@ function SaveAsTemplateModal({
         description: description.trim(),
         icon,
       })
-      toast(`已将「${title.trim()}」保存到模板中心`)
+      toast(`已将「${title.trim()}」存为模板`)
       onClose()
     } catch (e: any) {
       toast(e?.message || '保存模板失败')
@@ -560,12 +657,12 @@ function SaveAsTemplateModal({
   }
 
   return (
-    <Modal title={kind === 'table' ? '另存为多维表格模板' : '另存为文档模板'} onClose={onClose}>
-      <ModalBody className="flex flex-col gap-3.5">
+    <Modal title="另存为模板" onClose={onClose} className="sm:max-w-[430px]">
+      <ModalBody className="flex flex-col gap-3">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            title="选择模板图标"
+            aria-label="选择模板图标"
             onClick={(e) =>
               openPopover(
                 e.currentTarget,
@@ -580,65 +677,66 @@ function SaveAsTemplateModal({
                     />
                   </div>
                 ),
-                { width: 328, align: 'left' },
+                { width: 336, align: 'left' },
               )
             }
-            className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-line bg-surface hover:bg-hover"
+            className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-line bg-surface transition-[transform,background-color] duration-150 ease-spring hover:scale-105 hover:bg-hover active:scale-95"
           >
             <NodeIcon icon={icon} type={kind === 'table' ? 'table' : 'doc'} size={20} />
           </button>
-          <div className="min-w-0 flex-1">
-            <label className="mb-1 block text-[12px] font-medium text-ink-2">模板名称</label>
-            <Input
-              autoFocus
-              value={title}
-              placeholder="输入模板名称…"
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="mb-1 block text-[12px] font-medium text-ink-2">模板简介（可选）</label>
           <Input
-            value={description}
-            placeholder="简述模板适用场景…"
-            onChange={(e) => setDescription(e.target.value)}
+            autoFocus
+            value={title}
+            aria-label="模板名称"
+            placeholder="模板名称"
+            onChange={(e) => setTitle(e.target.value)}
+            className="h-10 font-semibold"
           />
         </div>
 
+        <Input
+          value={description}
+          aria-label="模板简介"
+          placeholder="简介（可选）"
+          onChange={(e) => setDescription(e.target.value)}
+        />
+
         {kind !== 'table' && (
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-2">模板分类</label>
-            <select
-              className="bt-input h-9 w-full"
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="text-[12.5px] font-medium text-ink-2">模板类型</span>
+            <Select
+              size="sm"
+              align="right"
+              aria-label="模板类型"
               value={targetKind}
-              onChange={(e) => setTargetKind(e.target.value as TemplateKind)}
-            >
-              <option value="doc">通用文档模板（支持在知识库与空白页调用）</option>
-              <option value="record_doc">多维表格记录正文模板（专用于表格记录子文档）</option>
-            </select>
+              options={SAVE_KIND_OPTIONS}
+              onChange={setTargetKind}
+            />
           </div>
         )}
 
         {repoId && (
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-2">可见范围</label>
-            <select
-              className="bt-input h-9 w-full"
+          <div className="flex items-center justify-between gap-3 pt-0.5">
+            <span className="text-[12.5px] font-medium text-ink-2">可见范围</span>
+            <Select
+              size="sm"
+              align="right"
+              aria-label="可见范围"
               value={scope}
-              onChange={(e) => setScope(e.target.value as 'global' | 'repo')}
-            >
-              <option value="global">全局可用</option>
-              <option value="repo">仅当前知识库</option>
-            </select>
+              options={SCOPE_OPTIONS}
+              onChange={setScope}
+            />
           </div>
         )}
       </ModalBody>
 
       <ModalActions>
-        <Button onClick={onClose}>取消</Button>
-        <Button variant="primary" loading={saving} onClick={handleSave}>
+        <Button
+          variant="primary"
+          loading={saving}
+          icon={<IconCheck width={14} height={14} />}
+          onClick={handleSave}
+        >
           保存模板
         </Button>
       </ModalActions>
@@ -682,22 +780,22 @@ function DefaultRecordTemplateModal({
     try {
       await api.updateNodeConfig(tableId, { default_template_id: selected || '' })
       onSaved?.(selected || undefined)
-      toast(selected ? '已设置新建记录默认正文模板' : '已恢复为空白记录正文')
+      toast(selected ? '已设置默认记录模板' : '已恢复空白记录正文')
       onClose()
     } catch (e: any) {
-      toast(e?.message || '保存默认模板设置失败')
+      toast(e?.message || '保存失败')
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <Modal title="新建记录默认正文模板" onClose={onClose}>
-      <ModalBody className="flex flex-col gap-3">
+    <Modal title="默认记录正文模板" onClose={onClose} className="sm:max-w-[440px]">
+      <ModalBody className="flex flex-col gap-2">
         {loading ? (
           <Loading className="py-8" />
         ) : (
-          <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-1">
+          <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-0.5">
             <button
               type="button"
               onClick={() => setSelected('')}
@@ -708,8 +806,10 @@ function DefaultRecordTemplateModal({
                   : 'border-line-subtle bg-surface text-ink-2 hover:border-line hover:bg-hover',
               )}
             >
-              <IconDoc width={16} height={16} className="shrink-0 text-ink-3" />
-              <div className="min-w-0 flex-1 text-[13px]">无默认模板（空白正文）</div>
+              <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-inset text-ink-3">
+                <IconDoc width={15} height={15} />
+              </span>
+              <div className="min-w-0 flex-1 text-[13px]">空白正文</div>
               {selected === '' && <IconCheck width={15} height={15} className="text-accent" />}
             </button>
 
@@ -727,11 +827,13 @@ function DefaultRecordTemplateModal({
                       : 'border-line-subtle bg-surface text-ink-2 hover:border-line hover:bg-hover',
                   )}
                 >
-                  <NodeIcon icon={tpl.icon} type="doc" size={16} className="shrink-0" />
+                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-inset text-ink-2">
+                    <NodeIcon icon={tpl.icon} type="doc" size={15} />
+                  </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[13px]">
                       <span className="truncate">{tpl.title}</span>
-                      {tpl.kind === 'record_doc' && <Badge tone="accent">记录模板</Badge>}
+                      {tpl.kind === 'record_doc' && <Badge tone="accent">记录</Badge>}
                     </div>
                     {tpl.description && (
                       <div className="truncate text-[11.5px] font-normal text-ink-4">{tpl.description}</div>
@@ -743,19 +845,16 @@ function DefaultRecordTemplateModal({
             })}
           </div>
         )}
-
-        {!loading && templates.length === 0 && (
-          <div className="flex items-center gap-2 rounded-lg bg-inset px-3 py-2 text-[12px] text-ink-3">
-            <IconTable width={14} height={14} />
-            <span>可在任意文档右上角「更多操作 → 另存为文档模板」创建自定义记录模板。</span>
-          </div>
-        )}
       </ModalBody>
 
       <ModalActions>
-        <Button onClick={onClose}>取消</Button>
-        <Button variant="primary" loading={saving} onClick={handleSave}>
-          保存设置
+        <Button
+          variant="primary"
+          loading={saving}
+          icon={<IconCheck width={14} height={14} />}
+          onClick={handleSave}
+        >
+          保存
         </Button>
       </ModalActions>
     </Modal>

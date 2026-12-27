@@ -4,10 +4,12 @@
 // pinned React runtime from the same ESM origin so hooks never collide with Cairn's React 19
 // instance, while preserving 100% lossless `.excalidraw` scene + `.svg` preview round-trip.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getConfig, uploadFile } from '../api'
 import { confirmDialog, toast } from '../components/dialog'
+import { IconCheck, IconClose, IconEdit } from '../components/icons'
+import { IconButton, Loading, Spinner } from '../components/ui'
 import { parseDrawing, prefersDark } from './previews'
 
 interface RemoteExcalidrawBundle {
@@ -39,7 +41,7 @@ function ensureStylesheet(href: string): Promise<void> {
     link.crossOrigin = 'anonymous'
     link.setAttribute('data-qj-excalidraw-css', href)
     link.onload = () => resolve()
-    link.onerror = () => resolve() // allow Excalidraw to proceed even if custom base has inline styles
+    link.onerror = () => resolve()
     document.head.appendChild(link)
   })
 }
@@ -59,8 +61,6 @@ function resolveExcalidrawUrls(configuredUrl?: string): {
       customModule: false,
     }
   }
-  // Support either a direct ESM entry URL (`.../excalidraw.esm.js` or `https://esm.sh/...`)
-  // or a base asset directory (`https://my-cdn/excalidraw/dist/prod/`).
   if (/\.(?:m?js)(?:[?#]|$)/i.test(raw) || raw.includes('esm.sh/')) {
     const slash = raw.lastIndexOf('/')
     const baseDir = slash > 8 ? raw.slice(0, slash + 1) : DEFAULT_EXCALIDRAW_ASSET_CDN
@@ -211,15 +211,15 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
     }
   }, [])
 
-  const close = async () => {
+  const close = useCallback(async () => {
     if (dirty.current && !(await confirmDialog('画板有未保存的修改，确定放弃吗？', { danger: true, okText: '放弃' })))
       return
-    onClose()
-  }
+    onCloseRef.current()
+  }, [])
 
-  const save = async () => {
+  const save = useCallback(async () => {
     const api = apiRef.current
-    if (!api || !bundle) return
+    if (!api || !bundle || saving) return
     setSaving(true)
     try {
       const elements = api.getSceneElements()
@@ -237,30 +237,54 @@ export default function ExcalidrawModal({ content, onSave, onClose }: Props) {
         uploadFile(new Blob([json], { type: 'application/json' }), 'scene.excalidraw'),
         uploadFile(new Blob([svgText], { type: 'image/svg+xml' }), 'drawing.svg'),
       ])
+      dirty.current = false
       onSave(JSON.stringify({ scene: scene.id, svg: image.id }))
-      onClose()
+      onCloseRef.current()
     } catch (e: any) {
       toast('保存失败：' + e.message)
     } finally {
       setSaving(false)
     }
-  }
+  }, [bundle, onSave, saving])
 
   const ready = Boolean(bundle?.Excalidraw && initial)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (ready && !saving) void save()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [ready, saving, save])
+
   return createPortal(
-    <div className="ink-board-modal">
+    <div className="ink-board-modal" role="dialog" aria-modal="true" aria-label="Excalidraw 手绘画板">
       <div className="ink-board-bar">
-        <span className="ink-board-title">画板</span>
+        <span className="ink-board-title">
+          <IconEdit width={14} height={14} className="text-accent" />
+          <span className="font-mono text-[12px]">Excalidraw</span>
+        </span>
         <span className="spacer" />
-        <button className="btn" onClick={close} disabled={saving}>
-          取消
-        </button>
-        <button className="btn primary" onClick={save} disabled={saving || !ready}>
-          {saving ? '保存中…' : '保存'}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <IconButton
+            variant="primary"
+            label="保存并关闭 (Ctrl+S)"
+            disabled={saving || !ready}
+            onClick={() => void save()}
+          >
+            {saving ? <Spinner size={14} /> : <IconCheck width={16} height={16} />}
+          </IconButton>
+          <IconButton label="放弃并关闭" disabled={saving} onClick={() => void close()}>
+            <IconClose width={16} height={16} />
+          </IconButton>
+        </div>
       </div>
       <div className="ink-board-canvas">
-        {!ready && <div className="ink-loading">正在加载画板…</div>}
+        {!ready && <Loading className="h-full" label="Excalidraw…" />}
         <div ref={canvasHostRef} style={{ width: '100%', height: '100%', display: ready ? 'block' : 'none' }} />
       </div>
     </div>,

@@ -1,15 +1,25 @@
-// Document Hero Header & Metadata Bar (`DocMetaBar.tsx`):
-// 1. Top: Large page icon (or zero-noise hover-only quick-add strip when empty)
-// 2. Center: Primary visual anchor — Document Title (`children`)
-// 3. Below Title: `#标签` pills (with `GET /api/tags` autocomplete) + Notion-style borderless
-//    2-column YAML Key/Value properties (collapsible when > 5 rows).
+// Document Hero Header & Whisper-Quiet Metadata Strip (`DocMetaBar.tsx`):
+// 1. Zone A: Page icon tile (or zero-noise hover-only icon micro-buttons when empty)
+// 2. Zone B: Undisputed visual anchor — Document Title (`children`)
+// 3. Zone C: Below-title `#tag` chips (with `GET /api/tags` autocomplete) + collapsible
+//    borderless 2-column key/value properties with icon-driven controls.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, uploadFile, type TagCount } from '../api'
 import { openPopover, toast } from './dialog'
 import IconPicker from './IconPicker'
-import { IconChevron, IconClose, IconList, IconPlus, IconTag, IconUpload, NodeIcon } from './icons'
-import { Button, cn } from './ui'
+import {
+  IconChevron,
+  IconClose,
+  IconList,
+  IconPalette,
+  IconPlus,
+  IconTag,
+  IconTrash,
+  IconUpload,
+  NodeIcon,
+} from './icons'
+import { cn, IconButton } from './ui'
 
 export interface DocMetadataPatch {
   icon?: string
@@ -17,7 +27,7 @@ export interface DocMetadataPatch {
   properties?: Record<string, any>
 }
 
-const COLLAPSE_PROP_THRESHOLD = 5
+const COLLAPSE_PROP_THRESHOLD = 4
 
 export default function DocMetaBar({
   repoId,
@@ -59,7 +69,10 @@ export default function DocMetaBar({
 
   const propEntries = Object.entries(properties ?? {})
   const hasBelowMeta = tags.length > 0 || propEntries.length > 0 || (!readOnly && addingTag)
-  const hiddenPropCount = !propsExpanded && propEntries.length > COLLAPSE_PROP_THRESHOLD ? propEntries.length - COLLAPSE_PROP_THRESHOLD : 0
+  const hiddenPropCount =
+    !propsExpanded && propEntries.length > COLLAPSE_PROP_THRESHOLD
+      ? propEntries.length - COLLAPSE_PROP_THRESHOLD
+      : 0
   const shownProps = hiddenPropCount > 0 ? propEntries.slice(0, COLLAPSE_PROP_THRESHOLD) : propEntries
 
   const openIconPopover = () => {
@@ -69,28 +82,30 @@ export default function DocMetaBar({
       anchor,
       (close) => (
         <div className="flex flex-col gap-2 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-ink-2">页面图标</span>
-            <div className="flex items-center gap-1">
-              <Button
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-3">
+              <IconPalette width={13} height={13} />
+            </span>
+            <div className="flex items-center gap-0.5">
+              <IconButton
                 size="sm"
-                variant="ghost"
-                icon={<IconUpload width={12} height={12} />}
+                label="上传自定义图标"
                 onClick={() => fileInputRef.current?.click()}
               >
-                上传图片
-              </Button>
+                <IconUpload width={13.5} height={13.5} />
+              </IconButton>
               {icon && (
-                <Button
+                <IconButton
                   size="sm"
-                  variant="ghost"
+                  variant="danger-ghost"
+                  label="移除页面图标"
                   onClick={() => {
                     onUpdate({ icon: '' })
                     close()
                   }}
                 >
-                  移除
-                </Button>
+                  <IconTrash width={13.5} height={13.5} />
+                </IconButton>
               )}
             </div>
           </div>
@@ -175,7 +190,7 @@ export default function DocMetaBar({
     .slice(0, 8)
 
   return (
-    <div className="group/hero mb-5">
+    <div className={cn('group/hero', hasBelowMeta ? 'mb-7' : 'mb-6')}>
       {!readOnly && (
         <input
           ref={fileInputRef}
@@ -190,80 +205,54 @@ export default function DocMetaBar({
         />
       )}
 
-      {/* Zone A: Page Icon & Zero-Noise Hover Quick Actions */}
+      {/* Zone A: Page Icon & Whisper-Quiet Icon-Only Hover Strip */}
       {icon ? (
-        <div className="mb-3 flex items-end gap-2">
+        <div className="mb-3.5 flex items-end gap-2">
           {readOnly ? (
-            <span className="inline-flex size-12 items-center justify-center rounded-xl border border-line-subtle bg-surface text-ink shadow-2xs">
+            <span className="inline-flex size-12 items-center justify-center rounded-2xl border border-line-subtle bg-surface/85 text-ink shadow-2xs">
               <NodeIcon icon={icon} type="doc" size={28} />
             </span>
           ) : (
             <button
               ref={iconBtnRef}
               type="button"
+              aria-label="更换文档图标"
+              title="更换文档图标"
               onClick={openIconPopover}
-              title="点击更换文档图标"
-              className="inline-flex size-12 items-center justify-center rounded-xl border border-line-subtle bg-surface text-ink shadow-2xs transition-colors hover:border-line hover:bg-hover"
+              className="inline-flex size-12 items-center justify-center rounded-2xl border border-line-subtle bg-surface/85 text-ink shadow-2xs transition-[border-color,background-color,transform] duration-(--dur-fast) hover:border-line hover:bg-hover active:scale-95"
             >
               <NodeIcon icon={icon} type="doc" size={28} />
             </button>
           )}
           {!readOnly && (!tags.length || !propEntries.length) && (
-            <div className="qj-no-print mb-0.5 flex items-center gap-1 opacity-0 transition-opacity duration-(--dur-fast) group-hover/hero:opacity-100 focus-within:opacity-100 touch:opacity-75">
+            <div className="qj-no-print mb-0.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-(--dur-fast) group-hover/hero:opacity-100 focus-within:opacity-100 touch:opacity-75">
               {tags.length === 0 && !addingTag && (
-                <button
-                  type="button"
-                  onClick={() => setAddingTag(true)}
-                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  <IconTag width={12} height={12} />
-                  <span>添加标签</span>
-                </button>
+                <IconButton size="sm" label="添加标签" onClick={() => setAddingTag(true)}>
+                  <IconTag width={13} height={13} />
+                </IconButton>
               )}
               {propEntries.length === 0 && (
-                <button
-                  type="button"
-                  onClick={addPropertyRow}
-                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  <IconPlus width={12} height={12} />
-                  <span>添加属性</span>
-                </button>
+                <IconButton size="sm" label="添加属性" onClick={addPropertyRow}>
+                  <IconList width={13} height={13} />
+                </IconButton>
               )}
             </div>
           )}
         </div>
       ) : !readOnly ? (
-        <div className="qj-no-print mb-1.5 flex min-h-6 flex-wrap items-center gap-1 opacity-0 transition-opacity duration-(--dur-fast) group-hover/hero:opacity-100 focus-within:opacity-100 touch:opacity-75">
-          <button
-            ref={iconBtnRef}
-            type="button"
-            onClick={openIconPopover}
-            title="添加文档图标"
-            className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-          >
-            <span className="text-[13px] leading-none">☺</span>
-            <span>添加图标</span>
-          </button>
+        <div className="qj-no-print mb-1.5 flex min-h-6 items-center gap-0.5 opacity-0 transition-opacity duration-(--dur-fast) group-hover/hero:opacity-100 focus-within:opacity-100 touch:opacity-75">
+          <IconButton ref={iconBtnRef} size="sm" label="添加页面图标" onClick={openIconPopover}>
+            <IconPalette width={13.5} height={13.5} />
+          </IconButton>
           {tags.length === 0 && !addingTag && (
-            <button
-              type="button"
-              onClick={() => setAddingTag(true)}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-            >
-              <IconTag width={12} height={12} />
-              <span>添加标签</span>
-            </button>
+            <IconButton size="sm" label="添加标签" onClick={() => setAddingTag(true)}>
+              <IconTag width={13} height={13} />
+            </IconButton>
           )}
           {propEntries.length === 0 && (
-            <button
-              type="button"
-              onClick={addPropertyRow}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-            >
-              <IconPlus width={12} height={12} />
-              <span>添加属性</span>
-            </button>
+            <IconButton size="sm" label="添加属性" onClick={addPropertyRow}>
+              <IconList width={13} height={13} />
+            </IconButton>
           )}
         </div>
       ) : null}
@@ -271,15 +260,15 @@ export default function DocMetaBar({
       {/* Zone B: Primary Visual Focal Point — Document Title */}
       {children}
 
-      {/* Zone C: Below-Title Tags & Borderless Notion-Style Properties */}
+      {/* Zone C: Whisper-Quiet Below-Title Tags & Collapsible Properties */}
       {hasBelowMeta && (
-        <div className="mt-3 flex flex-col gap-2 border-b border-line-subtle pb-3.5">
+        <div className="mt-3.5 flex flex-col gap-2 border-b border-line-subtle pb-3.5">
           {(tags.length > 0 || (!readOnly && addingTag)) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {tags.map((t) => (
                 <span
                   key={t}
-                  className="inline-flex h-6 items-center gap-1 rounded-full bg-accent-softer px-2.5 text-[12px] font-medium text-accent"
+                  className="inline-flex h-5.5 items-center gap-1 rounded-full bg-accent-softer px-2.5 text-[11.5px] font-medium text-accent"
                 >
                   <span>#{t}</span>
                   {!readOnly && (
@@ -287,9 +276,9 @@ export default function DocMetaBar({
                       type="button"
                       aria-label={`移除标签 ${t}`}
                       onClick={() => removeTag(t)}
-                      className="qj-no-print ml-0.5 rounded-full p-0.5 opacity-65 hover:bg-accent/15 hover:opacity-100"
+                      className="qj-no-print -mr-0.5 rounded-full p-0.5 opacity-60 transition-opacity hover:bg-accent/15 hover:opacity-100"
                     >
-                      <IconClose width={10} height={10} />
+                      <IconClose width={9.5} height={9.5} />
                     </button>
                   )}
                 </span>
@@ -300,8 +289,9 @@ export default function DocMetaBar({
                   <div className="qj-no-print relative inline-flex items-center">
                     <input
                       autoFocus
+                      aria-label="输入标签名"
                       value={tagDraft}
-                      placeholder="输入标签名回车…"
+                      placeholder="#标签…"
                       onChange={(e) => setTagDraft(e.target.value)}
                       onBlur={() => commitTag(tagDraft)}
                       onKeyDown={(e) => {
@@ -315,10 +305,10 @@ export default function DocMetaBar({
                           setAddingTag(false)
                         }
                       }}
-                      className="h-6 w-34 rounded-full border border-accent bg-surface px-2.5 text-[12px] text-ink outline-none"
+                      className="h-5.5 w-28 rounded-full border border-accent bg-surface px-2.5 text-[11.5px] text-ink outline-none"
                     />
                     {tagSuggestions.length > 0 && (
-                      <div className="absolute top-full left-0 z-30 mt-1 flex min-w-36 flex-col rounded-lg border border-line bg-overlay p-1 shadow-pop">
+                      <div className="absolute top-full left-0 z-50 mt-1 flex min-w-36 flex-col rounded-xl border border-(--glass-border,var(--border-default)) bg-(--glass-bg-strong,color-mix(in_oklab,var(--bg-overlay)_88%,transparent)) p-1 shadow-pop backdrop-blur-xl animate-pop">
                         {tagSuggestions.map((sug) => (
                           <button
                             key={sug}
@@ -327,9 +317,9 @@ export default function DocMetaBar({
                               e.preventDefault()
                               commitTag(sug)
                             }}
-                            className="flex h-7 items-center gap-1.5 rounded-md px-2 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                            className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
                           >
-                            <IconTag width={12} height={12} className="text-ink-4" />
+                            <IconTag width={11.5} height={11.5} className="text-ink-4" />
                             <span className="truncate">#{sug}</span>
                           </button>
                         ))}
@@ -337,25 +327,25 @@ export default function DocMetaBar({
                     )}
                   </div>
                 ) : (
-                  <button
-                    type="button"
+                  <IconButton
+                    size="sm"
+                    label="添加标签"
+                    className="qj-no-print size-5.5 rounded-full"
                     onClick={() => setAddingTag(true)}
-                    className="qj-no-print inline-flex h-6 items-center gap-1 rounded-full px-2 text-[12px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                   >
-                    <IconPlus width={11} height={11} />
-                    <span>标签</span>
-                  </button>
+                    <IconPlus width={11.5} height={11.5} />
+                  </IconButton>
                 ))}
 
               {!readOnly && propEntries.length === 0 && (
-                <button
-                  type="button"
+                <IconButton
+                  size="sm"
+                  label="添加属性"
+                  className="qj-no-print size-5.5 rounded-full opacity-0 group-hover/hero:opacity-100 focus:opacity-100"
                   onClick={addPropertyRow}
-                  className="qj-no-print inline-flex h-6 items-center gap-1 rounded-full px-2 text-[12px] text-ink-3 opacity-0 transition-opacity group-hover/hero:opacity-100 hover:bg-hover hover:text-ink focus:opacity-100"
                 >
-                  <IconPlus width={11} height={11} />
-                  <span>添加属性</span>
-                </button>
+                  <IconList width={11.5} height={11.5} />
+                </IconButton>
               )}
             </div>
           )}
@@ -375,40 +365,37 @@ export default function DocMetaBar({
               ))}
 
               {(!readOnly || propEntries.length > COLLAPSE_PROP_THRESHOLD) && (
-                <div className="qj-no-print mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px]">
+                <div className="qj-no-print mt-0.5 flex items-center gap-1">
                   {!readOnly && (
-                    <button
-                      type="button"
-                      onClick={addPropertyRow}
-                      className="inline-flex h-6.5 items-center gap-1 rounded-md px-1.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                    >
-                      <IconPlus width={12} height={12} />
-                      <span>添加属性</span>
-                    </button>
+                    <IconButton size="sm" label="添加属性" onClick={addPropertyRow}>
+                      <IconPlus width={12.5} height={12.5} />
+                    </IconButton>
                   )}
                   {propEntries.length > COLLAPSE_PROP_THRESHOLD && (
                     <button
                       type="button"
+                      aria-label={propsExpanded ? '收起部分属性' : `展开其余 ${hiddenPropCount} 项属性`}
+                      title={propsExpanded ? '收起部分属性' : `展开其余 ${hiddenPropCount} 项属性`}
                       onClick={() => setPropsExpanded((v) => !v)}
-                      className="inline-flex h-6.5 items-center gap-1 rounded-md px-1.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                      className="inline-flex h-6 items-center gap-1 rounded-full bg-inset px-2 text-[11px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                     >
                       <IconChevron
-                        width={12}
-                        height={12}
-                        className={cn('transition-transform', propsExpanded ? '-rotate-90' : 'rotate-90')}
+                        width={11.5}
+                        height={11.5}
+                        className={cn('transition-transform duration-(--dur-fast)', propsExpanded ? '-rotate-90' : 'rotate-90')}
                       />
-                      <span>{propsExpanded ? '收起部分属性' : `展开其余 ${hiddenPropCount} 项属性`}</span>
+                      {!propsExpanded && <span className="tabular">+{hiddenPropCount}</span>}
                     </button>
                   )}
                   {!readOnly && tags.length === 0 && !addingTag && (
-                    <button
-                      type="button"
+                    <IconButton
+                      size="sm"
+                      label="添加标签"
+                      className="opacity-0 group-hover/hero:opacity-100 focus:opacity-100"
                       onClick={() => setAddingTag(true)}
-                      className="inline-flex h-6.5 items-center gap-1 rounded-md px-1.5 text-ink-3 opacity-0 transition-opacity group-hover/hero:opacity-100 hover:bg-hover hover:text-ink focus:opacity-100"
                     >
                       <IconTag width={12} height={12} />
-                      <span>添加标签</span>
-                    </button>
+                    </IconButton>
                   )}
                 </div>
               )}
@@ -444,46 +431,46 @@ function PropertyRow({
   if (readOnly) {
     return (
       <div className="flex items-center gap-2 rounded-md py-0.5 text-[12.5px]">
-        <div className="flex w-28 shrink-0 items-center gap-1 text-ink-3 @sm:w-36">
-          <IconList width={12.5} height={12.5} className="shrink-0 text-ink-4" />
-          <span className="truncate px-1.5 font-medium text-ink-3">{propKey}</span>
+        <div className="flex w-28 shrink-0 items-center gap-1 text-ink-3 @sm:w-34">
+          <IconList width={12} height={12} className="shrink-0 text-ink-4" />
+          <span className="truncate px-1 font-medium text-ink-3">{propKey}</span>
         </div>
-        <span className="min-w-0 flex-1 truncate px-2 text-ink">{propValue || '—'}</span>
+        <span className="min-w-0 flex-1 truncate px-1.5 text-ink">{propValue || '—'}</span>
       </div>
     )
   }
 
   return (
-    <div className="group/prop flex items-center gap-2 rounded-md py-0.5 text-[12.5px]">
-      <div className="flex w-28 shrink-0 items-center gap-1 text-ink-3 @sm:w-36">
-        <IconList width={12.5} height={12.5} className="shrink-0 text-ink-4" />
+    <div className="group/prop flex items-center gap-1.5 rounded-lg py-0.5 text-[12.5px]">
+      <div className="flex w-28 shrink-0 items-center gap-1 text-ink-3 @sm:w-34">
+        <IconList width={12} height={12} className="shrink-0 text-ink-4" />
         <input
           value={k}
           aria-label="属性名"
           onChange={(e) => setK(e.target.value)}
           onBlur={() => onRenameKey(k)}
           onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
-          className="h-7 min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 font-medium text-ink-3 transition-colors hover:bg-hover focus:bg-surface focus:text-ink"
+          className="h-6.5 min-w-0 flex-1 truncate rounded-md border border-transparent bg-transparent px-1.5 font-medium text-ink-3 outline-none transition-colors hover:bg-hover focus:border-line focus:bg-surface focus:text-ink"
         />
       </div>
       <input
         value={v}
         aria-label={`属性 ${propKey} 的值`}
-        placeholder="空"
+        placeholder="—"
         onChange={(e) => setV(e.target.value)}
         onBlur={() => onChangeValue(v)}
         onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
-        className="h-7 min-w-0 flex-1 rounded-md bg-transparent px-2 text-ink transition-colors placeholder:text-ink-4 hover:bg-hover focus:bg-surface"
+        className="h-6.5 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-ink outline-none transition-colors placeholder:text-ink-4 hover:bg-hover focus:border-line focus:bg-surface"
       />
-      <button
-        type="button"
-        title="删除属性"
-        aria-label={`删除属性 ${propKey}`}
+      <IconButton
+        size="sm"
+        variant="danger-ghost"
+        label={`删除属性 ${propKey}`}
         onClick={onDelete}
-        className="qj-no-print grid size-6 shrink-0 place-items-center rounded-md text-ink-4 opacity-0 transition-opacity group-hover/prop:opacity-100 hover:bg-hover hover:text-danger focus:opacity-100"
+        className="qj-no-print opacity-0 group-hover/prop:opacity-100 focus:opacity-100"
       >
         <IconClose width={12} height={12} />
-      </button>
+      </IconButton>
     </div>
   )
 }

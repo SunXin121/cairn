@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { FolderTree, UserMinus, UserPlus } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api, type NodeMember, type NodeType, type UserBrief, type UserInfo } from '../api'
 import { emitAppEvent } from '../events'
 import { getCurrentUserSnapshot, nodeTitle } from '../store'
-import { confirmDialog, Modal, ModalActions, ModalBody, mount, toast } from './dialog'
-import { IconPlus, IconSearch, UserAvatar } from './icons'
-import { Badge, Button, cn, inputClass, Loading, Switch } from './ui'
+import { confirmDialog, Modal, ModalBody, mount, toast } from './dialog'
+import { IconClose, IconEdit, IconEye, IconLogout, IconSearch, NodeIcon, UserAvatar } from './icons'
+import { Badge, cn, IconButton, Loading, Select, Spinner, Switch, type SelectOption } from './ui'
+
+const ROLE_OPTIONS: SelectOption<'editor' | 'viewer'>[] = [
+  { value: 'editor', label: '可编辑', icon: <IconEdit width={13} height={13} /> },
+  { value: 'viewer', label: '只读', icon: <IconEye width={13} height={13} /> },
+]
 
 export interface NodeMembersTarget {
   id: string
@@ -30,8 +37,8 @@ export function openNodeMembersDialog(
 
 function sourceLabel(m: NodeMember): string | null {
   if (!m.inherited) return null
-  if (m.source === 'repo') return '知识库成员'
-  if (m.source === 'ancestor') return m.source_title ? `继承自「${m.source_title}」` : '继承自上级页面'
+  if (m.source === 'repo') return '知识库'
+  if (m.source === 'ancestor') return m.source_title ? `继承 · ${m.source_title}` : '继承自上级'
   return null
 }
 
@@ -53,9 +60,13 @@ function NodeMembersModal({
   const [newRole, setNewRole] = useState<'editor' | 'viewer'>('editor')
   const [includeSubtree, setIncludeSubtree] = useState(true)
   const [suggestions, setSuggestions] = useState<UserBrief[]>([])
+  const [sugIndex, setSugIndex] = useState(0)
   const [dropdownOpen, setDropdownOpen] = useState(false)
+  const [menuRect, setMenuRect] = useState<{ left: number; top: number; width: number } | null>(null)
   const [adding, setAdding] = useState(false)
   const [busyUserId, setBusyUserId] = useState<string | null>(null)
+  const inviteBarRef = useRef<HTMLDivElement>(null)
+  const listboxRef = useRef<HTMLDivElement>(null)
 
   const pageLabel = nodeTitle(target)
   const kindWord = target.type === 'table' ? '多维表格' : '文档'
@@ -97,6 +108,7 @@ function NodeMembersModal({
   useEffect(() => {
     if (!canManage || !cleanUsername) {
       setSuggestions([])
+      setSugIndex(0)
       return
     }
     let stale = false
@@ -105,7 +117,9 @@ function NodeMembersModal({
         .lookupUsers(cleanUsername)
         .then((res) => {
           if (stale) return
-          setSuggestions(res.filter((u) => !blockedUsernames.has(u.username.toLowerCase())))
+          const next = res.filter((u) => !blockedUsernames.has(u.username.toLowerCase()))
+          setSuggestions(next)
+          setSugIndex(0)
         })
         .catch(() => {
           if (!stale) setSuggestions([])
@@ -116,6 +130,40 @@ function NodeMembersModal({
       clearTimeout(t)
     }
   }, [canManage, cleanUsername, blockedUsernames])
+
+  const showSuggestions = dropdownOpen && suggestions.length > 0
+
+  useLayoutEffect(() => {
+    if (!showSuggestions) return
+    const update = () => {
+      const el = inviteBarRef.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      setMenuRect({
+        left: Math.max(8, Math.min(r.left, window.innerWidth - r.width - 8)),
+        top: r.bottom + 6,
+        width: Math.min(r.width, window.innerWidth - 16),
+      })
+    }
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [showSuggestions, suggestions.length])
+
+  useEffect(() => {
+    if (!showSuggestions) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null
+      if (t && (inviteBarRef.current?.contains(t) || listboxRef.current?.contains(t))) return
+      setDropdownOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [showSuggestions])
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -159,7 +207,7 @@ function NodeMembersModal({
   }
 
   const handleRemove = async (m: NodeMember) => {
-    const ok = await confirmDialog(`确定移除「${m.display_name || m.username}」在「${pageLabel}」的单独协作权限吗？`, {
+    const ok = await confirmDialog(`确定移除「${m.display_name || m.username}」在「${pageLabel}」的协作权限吗？`, {
       danger: true,
       okText: '移除',
     })
@@ -202,85 +250,139 @@ function NodeMembersModal({
   }
 
   return (
-    <Modal title={`页面协作成员 · ${pageLabel}`} onClose={onClose} className="sm:max-w-[520px]">
-      <ModalBody className="flex flex-col gap-3">
+    <Modal
+      title={
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <span className="grid size-6 shrink-0 place-items-center rounded-md bg-accent-soft text-accent">
+            <NodeIcon type={target.type} size={14} />
+          </span>
+          <span className="truncate">{pageLabel}</span>
+        </span>
+      }
+      onClose={onClose}
+      className="sm:max-w-[500px]"
+    >
+      <ModalBody className="flex flex-col gap-3.5 pb-5">
         {canManage && (
-          <form onSubmit={handleAdd} className="flex flex-col gap-2.5 border-b border-line-subtle pb-3.5">
-            <div className="flex items-center gap-2">
-              <div className="relative flex min-w-0 flex-1 items-center">
-                <IconSearch width={14} height={14} className="pointer-events-none absolute left-2.5 text-ink-4" />
-                <input
-                  type="text"
-                  autoComplete="off"
-                  value={q}
-                  placeholder="搜索用户名或显示名称…"
-                  aria-label="搜索用户名"
-                  onFocus={() => setDropdownOpen(true)}
-                  onChange={(e) => {
-                    setQ(e.target.value)
-                    setDropdownOpen(true)
+          <form onSubmit={handleAdd} className="flex flex-col gap-2">
+            <div
+              ref={inviteBarRef}
+              className="flex items-center gap-1.5 rounded-xl border border-line bg-inset/55 p-1.5 transition-[border-color,background-color,box-shadow] duration-(--dur-fast) focus-within:border-accent focus-within:bg-surface focus-within:shadow-[0_0_0_3px_var(--accent-softer)]"
+            >
+              <IconSearch width={14} height={14} className="ml-1.5 shrink-0 text-ink-4" />
+              <input
+                type="text"
+                autoComplete="off"
+                value={q}
+                placeholder="输入用户名邀请页面协作…"
+                aria-label="搜索用户名"
+                onFocus={() => setDropdownOpen(true)}
+                onChange={(e) => {
+                  setQ(e.target.value)
+                  setDropdownOpen(true)
+                }}
+                onKeyDown={(e) => {
+                  if (!showSuggestions) return
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setSugIndex((i) => (i + 1) % suggestions.length)
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setSugIndex((i) => (i - 1 + suggestions.length) % suggestions.length)
+                  } else if (e.key === 'Enter' && suggestions[sugIndex]) {
+                    e.preventDefault()
+                    const chosen = suggestions[sugIndex]
+                    setQ(chosen.username)
+                    setDropdownOpen(false)
+                  } else if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setDropdownOpen(false)
+                  }
+                }}
+                className="h-7.5 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13px] text-ink outline-none placeholder:text-ink-4"
+              />
+              {q && (
+                <button
+                  type="button"
+                  aria-label="清空输入"
+                  onClick={() => {
+                    setQ('')
+                    setSuggestions([])
                   }}
-                  className={cn(inputClass, 'h-9 pl-8')}
-                />
-              </div>
-              <select
-                aria-label="协作权限"
+                  className="grid size-5 shrink-0 place-items-center rounded-full text-ink-4 transition-colors hover:bg-active hover:text-ink"
+                >
+                  <IconClose width={11} height={11} />
+                </button>
+              )}
+              <Select
+                size="sm"
+                align="right"
                 value={newRole}
-                onChange={(e) => setNewRole(e.target.value as 'editor' | 'viewer')}
-                className={cn(inputClass, 'h-9 w-23 shrink-0 px-2')}
-              >
-                <option value="editor">可编辑</option>
-                <option value="viewer">只读</option>
-              </select>
-              <Button
+                options={ROLE_OPTIONS}
+                onChange={setNewRole}
+                aria-label="协作权限"
+              />
+              <IconButton
                 type="submit"
                 variant="primary"
-                size="sm"
-                loading={adding}
-                disabled={!cleanUsername}
-                icon={<IconPlus width={14} height={14} />}
-                className="h-9"
+                size="md"
+                label="邀请添加成员"
+                disabled={!cleanUsername || adding}
               >
-                添加
-              </Button>
+                {adding ? <Spinner size={14} /> : <UserPlus width={15} height={15} />}
+              </IconButton>
             </div>
 
-            {dropdownOpen && suggestions.length > 0 && (
-              <div
-                role="listbox"
-                aria-label="用户建议"
-                className="flex max-h-44 flex-col gap-0.5 overflow-y-auto rounded-lg border border-line-subtle bg-surface p-1 shadow-2xs"
-              >
-                {suggestions.map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    role="option"
-                    aria-selected={cleanUsername.toLowerCase() === u.username.toLowerCase()}
-                    onClick={() => {
-                      setQ(u.username)
-                      setDropdownOpen(false)
-                    }}
-                    className="flex h-8.5 items-center gap-2 rounded-md px-2 text-left text-[12.5px] transition-colors hover:bg-hover"
-                  >
-                    <UserAvatar user={u} size={22} />
-                    <span className="truncate font-medium text-ink">{u.display_name || u.username}</span>
-                    <span className="font-mono text-[11.5px] text-ink-3">@{u.username}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {showSuggestions &&
+              menuRect &&
+              createPortal(
+                <div
+                  ref={listboxRef}
+                  data-floating-open="1"
+                  role="listbox"
+                  aria-label="用户建议"
+                  style={{
+                    left: menuRect.left,
+                    top: menuRect.top,
+                    width: menuRect.width,
+                    maxHeight: Math.min(200, Math.max(120, window.innerHeight - menuRect.top - 12)),
+                  }}
+                  className="fixed z-[260] flex animate-pop flex-col gap-0.5 overflow-y-auto rounded-xl border border-line-subtle bg-overlay/95 p-1 shadow-pop backdrop-blur-xl"
+                >
+                  {suggestions.map((u, idx) => {
+                    const active = idx === sugIndex
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseEnter={() => setSugIndex(idx)}
+                        onClick={() => {
+                          setQ(u.username)
+                          setDropdownOpen(false)
+                        }}
+                        className={cn(
+                          'flex h-9 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] transition-colors',
+                          active ? 'bg-active text-ink' : 'text-ink-2 hover:bg-hover',
+                        )}
+                      >
+                        <UserAvatar user={u} size={22} />
+                        <span className="truncate font-medium text-ink">{u.display_name || u.username}</span>
+                        <span className="ml-auto font-mono text-[11.5px] text-ink-3">@{u.username}</span>
+                      </button>
+                    )
+                  })}
+                </div>,
+                document.body,
+              )}
 
-            <div className="flex items-center justify-between gap-3 rounded-lg bg-inset px-3 py-2 text-[12px]">
-              <div className="min-w-0">
-                <div className="font-medium text-ink-2">同时授权下级子页面</div>
-                <div className="text-[11px] text-ink-4">开启后，被邀请人也可访问该{kindWord}下的子文档与子表格，且不暴露库内其他私有内容</div>
-              </div>
-              <Switch
-                checked={includeSubtree}
-                label="同时授权下级子页面"
-                onChange={setIncludeSubtree}
-              />
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-inset/55 px-3 py-1.5 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                <FolderTree width={13.5} height={13.5} className="text-accent" />
+                <span>包含子页面</span>
+              </span>
+              <Switch checked={includeSubtree} label="包含子页面" onChange={setIncludeSubtree} />
             </div>
           </form>
         )}
@@ -288,7 +390,10 @@ function NodeMembersModal({
         {!members ? (
           <Loading className="py-8" />
         ) : (
-          <div className="flex flex-col">
+          <div className="flex flex-col gap-0.5">
+            <div className="px-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-4">
+              成员 · {members.length}
+            </div>
             {members.map((m) => {
               const isSelf = Boolean(me && (m.user_id === me.id || (m.username && m.username === me.username)))
               const origin = sourceLabel(m)
@@ -296,20 +401,21 @@ function NodeMembersModal({
               return (
                 <div
                   key={`${m.user_id}:${m.source}`}
-                  className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle py-2.5 last:border-b-0"
+                  className="group flex items-center justify-between gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-hover/70"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <UserAvatar user={m} size={32} />
+                    <UserAvatar user={m} size={34} />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-[13px] font-semibold text-ink">
                           {m.display_name || m.username || '所有者'}
                         </span>
-                        {m.username && (
-                          <span className="truncate font-mono text-[11.5px] text-ink-3">@{m.username}</span>
-                        )}
+                        {isSelf && <Badge tone="neutral">我</Badge>}
                         {origin && <Badge tone="neutral">{origin}</Badge>}
                       </div>
+                      {m.username && (
+                        <div className="truncate font-mono text-[11.5px] text-ink-3">@{m.username}</div>
+                      )}
                     </div>
                   </div>
 
@@ -318,56 +424,50 @@ function NodeMembersModal({
                       <Badge tone="accent">所有者</Badge>
                     ) : !m.inherited && canManage ? (
                       <>
-                        <button
-                          type="button"
+                        <IconButton
+                          size="sm"
+                          active={Boolean(m.include_subtree)}
                           disabled={busyUserId === m.user_id}
-                          title={m.include_subtree ? '已包含子页面（点击切换为仅当前页）' : '仅当前页（点击切换为包含子页面）'}
+                          label={m.include_subtree ? '含子页面（点击改为仅当前页）' : '仅当前页（点击改为含子页面）'}
                           onClick={() => void handleUpdate(m, { include_subtree: !m.include_subtree })}
-                          className={cn(
-                            'h-7.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors',
-                            m.include_subtree
-                              ? 'border-accent/40 bg-accent-softer text-accent'
-                              : 'border-line-subtle bg-inset text-ink-3 hover:border-line hover:text-ink',
-                          )}
                         >
-                          {m.include_subtree ? '含子页面' : '仅当前页'}
-                        </button>
-                        <select
+                          <FolderTree width={14} height={14} />
+                        </IconButton>
+                        <Select
+                          size="sm"
+                          align="right"
                           aria-label={`${m.username} 页面权限`}
                           value={editableRole}
                           disabled={busyUserId === m.user_id}
-                          onChange={(e) => void handleUpdate(m, { role: e.target.value as 'editor' | 'viewer' })}
-                          className={cn(inputClass, 'h-7.5 w-21 px-2 text-[12px]')}
-                        >
-                          <option value="editor">可编辑</option>
-                          <option value="viewer">只读</option>
-                        </select>
-                        <Button
+                          options={ROLE_OPTIONS}
+                          onChange={(next: 'editor' | 'viewer') => void handleUpdate(m, { role: next })}
+                        />
+                        <IconButton
                           size="sm"
                           variant="danger-ghost"
+                          label={`移除 ${m.display_name || m.username}`}
                           disabled={busyUserId === m.user_id}
                           onClick={() => void handleRemove(m)}
                         >
-                          移除
-                        </Button>
+                          <UserMinus width={14} height={14} />
+                        </IconButton>
                       </>
                     ) : (
                       <>
-                        {!m.inherited && (
-                          <Badge tone="neutral">{m.include_subtree ? '含子页面' : '仅当前页'}</Badge>
-                        )}
+                        {!m.inherited && m.include_subtree && <Badge tone="neutral">含子页</Badge>}
                         <Badge tone={m.role === 'editor' ? 'accent' : 'neutral'}>
                           {m.role === 'editor' ? '可编辑' : '只读'}
                         </Badge>
                         {!m.inherited && isSelf && (
-                          <Button
+                          <IconButton
                             size="sm"
                             variant="danger-ghost"
+                            label="退出页面协作"
                             disabled={busyUserId === m.user_id}
                             onClick={() => void handleLeave(m)}
                           >
-                            退出协作
-                          </Button>
+                            <IconLogout width={14} height={14} />
+                          </IconButton>
                         )}
                       </>
                     )}
@@ -378,9 +478,6 @@ function NodeMembersModal({
           </div>
         )}
       </ModalBody>
-      <ModalActions>
-        <Button onClick={onClose}>关闭</Button>
-      </ModalActions>
     </Modal>
   )
 }

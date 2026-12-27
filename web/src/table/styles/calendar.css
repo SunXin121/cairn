@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  padding: 6px 16px 16px;
+  padding: 8px 16px 16px;
 }
 .bt-cal-head {
   display: flex;
@@ -12,10 +12,12 @@
   padding: 4px 0 10px;
 }
 .bt-cal-month {
-  min-width: 98px;
+  min-width: 104px;
   text-align: center;
-  font-weight: 600;
-  font-size: 15px;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
   color: var(--c-text);
 }
 .bt-cal-grid {
@@ -26,8 +28,9 @@
   border: 1px solid var(--c-border);
   border-right: 0;
   border-bottom: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: hidden;
+  box-shadow: var(--shadow-sm);
 }
 .bt-cal-week {
   padding: 7px 10px;

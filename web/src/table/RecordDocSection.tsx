@@ -9,7 +9,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, formatTime, shareApi, type Doc } from '../api'
 import { toast } from '../components/dialog'
-import { IconDoc, IconDocPlus } from '../components/icons'
+import { IconCode, IconDoc, IconDocPlus, IconEdit } from '../components/icons'
 import { Button, cn, Segmented, Spinner } from '../components/ui'
 import { makeLineDelta, utf8ByteLength } from '../delta'
 import type { EditorHandle } from '../editor/Editor'
@@ -365,12 +365,12 @@ export default function RecordDocSection({
         {docId && !readOnly && doc && (
           <Segmented<'wysiwyg' | 'source'>
             size="sm"
-            label="记录文档编辑模式"
+            label="正文编辑模式"
             value={mode}
             onChange={switchMode}
             options={[
-              { value: 'wysiwyg', label: '所见即所得' },
-              { value: 'source', label: '源码' },
+              { value: 'wysiwyg', icon: <IconEdit width={13.5} height={13.5} />, title: '所见即所得编辑' },
+              { value: 'source', icon: <IconCode width={13.5} height={13.5} />, title: 'Markdown 源码' },
             ]}
           />
         )}

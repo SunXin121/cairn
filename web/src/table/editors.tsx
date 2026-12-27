@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatSize, uploadFile } from '../api'
 import { openPopover, toast } from '../components/dialog'
-import { IconClose, IconDoc, IconLink, IconPlus, IconUpload } from '../components/icons'
+import { IconCheck, IconClose, IconDoc, IconLink, IconPlus, IconUpload } from '../components/icons'
 import { openMediaLightbox } from '../components/MediaLightbox'
+import { IconButton } from '../components/ui'
 import { DateField } from './DatePicker'
 import { cellValue, choiceCollector, choiceOf, displayText, formatProgress, isEmptyValue, parseText } from './engine'
 import { FieldTypeIcon } from './icons'
@@ -16,6 +17,8 @@ export function Tag({ choice, onRemove }: { choice: Choice; onRemove?: () => voi
       <span className="ellipsis">{choice.name || ' '}</span>
       {onRemove && (
         <button
+          type="button"
+          aria-label={`移除 ${choice.name}`}
           className="bt-tag-x"
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
@@ -155,7 +158,7 @@ export function ChoicePicker({
           <button key={c.id} className={'bt-picker-item' + (i === hi ? ' hi' : '')} onMouseEnter={() => setHi(i)} onClick={() => !readOnly && pick(c.id)}>
             <Tag choice={c} />
             <span className="spacer" />
-            {selected.includes(c.id) && <span className="bt-check">✓</span>}
+            {selected.includes(c.id) && <IconCheck width={14} height={14} className="bt-check" />}
           </button>
         ))}
         {canCreate && (
@@ -257,9 +260,9 @@ export function AttachmentList({ value, onChange, readOnly }: { value: Attachmen
           </a>
           <span className="bt-file-size">{formatSize(a.size)}</span>
           {!readOnly && (
-            <button className="icon-btn sm" title="移除" aria-label="移除" onClick={() => onChange(list.filter((_, j) => j !== i))}>
-              <IconClose width={14} height={14} />
-            </button>
+            <IconButton size="sm" label={`移除附件 ${a.name}`} onClick={() => onChange(list.filter((_, j) => j !== i))}>
+              <IconClose width={13.5} height={13.5} />
+            </IconButton>
           )}
         </div>
       ))}
@@ -386,8 +389,8 @@ export function FieldInput({ model, field, rec, readOnly }: { model: TableModel;
         <div className="bt-url">
           <CommitInput value={v ?? ''} readOnly={ro} inputMode="url" onCommit={(s) => set(s.trim())} placeholder={ro ? '' : 'https://'} />
           {v && (
-            <a className="icon-btn" href={safeHref(v)} target="_blank" rel="noreferrer" title="打开链接">
-              <IconLink width={16} height={16} />
+            <a className="icon-btn" href={safeHref(v)} target="_blank" rel="noreferrer" title="打开链接" aria-label="打开链接">
+              <IconLink width={15} height={15} />
             </a>
           )}
         </div>
@@ -404,8 +407,13 @@ export function FieldInput({ model, field, rec, readOnly }: { model: TableModel;
             placeholder={ro ? '' : field.type === 'phone' ? '输入电话号码' : 'name@example.com'}
           />
           {v && (
-            <a className="icon-btn" href={contactHref(field.type, v)} title={field.type === 'phone' ? '拨打' : '发送邮件'}>
-              <IconLink width={16} height={16} />
+            <a
+              className="icon-btn"
+              href={contactHref(field.type, v)}
+              title={field.type === 'phone' ? '拨打电话' : '发送邮件'}
+              aria-label={field.type === 'phone' ? '拨打电话' : '发送邮件'}
+            >
+              <IconLink width={15} height={15} />
             </a>
           )}
         </div>
@@ -509,6 +517,8 @@ export function LinkChips({ field, value, onRemove }: { field: Field; value: any
           <span className="ellipsis">{titles!.get(id)}</span>
           {onRemove && (
             <button
+              type="button"
+              aria-label="移除关联记录"
               className="bt-tag-x"
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
@@ -604,7 +614,7 @@ export function LinkPicker({ field, value, onChange, onDone, initialQuery = '' }
           <button key={id} className={'bt-picker-item' + (i === hi ? ' hi' : '')} onMouseEnter={() => setHi(i)} onClick={() => toggle(id)}>
             <span className="ellipsis">{t}</span>
             <span className="spacer" />
-            {selected.includes(id) && <span className="bt-check">✓</span>}
+            {selected.includes(id) && <IconCheck width={14} height={14} className="bt-check" />}
           </button>
         ))}
         {!list.length && <div className="bt-picker-empty">{titles.size ? '没有匹配的记录' : '关联的表格还没有记录'}</div>}

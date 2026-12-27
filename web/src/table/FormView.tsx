@@ -16,16 +16,15 @@ import {
   IconSettings,
   IconUp,
 } from '../components/icons'
-import { Button, cn, Input } from '../components/ui'
+import { Button, cn, IconButton, Input, Select, Switch } from '../components/ui'
+import { DateField } from './DatePicker'
 import { defaultCondValue, filterOps } from './engine'
 import {
   epochMsToHtmlDateTimeLocal,
   FORM_COVER_PRESETS,
-  fromHtmlDateInput,
   htmlDateTimeLocalToEpochMs,
   resolveFormFields,
   serializeFormFields,
-  toHtmlDateInput,
   type ResolvedFormField,
 } from './formEngine'
 import { FieldTypeIcon } from './icons'
@@ -193,10 +192,16 @@ export default function FormView({ model, table, view, readOnly }: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sunken/50">
-      {/* Top Publish & Security Bar */}
+      {/* Top Translucent Glass Publish & Security Bar */}
       {!readOnly && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-line-subtle bg-surface px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-subtle bg-surface/80 px-4 py-2 backdrop-blur-md">
           <div className="flex items-center gap-2">
+            <Switch
+              label={pub?.enabled ? '暂停公开表单收集' : '开启公开表单收集'}
+              disabled={pubLoading}
+              checked={Boolean(pub?.enabled)}
+              onChange={() => void togglePublish()}
+            />
             <span
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium',
@@ -205,18 +210,15 @@ export default function FormView({ model, table, view, readOnly }: Props) {
                   : 'bg-inset text-ink-3',
               )}
             >
-              <span
-                className={cn('size-1.5 rounded-full', pub?.enabled ? 'bg-(--success)' : 'bg-ink-4')}
-              />
-              {pub?.enabled ? '公开收集中' : '未开启公开收集'}
+              {pub?.enabled ? '收集中' : '未发布'}
             </span>
-            <span className="tabular rounded-full border border-line-subtle bg-inset px-2.5 py-0.5 text-[12px] text-ink-2">
-              已收集 <strong>{pub?.submit_count ?? 0}</strong>
-              {pub?.max_submissions ? ` / ${pub.max_submissions}` : ''} 份
+            <span className="tabular rounded-full border border-line-subtle bg-inset px-2.5 py-0.5 text-[11.5px] text-ink-2">
+              已收 <strong>{pub?.submit_count ?? 0}</strong>
+              {pub?.max_submissions ? ` / ${pub.max_submissions}` : ''}
             </span>
             {pub?.has_password && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-accent-softer px-2 py-0.5 text-[11.5px] text-accent">
-                <IconLock width={11} height={11} /> 密码保护
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-softer px-2 py-0.5 text-[11px] font-medium text-accent">
+                <IconLock width={11} height={11} /> 密码
               </span>
             )}
           </div>
@@ -224,60 +226,46 @@ export default function FormView({ model, table, view, readOnly }: Props) {
           <span className="flex-1" />
 
           {pub?.enabled && publicLink && (
-            <div className="flex max-w-full items-center gap-1 rounded-lg border border-line-subtle bg-inset px-2 py-1 text-[12px]">
+            <div className="flex max-w-full items-center gap-1 rounded-full border border-line-subtle bg-inset px-2.5 py-0.5 text-[12px]">
               <IconGlobe width={13} height={13} className="shrink-0 text-accent" />
-              <span className="max-w-[240px] truncate font-mono text-ink-2">{publicLink}</span>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent transition-colors hover:bg-accent-softer"
+              <span className="max-w-[220px] truncate font-mono text-[11.5px] text-ink-2">{publicLink}</span>
+              <IconButton
+                size="sm"
+                label="复制公开表单链接"
                 onClick={() => {
                   const copyStr = pub.password ? `${publicLink}\n访问密码：${pub.password}` : publicLink
                   void copyText(copyStr, '已复制公开表单链接')
                 }}
               >
-                <IconCopy width={12} height={12} /> 复制
-              </button>
+                <IconCopy width={12.5} height={12.5} />
+              </IconButton>
               <a
                 href={`/f/${encodeURIComponent(pub.token!)}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                title="在新标签页预览公开表单"
+                aria-label="在新窗口预览公开表单"
+                title="在新窗口预览公开表单"
+                className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-hover hover:text-ink"
               >
-                <IconExternal width={12} height={12} />
+                <IconExternal width={12.5} height={12.5} />
               </a>
             </div>
           )}
 
-          <Button
+          <IconButton
             size="sm"
-            variant={pub?.enabled ? 'secondary' : 'primary'}
-            loading={pubLoading}
-            onClick={togglePublish}
-          >
-            {pub?.enabled ? '暂停收集' : '开启公开收集'}
-          </Button>
-
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<IconSettings width={14} height={14} />}
+            label="访问安全与收集限额"
             disabled={!pub}
+            active={Boolean(pub?.has_password || pub?.expires_at || pub?.max_submissions)}
             onClick={(e) => openSecurityPopover(e.currentTarget)}
           >
-            安全与限额
-          </Button>
+            <IconSettings width={14.5} height={14.5} />
+          </IconButton>
 
           {pub?.exists && (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<IconRefresh width={13} height={13} />}
-              onClick={handleRegenerate}
-              title="重置公开链接"
-            >
-              重置链接
-            </Button>
+            <IconButton size="sm" label="重置公开链接" onClick={handleRegenerate}>
+              <IconRefresh width={14} height={14} />
+            </IconButton>
           )}
         </div>
       )}
@@ -315,7 +303,7 @@ export default function FormView({ model, table, view, readOnly }: Props) {
             <div className="flex flex-col gap-0.5 p-2">
               {items.length === 0 && (
                 <div className="px-2 py-6 text-center text-[12px] text-ink-3">
-                  当前表格还没有可填写的基础字段。请先在表格视图中添加文本、单选、日期或附件字段。
+                  暂无可收集的基础字段
                 </div>
               )}
               {items.map((it, idx) => {
@@ -410,11 +398,13 @@ export default function FormView({ model, table, view, readOnly }: Props) {
             </div>
 
             {/* Form Title & Description */}
-            <div className="border-b border-line-subtle px-6 pt-6 pb-5 md:px-8">
+            <div className="border-b border-line-subtle px-6 pt-7 pb-6 md:px-9">
               {readOnly ? (
                 <>
-                  <h2 className="m-0 text-[22px] font-bold text-ink">{formCfg.title?.trim() || table.title || '未命名表单'}</h2>
-                  {formCfg.description && <p className="mt-2 mb-0 whitespace-pre-wrap text-[13.5px] text-ink-2">{formCfg.description}</p>}
+                  <h2 className="m-0 text-[26px] leading-tight font-bold tracking-tight text-ink md:text-[28px]">
+                    {formCfg.title?.trim() || table.title || '未命名表单'}
+                  </h2>
+                  {formCfg.description && <p className="mt-2.5 mb-0 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-2">{formCfg.description}</p>}
                 </>
               ) : (
                 <>
@@ -422,17 +412,17 @@ export default function FormView({ model, table, view, readOnly }: Props) {
                     type="text"
                     aria-label="表单标题"
                     value={formCfg.title ?? ''}
-                    placeholder={table.title || '输入公开表单标题…'}
+                    placeholder={table.title || '输入表单标题…'}
                     onChange={(e) => patchFormConfig({ title: e.target.value })}
-                    className="w-full border-0 bg-transparent p-0 text-[22px] font-bold text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
+                    className="w-full border-0 bg-transparent p-0 text-[26px] leading-tight font-bold tracking-tight text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none md:text-[28px]"
                   />
                   <textarea
                     rows={2}
                     aria-label="表单说明"
                     value={formCfg.description ?? ''}
-                    placeholder="添加表单填写说明、背景介绍或注意事项（可选）…"
+                    placeholder="添加表单说明（可选）…"
                     onChange={(e) => patchFormConfig({ description: e.target.value })}
-                    className="mt-2 w-full resize-none border-0 bg-transparent p-0 text-[13.5px] leading-relaxed text-ink-2 outline-none placeholder:text-ink-4 focus-visible:outline-none"
+                    className="mt-2.5 w-full resize-none border-0 bg-transparent p-0 text-[14px] leading-relaxed text-ink-2 outline-none placeholder:text-ink-4 focus-visible:outline-none"
                   />
                 </>
               )}
@@ -488,14 +478,14 @@ export default function FormView({ model, table, view, readOnly }: Props) {
                     {formCfg.submit_text?.trim() || '提交'}
                   </span>
                   {!readOnly && (
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
-                      <input
-                        type="checkbox"
+                    <div className="inline-flex items-center gap-2 text-[12.5px] text-ink-2">
+                      <span>允许「再填一份」</span>
+                      <Switch
+                        label="允许再填一份"
                         checked={Boolean(formCfg.allow_resubmit)}
-                        onChange={(e) => patchFormConfig({ allow_resubmit: e.target.checked })}
+                        onChange={(on) => patchFormConfig({ allow_resubmit: on })}
                       />
-                      提交后允许「再填一份」
-                    </label>
+                    </div>
                   )}
                 </div>
 
@@ -540,23 +530,23 @@ export default function FormView({ model, table, view, readOnly }: Props) {
                   <span className="ml-auto text-[11.5px] text-ink-3">{fieldTypeLabel(selectedItem.field.type)}</span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
-                    <input
-                      type="checkbox"
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between text-[13px] text-ink">
+                    <span>在表单中显示</span>
+                    <Switch
+                      label="在表单中显示此题"
                       checked={selectedItem.visible}
-                      onChange={(e) => patchFieldItem(selectedItem.field.id, { visible: e.target.checked })}
+                      onChange={(on) => patchFieldItem(selectedItem.field.id, { visible: on })}
                     />
-                    在表单中显示此题
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
-                    <input
-                      type="checkbox"
+                  </div>
+                  <div className="flex items-center justify-between text-[13px] text-ink">
+                    <span>设为必填项</span>
+                    <Switch
+                      label="设为必填项"
                       checked={selectedItem.required}
-                      onChange={(e) => patchFieldItem(selectedItem.field.id, { required: e.target.checked })}
+                      onChange={(on) => patchFieldItem(selectedItem.field.id, { required: on })}
                     />
-                    必填项
-                  </label>
+                  </div>
                 </div>
 
                 <div>
@@ -686,11 +676,13 @@ function DefaultValueInput({
   if (field.type === 'attachment') return null
   if (field.type === 'checkbox') {
     return (
-      <div>
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
-          <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked ? true : undefined)} />
-          默认设为已勾选
-        </label>
+      <div className="flex items-center justify-between text-[12.5px] text-ink-2">
+        <span>默认已勾选</span>
+        <Switch
+          label="默认设为已勾选"
+          checked={Boolean(value)}
+          onChange={(on) => onChange(on ? true : undefined)}
+        />
       </div>
     )
   }
@@ -698,18 +690,16 @@ function DefaultValueInput({
     return (
       <div>
         <label className="mb-1 block text-[12px] font-medium text-ink-2">默认选中项</label>
-        <select
-          className="bt-input w-full"
+        <Select
+          size="sm"
+          aria-label="默认选中项"
           value={typeof value === 'string' ? value : ''}
-          onChange={(e) => onChange(e.target.value || undefined)}
-        >
-          <option value="">无默认值</option>
-          {(field.options.choices ?? []).map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: '无默认值' },
+            ...(field.options.choices ?? []).map((c) => ({ value: c.id, label: c.name })),
+          ]}
+          onChange={(v) => onChange(v || undefined)}
+        />
       </div>
     )
   }
@@ -743,11 +733,11 @@ function DefaultValueInput({
     return (
       <div>
         <label className="mb-1 block text-[12px] font-medium text-ink-2">默认日期</label>
-        <input
-          type={field.options.time ? 'datetime-local' : 'date'}
-          className="bt-input w-full"
-          value={toHtmlDateInput(value, field.options.time)}
-          onChange={(e) => onChange(fromHtmlDateInput(e.target.value, field.options.time) || undefined)}
+        <DateField
+          value={typeof value === 'string' && value ? value : undefined}
+          withTime={Boolean(field.options.time)}
+          onChange={(v) => onChange(v || undefined)}
+          placeholder="无默认日期"
         />
       </div>
     )
@@ -814,23 +804,23 @@ function ShowIfBuilder({
       </div>
 
       {rule.conds.length === 0 ? (
-        <div className="mb-2.5 text-[12px] leading-relaxed text-ink-3">
-          默认始终显示「{currentField.name}」。添加条件后，仅当访客在前面题目的回答满足规则时才会动态展示本题。
-        </div>
+        <div className="mb-2.5 text-[12px] text-ink-3">默认始终显示「{currentField.name}」</div>
       ) : (
         <div className="mb-2.5 flex flex-col gap-2">
           {rule.conds.length > 1 && (
             <div className="flex items-center gap-1.5 text-[12px] text-ink-2">
-              <span>满足以下</span>
-              <select
-                className="bt-input sm"
+              <span>满足</span>
+              <Select<'and' | 'or'>
+                size="sm"
+                aria-label="显隐条件逻辑关系"
                 value={rule.conj}
-                onChange={(e) => setConds(rule.conds, e.target.value as 'and' | 'or')}
-              >
-                <option value="and">所有条件 (且)</option>
-                <option value="or">任一条件 (或)</option>
-              </select>
-              <span>时显示：</span>
+                options={[
+                  { value: 'and', label: '所有条件 (且)' },
+                  { value: 'or', label: '任一条件 (或)' },
+                ]}
+                onChange={(v) => setConds(rule.conds, v)}
+              />
+              <span>时显示</span>
             </div>
           )}
 
@@ -845,11 +835,18 @@ function ShowIfBuilder({
             return (
               <div key={c.id} className="flex flex-col gap-1.5 rounded-lg border border-line-subtle bg-inset/60 p-2.5">
                 <div className="flex items-center gap-1.5">
-                  <select
-                    className="bt-input sm min-w-0 flex-1"
+                  <Select
+                    size="sm"
+                    className="min-w-0 flex-1"
+                    aria-label="显隐关联题目"
                     value={target?.id ?? ''}
-                    onChange={(e) => {
-                      const nf = candidateFields.find((x) => x.id === e.target.value)
+                    options={candidateFields.map((f) => ({
+                      value: f.id,
+                      label: f.name,
+                      icon: <FieldTypeIcon type={f.type} size={13} />,
+                    }))}
+                    onChange={(val) => {
+                      const nf = candidateFields.find((x) => x.id === val)
                       if (!nf) return
                       const nbf = baseField(nf)
                       patch({
@@ -858,32 +855,22 @@ function ShowIfBuilder({
                         value: defaultCondValue(nbf.type),
                       })
                     }}
-                  >
-                    {candidateFields.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="bt-input sm w-[92px]"
+                  />
+                  <Select<FilterCond['op']>
+                    size="sm"
+                    className="w-[96px] shrink-0"
+                    aria-label="显隐判断运算符"
                     value={c.op}
-                    onChange={(e) => patch({ op: e.target.value as FilterCond['op'] })}
-                  >
-                    {ops.map((o) => (
-                      <option key={o.op} value={o.op}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    aria-label="删除条件"
-                    className="grid size-6 shrink-0 place-items-center rounded text-ink-3 hover:bg-active hover:text-danger"
+                    options={ops.map((o) => ({ value: o.op, label: o.label }))}
+                    onChange={(v) => patch({ op: v })}
+                  />
+                  <IconButton
+                    size="sm"
+                    label="删除显隐条件"
                     onClick={() => setConds(rule.conds.filter((_, j) => j !== idx))}
                   >
                     <IconClose width={13} height={13} />
-                  </button>
+                  </IconButton>
                 </div>
 
                 {bf && !opDef?.unary && (
@@ -919,10 +906,16 @@ function ShowIfValueInput({
 }) {
   if (field.type === 'checkbox') {
     return (
-      <select className="bt-input sm w-full" value={value ? '1' : '0'} onChange={(e) => onChange(e.target.value === '1')}>
-        <option value="1">已勾选</option>
-        <option value="0">未勾选</option>
-      </select>
+      <Select<'1' | '0'>
+        size="sm"
+        aria-label="勾选判断值"
+        value={value ? '1' : '0'}
+        options={[
+          { value: '1', label: '已勾选' },
+          { value: '0', label: '未勾选' },
+        ]}
+        onChange={(v) => onChange(v === '1')}
+      />
     )
   }
   if (field.type === 'select' || field.type === 'multiselect') {
@@ -967,11 +960,11 @@ function ShowIfValueInput({
   }
   if (field.type === 'date') {
     return (
-      <input
-        type="date"
-        className="bt-input sm w-full"
-        value={typeof value === 'string' && value !== 'today' ? value.slice(0, 10) : ''}
-        onChange={(e) => onChange(e.target.value)}
+      <DateField
+        small
+        value={typeof value === 'string' && value && value !== 'today' ? value.slice(0, 10) : undefined}
+        onChange={(v) => onChange(v ?? '')}
+        placeholder="选择日期…"
       />
     )
   }
@@ -1066,11 +1059,11 @@ function FormSecurityPanel({
             </button>
           )}
         </div>
-        <input
-          type="datetime-local"
-          className="bt-input w-full"
-          value={expiresStr}
-          onChange={(e) => setExpiresStr(e.target.value)}
+        <DateField
+          withTime
+          value={expiresStr ? expiresStr.replace('T', ' ') : undefined}
+          onChange={(v) => setExpiresStr(v ? v.replace(' ', 'T') : '')}
+          placeholder="不限截止时间"
         />
       </div>
 

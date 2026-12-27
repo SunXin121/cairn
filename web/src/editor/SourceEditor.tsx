@@ -15,7 +15,8 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers, pl
 import { useEffect, useRef, useState } from 'react'
 import { api, nodePath, type NodeRef } from '../api'
 import { openPopover, toast } from '../components/dialog'
-import { IconDoc, IconTable } from '../components/icons'
+import { IconDoc, IconSearch, IconTable } from '../components/icons'
+import { cn } from '../components/ui'
 import { uploadWithToast } from './blockConversions'
 import { linkLabel } from './docLinks'
 import { cairnEditorChrome, cairnSyntaxHighlighting, codeLanguages } from './syntaxTheme'
@@ -52,47 +53,54 @@ function SourceDocLinkPicker({ onPick }: { onPick: (n: NodeRef) => void }) {
   }, [q])
 
   return (
-    <div className="doc-link-picker">
-      <input
-        className="bt-input"
-        autoFocus
-        value={q}
-        placeholder="搜索文档或表格标题，回车插入 Markdown 链接"
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || !list.length) return
-          if (e.key === 'ArrowDown') {
-            e.preventDefault()
-            setActive((i) => (i + 1) % list.length)
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault()
-            setActive((i) => (i - 1 + list.length) % list.length)
-          } else if (e.key === 'Enter') {
-            e.preventDefault()
-            onPick(list[Math.min(active, list.length - 1)])
-          }
-        }}
-      />
+    <div className="flex flex-col gap-1.5 p-2">
+      <div className="flex h-8.5 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 focus-within:border-accent">
+        <IconSearch width={13.5} height={13.5} className="shrink-0 text-ink-4" />
+        <input
+          autoFocus
+          aria-label="搜索文档或表格"
+          value={q}
+          placeholder="搜索文档或表格…"
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || !list.length) return
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              setActive((i) => (i + 1) % list.length)
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              setActive((i) => (i - 1 + list.length) % list.length)
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              onPick(list[Math.min(active, list.length - 1)])
+            }
+          }}
+          className="h-full min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
+        />
+      </div>
       <div className="doc-link-list">
         {list.length === 0 ? (
-          <div className="doc-link-empty">没有匹配的文档或表格</div>
+          <div className="px-2 py-3 text-center text-[12px] text-ink-4">无匹配页面</div>
         ) : (
           list.map((n, i) => (
             <button
               key={n.id}
               type="button"
-              className={'doc-link-item' + (i === active ? ' active' : '')}
+              className={cn(
+                'flex h-8.5 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors',
+                i === active ? 'bg-active text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              )}
               onMouseEnter={() => setActive(i)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onPick(n)}
             >
               {n.type === 'table' || n.type === 'record_doc' || n.table_id ? (
-                <IconTable width={15} height={15} />
+                <IconTable width={14} height={14} className="shrink-0 text-ink-3" />
               ) : (
-                <IconDoc width={15} height={15} />
+                <IconDoc width={14} height={14} className="shrink-0 text-ink-3" />
               )}
-              <span className="ellipsis">{linkLabel(n.title, n.type)}</span>
-              <span className="doc-link-repo ellipsis">{n.repo_name}</span>
+              <span className="min-w-0 flex-1 truncate">{linkLabel(n.title, n.type)}</span>
+              <span className="max-w-[38%] shrink-0 truncate text-[11.5px] text-ink-4">{n.repo_name}</span>
             </button>
           ))
         )}
@@ -215,7 +223,7 @@ export default function SourceEditor({
           highlightActiveLine(),
           drawSelection(),
           EditorView.lineWrapping,
-          placeholder('输入 Markdown 源码（支持粘贴上传图片/附件，输入 [[ 插入文档双链）…'),
+          placeholder('输入 Markdown…  [[ 双链'),
           markdown({ codeLanguages }),
           history(),
           bracketTrigger,
@@ -272,7 +280,7 @@ export default function SourceEditor({
     <div
       ref={hostRef}
       aria-label="Markdown 源码编辑器"
-      className="qj-source-editor overflow-hidden rounded-xl border border-line-subtle bg-surface shadow-2xs"
+      className="qj-source-editor overflow-hidden rounded-2xl border border-line-subtle bg-surface/75 shadow-2xs transition-colors focus-within:border-line"
     />
   )
 }

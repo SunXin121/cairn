@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { IconChevron, IconPlus } from '../components/icons'
+import { IconButton, Segmented } from '../components/ui'
 import {
   addDays,
   calendarEndField,
@@ -22,6 +23,7 @@ import {
   viewRecords,
   visibleFields,
 } from './engine'
+import { IconToday } from './icons'
 import type { CellChange, TableModel } from './model'
 import type { Field, GanttScale, Rec, TableData, View } from './types'
 
@@ -331,7 +333,7 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
   if (!field)
     return (
       <div className="bt-kanban-empty">
-        <p>甘特图按日期排布记录，请先添加一个日期字段。</p>
+        <div className="text-[14px] font-semibold text-ink">请先添加日期字段</div>
       </div>
     )
 
@@ -440,23 +442,23 @@ export default function GanttView({ model, table, view, readOnly, onOpenRecord, 
   return (
     <div className={'bt-gantt' + (drag?.moved ? ' dragging' : '')}>
       <div className="bt-cal-head">
-        <button className="icon-btn" title="向前" aria-label="向前" onClick={() => page(-1)}>
-          <IconChevron width={16} height={16} style={{ transform: 'rotate(180deg)' }} />
-        </button>
-        <button className="btn sm" onClick={goToday}>
-          今天
-        </button>
-        <button className="icon-btn" title="向后" aria-label="向后" onClick={() => page(1)}>
-          <IconChevron width={16} height={16} />
-        </button>
+        <IconButton size="sm" label="向前平移时间轴" onClick={() => page(-1)}>
+          <IconChevron width={15} height={15} style={{ transform: 'rotate(180deg)' }} />
+        </IconButton>
+        <IconButton size="sm" label="定位到今天" onClick={goToday}>
+          <IconToday width={14.5} height={14.5} />
+        </IconButton>
+        <IconButton size="sm" label="向后平移时间轴" onClick={() => page(1)}>
+          <IconChevron width={15} height={15} />
+        </IconButton>
         <span className="spacer" />
-        <div className="seg">
-          {SCALES.map((s) => (
-            <button key={s.value} className={scale === s.value ? 'active' : ''} onClick={() => setScale(s.value)}>
-              {s.label}
-            </button>
-          ))}
-        </div>
+        <Segmented<GanttScale>
+          size="sm"
+          label="时间轴粒度"
+          value={scale}
+          onChange={setScale}
+          options={SCALES.map((s) => ({ value: s.value, label: s.label, title: `按${s.label}缩放` }))}
+        />
       </div>
       <div className="bt-gantt-scroll" ref={scrollRef}>
         <div className="bt-gantt-canvas" style={{ width: listW + tw }}>

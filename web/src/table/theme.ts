@@ -137,13 +137,13 @@ function read(): { theme: Partial<Theme>; palette: Palette } {
     linkColor: accent,
     fontFamily: font,
     baseFontStyle: '13px',
-    headerFontStyle: '500 13px',
-    markerFontStyle: '12px',
+    headerFontStyle: '600 12.5px',
+    markerFontStyle: '11.5px',
     editorFontSize: '13px',
-    cellHorizontalPadding: 10,
+    cellHorizontalPadding: 11,
     cellVerticalPadding: 5,
     headerIconSize: 15,
-    roundingRadius: 5,
+    roundingRadius: 6,
     resizeIndicatorColor: accent,
   }
   return { theme, palette: p }

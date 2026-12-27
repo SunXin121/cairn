@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, formatTime } from '../api'
-import { IconHistory } from '../components/icons'
+import { IconClose, IconHistory } from '../components/icons'
+import { Button, IconButton } from '../components/ui'
 import { Tag } from './editors'
 import { choiceOf, displayText, fmtDateTime, isEmptyValue } from './engine'
 import { useSyncState, useTable, type TableModel } from './model'
 import type { AttachmentValue, Field, HistoryChange, HistoryEntry, TableData } from './types'
 
 /** Change log of one record, newest first; refreshed whenever the table finishes saving. */
-export default function RecordHistory({ model, recordId }: { model: TableModel; recordId: string }) {
+export default function RecordHistory({
+  model,
+  recordId,
+  onClose,
+}: {
+  model: TableModel
+  recordId: string
+  onClose?: () => void
+}) {
   const table = useTable(model)
   const sync = useSyncState(model)
   const [entries, setEntries] = useState<HistoryEntry[]>([])
@@ -44,31 +53,40 @@ export default function RecordHistory({ model, recordId }: { model: TableModel; 
   }, [sync, load])
 
   return (
-    <section className="bt-history">
+    <section className="bt-history" aria-label="记录修改历史">
       <div className="bt-history-title">
-        <IconHistory width={15} height={15} /> 修改记录
+        <IconHistory width={14} height={14} />
+        <span>修改记录</span>
+        <span className="spacer" />
+        {onClose && (
+          <IconButton size="sm" label="收起修改记录" onClick={onClose}>
+            <IconClose width={13} height={13} />
+          </IconButton>
+        )}
       </div>
       {error && <div className="bt-history-empty">加载失败：{error}</div>}
       {!error && !loading && !entries.length && <div className="bt-history-empty">暂无修改记录</div>}
-      <ol className="bt-history-list">
-        {entries.map((e) => (
-          <HistoryItem key={e.id} entry={e} table={table} />
-        ))}
-      </ol>
+      {entries.length > 0 && (
+        <ol className="bt-history-list">
+          {entries.map((e) => (
+            <HistoryItem key={e.id} entry={e} table={table} />
+          ))}
+        </ol>
+      )}
       {more && (
-        <button className="btn sm bt-history-more" disabled={loading} onClick={() => load(entries.at(-1))}>
-          {loading ? '加载中…' : '加载更多'}
-        </button>
+        <Button size="sm" className="bt-history-more" loading={loading} onClick={() => load(entries.at(-1))}>
+          加载更多
+        </Button>
       )}
     </section>
   )
 }
 
 const ACTION: Record<HistoryEntry['action'], string> = {
-  create: '创建了记录',
-  update: '修改了记录',
-  delete: '删除了记录',
-  restore: '恢复了记录',
+  create: '创建记录',
+  update: '修改记录',
+  delete: '删除记录',
+  restore: '恢复记录',
 }
 
 function HistoryItem({ entry, table }: { entry: HistoryEntry; table: TableData }) {
@@ -80,7 +98,7 @@ function HistoryItem({ entry, table }: { entry: HistoryEntry; table: TableData }
     <li className={'bt-history-item ' + entry.action}>
       <div className="bt-history-head">
         <span className="bt-history-action">
-          {one ? <>修改了「{fieldOf(table, one).name}」</> : ACTION[entry.action]}
+          {one ? <>修改「{fieldOf(table, one).name}」</> : ACTION[entry.action]}
           {isMcp && (
             <span className="bt-history-actor" title={entry.actor}>
               AI / MCP{mcpName ? ` · ${mcpName}` : ''}
@@ -147,7 +165,7 @@ function HistoryValue({ field, value }: { field: Field; value: any }) {
         <span className="bt-tags">
           {ids.map((id) => {
             const c = choiceOf(field, id)
-            return c ? <Tag key={id} choice={c} /> : <span key={id} className="bt-history-empty-value">已删除的选项</span>
+            return c ? <Tag key={id} choice={c} /> : <span key={id} className="bt-history-empty-value">已删除选项</span>
           })}
         </span>
       )
@@ -156,7 +174,7 @@ function HistoryValue({ field, value }: { field: Field; value: any }) {
       return <>{(value as AttachmentValue[]).map((a) => a.name).join('、')}</>
     case 'link': {
       const t = displayText(field, value)
-      return t ? <>{t}</> : <span className="bt-history-empty-value">已删除的记录</span>
+      return t ? <>{t}</> : <span className="bt-history-empty-value">已删除记录</span>
     }
     default:
       return <>{displayText(field, value)}</>

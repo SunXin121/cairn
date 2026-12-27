@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type TableSummary } from '../api'
 import { Modal, ModalActions, ModalBody, mount } from '../components/dialog'
-import { IconTable } from '../components/icons'
+import { IconSearch, IconTable } from '../components/icons'
 import { Button } from '../components/ui'
 import { viewIcon } from './TableView'
 import type { ViewType } from './types'
@@ -36,22 +36,25 @@ function TablePicker({ onDone }: { onDone: (v: { table: string; view: string } |
   return (
     <Modal title="嵌入多维表格" onClose={() => onDone(null)} wide>
       <ModalBody className="flex flex-col gap-3.5">
-        <input className="bt-input" autoFocus placeholder="搜索表格" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="bt-field-search">
+          <IconSearch width={14} height={14} />
+          <input autoFocus placeholder="搜索多维表格…" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
         <div className="bt-picker-tables">
           {error && <div className="empty-state small">{error}</div>}
-          {tables && !list.length && <div className="empty-state small">{tables.length ? '没有匹配的表格' : '还没有多维表格。先在目录中「新建多维表格」，再回来嵌入。'}</div>}
+          {tables && !list.length && <div className="empty-state small">{tables.length ? '无匹配的多维表格' : '暂无多维表格'}</div>}
           {list.map((t) => (
-            <div key={t.id} className="bt-picker-table">
+            <div key={t.id} className="bt-picker-table transition-colors hover:border-line-strong">
               <div className="bt-picker-table-head">
-                <IconTable width={16} height={16} />
-                <span className="ellipsis">{t.title || '未命名表格'}</span>
+                <IconTable width={15} height={15} className="text-accent" />
+                <span className="ellipsis font-semibold">{t.title || '未命名表格'}</span>
                 <span className="muted ellipsis">{t.repo_name}</span>
               </div>
               <div className="bt-picker-views">
                 {t.views.map((v) => (
-                  <button key={v.id} className="btn sm" onClick={() => onDone({ table: t.id, view: v.id })}>
-                    {viewIcon(v.type as ViewType)} {v.name}
-                  </button>
+                  <Button key={v.id} size="sm" icon={viewIcon(v.type as ViewType)} onClick={() => onDone({ table: t.id, view: v.id })}>
+                    {v.name}
+                  </Button>
                 ))}
               </div>
             </div>

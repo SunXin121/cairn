@@ -16,61 +16,82 @@ import {
   registerPasskey,
 } from '../../auth/webauthn'
 import { useStore } from '../../store'
+import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from '../../theme'
 import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, promptText, toast } from '../dialog'
 import {
   IconCheck,
+  IconClose,
   IconCopy,
   IconDownload,
   IconFingerprint,
   IconGlobe,
   IconLock,
+  IconLogout,
+  IconMonitor,
+  IconMoon,
+  IconPalette,
   IconPlus,
   IconRefresh,
-  IconShield,
   IconSmartphone,
+  IconSun,
   IconTrash,
   UserAvatar,
 } from '../icons'
-import { Badge, Button, cn, Input, inputClass, Loading, Switch } from '../ui'
+import { Badge, Button, cn, IconButton, Input, inputClass, Loading, Select, Spinner, Switch, type SelectOption } from '../ui'
 
 const AUDIT_LABELS: Record<string, string> = {
-  'auth.login': '密码登录成功',
+  'auth.login': '密码登录',
   'auth.login.fail': '登录失败',
-  'auth.register': '注册新账号',
+  'auth.register': '注册账号',
   'auth.logout': '退出登录',
-  'auth.profile.update': '更新个人资料',
-  'auth.password.change': '修改登录密码',
+  'auth.profile.update': '更新资料',
+  'auth.password.change': '修改密码',
   'auth.passkey.register': '注册 Passkey',
-  'auth.passkey.login': 'Passkey 免密登录',
+  'auth.passkey.login': 'Passkey 登录',
   'auth.passkey.delete': '删除 Passkey',
   'auth.totp.enable': '开启两步验证',
   'auth.totp.disable': '关闭两步验证',
-  'auth.session.revoke': '踢出设备会话',
-  'auth.session.revoke_others': '踢出其他全部设备',
+  'auth.session.revoke': '踢出会话',
+  'auth.session.revoke_others': '踢出其他设备',
   'admin.user.create': '创建用户',
   'admin.user.update': '更新用户',
   'admin.user.delete': '删除用户',
-  'repo.member.add': '添加协作成员',
+  'repo.member.add': '添加协作者',
   'repo.member.update': '修改协作权限',
-  'repo.member.remove': '移除协作成员',
-  'mcp.key.create': '创建 MCP / 剪藏密钥',
-  'mcp.grant.revoke': '撤销授权密钥',
-  'share.create': '创建公开分享',
-  'share.delete': '删除公开分享',
-  'form.submit': '收到公开表单提交',
-  'backup.run': '执行云端热备份',
-  'backup.restore': '执行快照恢复',
-  'settings.update': '更新站点设置',
+  'repo.member.remove': '移除协作者',
+  'mcp.key.create': '创建密钥',
+  'mcp.grant.revoke': '撤销密钥',
+  'share.create': '创建分享',
+  'share.delete': '删除分享',
+  'form.submit': '表单提交',
+  'backup.run': '云端备份',
+  'backup.restore': '快照恢复',
+  'settings.update': '更新设置',
 }
+
+type AuditCategory = 'all' | 'auth' | 'collab' | 'system'
+
+const THEME_OPTIONS: SelectOption<ThemeMode>[] = [
+  { value: 'system', label: '跟随系统', icon: <IconMonitor width={14} height={14} /> },
+  { value: 'light', label: '浅色外观', icon: <IconSun width={14} height={14} /> },
+  { value: 'dark', label: '深色外观', icon: <IconMoon width={14} height={14} /> },
+]
+
+const AUDIT_FILTER_OPTIONS: SelectOption<AuditCategory>[] = [
+  { value: 'all', label: '全部事件' },
+  { value: 'auth', label: '认证与会话' },
+  { value: 'collab', label: '用户与协作' },
+  { value: 'system', label: '密钥与系统' },
+]
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="animate-rise">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-[18px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+        <h2 className="m-0 text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h2>
         {action}
       </div>
-      <div className="mt-4 rounded-xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
+      <div className="mt-3 rounded-2xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
     </section>
   )
 }
@@ -80,6 +101,7 @@ export default function SecurityPanel() {
   const [me, setMe] = useState<AuthStatus | null>(null)
   const [displayName, setDisplayName] = useState(currentUser?.display_name ?? '')
   const [profileSaving, setProfileSaving] = useState(false)
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(getThemeMode)
   const [siteIndex, setSiteIndex] = useState<boolean>(false)
   const [siteIndexSaving, setSiteIndexSaving] = useState(false)
 
@@ -102,6 +124,9 @@ export default function SecurityPanel() {
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null)
   const [logs, setLogs] = useState<AuditLogEntry[] | null>(null)
   const [logsLoading, setLogsLoading] = useState(false)
+  const [auditCategory, setAuditCategory] = useState<AuditCategory>('all')
+
+  useEffect(() => onThemeChange(() => setThemeModeState(getThemeMode())), [])
 
   const loadAll = useCallback(async () => {
     if (isSysAdmin) setLogsLoading(true)
@@ -147,10 +172,15 @@ export default function SecurityPanel() {
       }
       toast('已保存个人资料')
     } catch (e: any) {
-      toast(e?.message || '保存个人资料失败')
+      toast(e?.message || '保存失败')
     } finally {
       setProfileSaving(false)
     }
+  }
+
+  const handleThemeSelect = (next: ThemeMode) => {
+    setThemeMode(next)
+    setThemeModeState(next)
   }
 
   const handleToggleSiteIndex = async (next: boolean) => {
@@ -158,7 +188,7 @@ export default function SecurityPanel() {
     try {
       await api.updateSettings({ public_site_index: next })
       setSiteIndex(next)
-      toast(next ? '已开启公开站点索引 (/sitemap.xml & /llms.txt)' : '已关闭公开站点索引')
+      toast(next ? '已开启公开站点索引' : '已关闭公开站点索引')
     } catch (e: any) {
       toast(e?.message || '更新设置失败')
     } finally {
@@ -169,7 +199,7 @@ export default function SecurityPanel() {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     if (newPw.length < 8) {
-      toast('新密码长度至少需要 8 位')
+      toast('新密码至少 8 位')
       return
     }
     if (newPw !== confirmPw) {
@@ -182,7 +212,7 @@ export default function SecurityPanel() {
       setCurPw('')
       setNewPw('')
       setConfirmPw('')
-      toast('密码已更新，其他登录设备已被自动登出')
+      toast('密码已更新')
       await loadAll()
     } catch (e: any) {
       toast(e?.message || '修改密码失败')
@@ -192,16 +222,12 @@ export default function SecurityPanel() {
   }
 
   const handleAddPasskey = async () => {
-    const name = await promptText(
-      '为这台设备或硬件密钥命名',
-      defaultDeviceName(),
-      '例如 MacBook Touch ID / YubiKey',
-    )
+    const name = await promptText('Passkey 名称', defaultDeviceName(), '例如 MacBook Touch ID / YubiKey')
     if (name === null) return
     setPkBusy(true)
     try {
       await registerPasskey(name.trim() || defaultDeviceName())
-      toast('Passkey 注册成功！下次可直接免密登录')
+      toast('Passkey 已注册')
       await loadAll()
     } catch (e: any) {
       toast(e?.message || '注册 Passkey 失败')
@@ -211,7 +237,7 @@ export default function SecurityPanel() {
   }
 
   const handleDeletePasskey = async (pk: PasskeyInfo) => {
-    const ok = await confirmDialog(`确定删除 Passkey「${pk.name}」吗？删除后该设备无法再免密登录。`, {
+    const ok = await confirmDialog(`删除 Passkey「${pk.name}」？`, {
       danger: true,
       okText: '删除',
     })
@@ -249,7 +275,7 @@ export default function SecurityPanel() {
       await loadAll()
       showRecoveryCodesModal(res.recovery_codes ?? [])
     } catch (e: any) {
-      toast(e?.message || '验证码无效，请核对手机时间后重试')
+      toast(e?.message || '验证码无效')
     } finally {
       setTotpBusy(false)
     }
@@ -269,8 +295,8 @@ export default function SecurityPanel() {
 
   const handleRevokeSession = async (s: SessionInfo) => {
     const ok = await confirmDialog(
-      s.current ? '确定退出当前设备的登录会话吗？' : `确定将设备「${describeUserAgent(s.user_agent)} (${s.ip})」踢出下线吗？`,
-      { danger: true, okText: '踢出下线' },
+      s.current ? '退出当前设备会话？' : `踢出设备「${describeUserAgent(s.user_agent)} (${s.ip})」？`,
+      { danger: true, okText: '踢出' },
     )
     if (!ok) return
     try {
@@ -279,7 +305,7 @@ export default function SecurityPanel() {
         location.href = '/login'
         return
       }
-      toast('已踢出该设备会话')
+      toast('已踢出设备')
       await loadAll()
     } catch (e: any) {
       toast(e?.message || '操作失败')
@@ -287,14 +313,14 @@ export default function SecurityPanel() {
   }
 
   const handleRevokeOthers = async () => {
-    const ok = await confirmDialog('确定退出除当前浏览器以外的所有其他登录设备吗？', {
+    const ok = await confirmDialog('退出除当前设备外的所有其他会话？', {
       danger: true,
-      okText: '退出其他设备',
+      okText: '退出',
     })
     if (!ok) return
     try {
       await api.revokeOtherSessions()
-      toast('已退出所有其他设备会话')
+      toast('已退出其他设备')
       await loadAll()
     } catch (e: any) {
       toast(e?.message || '操作失败')
@@ -302,25 +328,34 @@ export default function SecurityPanel() {
   }
 
   const qrSvg = useMemo(
-    () => (totpSetupData?.otpauth_url ? encodeQrSvg(totpSetupData.otpauth_url, { size: 176 }) : ''),
+    () => (totpSetupData?.otpauth_url ? encodeQrSvg(totpSetupData.otpauth_url, { size: 164 }) : ''),
     [totpSetupData?.otpauth_url],
   )
 
-  const otherSessionCount = (sessions ?? []).filter((s) => !s.current).length
+  const filteredLogs = useMemo(() => {
+    if (!logs) return null
+    if (auditCategory === 'all') return logs
+    return logs.filter((log) => {
+      if (auditCategory === 'auth') return log.action.startsWith('auth.')
+      if (auditCategory === 'collab') return log.action.startsWith('admin.user.') || log.action.startsWith('repo.member.')
+      return !log.action.startsWith('auth.') && !log.action.startsWith('admin.user.') && !log.action.startsWith('repo.member.')
+    })
+  }, [logs, auditCategory])
 
+  const otherSessionCount = (sessions ?? []).filter((s) => !s.current).length
   const profileUser = me?.user ?? currentUser
   const profileDirty = displayName.trim() !== (profileUser?.display_name ?? '').trim()
 
   return (
     <div className="flex flex-col gap-7">
-      {/* 1. Profile, Password & (Admin-only) Public Site Index */}
-      <Panel title="账号与安全">
+      {/* 1. Profile, Theme Appearance, Password & Site Index */}
+      <Panel title="账号与偏好">
         <form onSubmit={handleSaveProfile} className="flex flex-col gap-3 border-b border-line-subtle py-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <UserAvatar user={profileUser} size={36} />
+            <UserAvatar user={profileUser} size={38} />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-[13.5px] font-semibold text-ink">
+                <span className="truncate text-[14px] font-semibold text-ink">
                   {profileUser?.display_name || profileUser?.username || '当前账号'}
                 </span>
                 {profileUser?.username && (
@@ -330,7 +365,7 @@ export default function SecurityPanel() {
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <input
               type="text"
               aria-label="显示名称"
@@ -339,64 +374,88 @@ export default function SecurityPanel() {
               onChange={(e) => setDisplayName(e.target.value)}
               className={cn(inputClass, 'h-9 sm:w-48')}
             />
-            <Button type="submit" variant="primary" size="sm" loading={profileSaving} disabled={!profileDirty}>
-              保存
-            </Button>
+            <IconButton
+              type="submit"
+              variant="primary"
+              size="md"
+              disabled={!profileDirty || profileSaving}
+              label="保存显示名称"
+            >
+              {profileSaving ? <Spinner size={14} /> : <IconCheck width={15.5} height={15.5} />}
+            </IconButton>
           </div>
         </form>
 
+        <div className="flex items-center justify-between gap-4 border-b border-line-subtle py-3.5">
+          <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
+            <IconPalette width={15} height={15} className="text-ink-3" />
+            <span>界面外观</span>
+          </div>
+          <Select<ThemeMode>
+            aria-label="界面外观主题"
+            size="sm"
+            align="right"
+            value={themeMode}
+            options={THEME_OPTIONS}
+            onChange={handleThemeSelect}
+          />
+        </div>
+
         <div className={cn('py-4', isSysAdmin && 'border-b border-line-subtle')}>
-          <div className="mb-2.5 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+          <div className="mb-2.5 flex items-center gap-2 text-[13.5px] font-medium text-ink">
             <IconLock width={15} height={15} className="text-ink-3" />
-            <span>修改登录密码</span>
+            <span>登录密码</span>
           </div>
           {me?.password_from_env ? (
-            <div className="rounded-lg border border-line-subtle bg-inset px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink-3">
-              当前密码由环境变量 <code className="font-mono text-ink">QINGJIAN_ADMIN_PASSWORD</code> 锁定保护。
+            <div className="rounded-xl border border-line-subtle bg-inset px-3.5 py-2.5 text-[12.5px] text-ink-3">
+              由环境变量 <code className="font-mono text-ink">QINGJIAN_ADMIN_PASSWORD</code> 托管
             </div>
           ) : (
-            <form onSubmit={handleChangePassword} className="grid gap-2.5 sm:grid-cols-4">
+            <form onSubmit={handleChangePassword} className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
               <input
                 type="password"
                 autoComplete="current-password"
+                aria-label="当前密码"
                 placeholder="当前密码"
                 value={curPw}
                 onChange={(e) => setCurPw(e.target.value)}
-                className={cn(inputClass, 'h-9')}
+                className={cn(inputClass, 'h-9 min-w-0 flex-1')}
               />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="新密码（至少 8 位）"
+                aria-label="新密码"
+                placeholder="新密码（≥ 8 位）"
                 value={newPw}
                 onChange={(e) => setNewPw(e.target.value)}
-                className={cn(inputClass, 'h-9')}
+                className={cn(inputClass, 'h-9 min-w-0 flex-1')}
               />
               <input
                 type="password"
                 autoComplete="new-password"
+                aria-label="确认新密码"
                 placeholder="确认新密码"
                 value={confirmPw}
                 onChange={(e) => setConfirmPw(e.target.value)}
-                className={cn(inputClass, 'h-9')}
+                className={cn(inputClass, 'h-9 min-w-0 flex-1')}
               />
-              <Button
+              <IconButton
                 type="submit"
                 variant="primary"
-                size="sm"
-                loading={pwSaving}
-                disabled={!curPw || !newPw || !confirmPw}
+                size="md"
+                disabled={!curPw || !newPw || !confirmPw || pwSaving}
+                label="更新登录密码"
               >
-                更新密码
-              </Button>
+                {pwSaving ? <Spinner size={14} /> : <IconCheck width={15.5} height={15.5} />}
+              </IconButton>
             </form>
           )}
         </div>
 
         {isSysAdmin && (
           <div className="flex items-center justify-between gap-4 py-3.5">
-            <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-              <IconGlobe width={14} height={14} className="text-ink-3" />
+            <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
+              <IconGlobe width={15} height={15} className="text-ink-3" />
               <span>公开站点索引 (/sitemap.xml & /llms.txt)</span>
             </div>
             <Switch
@@ -411,18 +470,18 @@ export default function SecurityPanel() {
 
       {/* 2. Passkey WebAuthn */}
       <Panel
-        title="Passkey 免密登录"
+        title="Passkey"
         action={
           isPasskeySupported() && (
-            <Button
+            <IconButton
               size="sm"
               variant="primary"
-              loading={pkBusy}
-              icon={<IconPlus width={14} height={14} />}
+              disabled={pkBusy}
+              label="注册新 Passkey"
               onClick={handleAddPasskey}
             >
-              注册 Passkey
-            </Button>
+              {pkBusy ? <Spinner size={13} /> : <IconPlus width={15} height={15} />}
+            </IconButton>
           )
         }
       >
@@ -430,7 +489,7 @@ export default function SecurityPanel() {
           <Loading className="py-8" />
         ) : passkeys.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-ink-4">
-            {isPasskeySupported() ? '暂未注册 Passkey' : '当前环境不支持 WebAuthn'}
+            {isPasskeySupported() ? '未注册 Passkey' : '当前环境不支持 WebAuthn'}
           </div>
         ) : (
           passkeys.map((pk) => (
@@ -439,20 +498,25 @@ export default function SecurityPanel() {
               className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle py-3.5 last:border-b-0"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent-softer text-accent">
+                <div className="grid size-8.5 shrink-0 place-items-center rounded-xl bg-accent-softer text-accent">
                   <IconFingerprint width={16} height={16} />
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-ink">{pk.name}</div>
-                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11.5px] text-ink-4">
-                    <span>注册于 {formatTime(pk.created_at)}</span>
-                    {pk.last_used_at ? <span>最近登录 {formatTime(pk.last_used_at)}</span> : <span>尚未使用</span>}
+                  <div className="truncate text-[13.5px] font-semibold text-ink">{pk.name}</div>
+                  <div className="mt-0.5 flex flex-wrap gap-x-2.5 text-[11.5px] text-ink-4">
+                    <span>{formatTime(pk.created_at)}</span>
+                    {pk.last_used_at && <span>· 最近使用 {formatTime(pk.last_used_at)}</span>}
                   </div>
                 </div>
               </div>
-              <Button size="sm" variant="danger-ghost" onClick={() => void handleDeletePasskey(pk)}>
-                删除
-              </Button>
+              <IconButton
+                size="sm"
+                variant="danger-ghost"
+                label={`删除 Passkey「${pk.name}」`}
+                onClick={() => void handleDeletePasskey(pk)}
+              >
+                <IconTrash width={15} height={15} />
+              </IconButton>
             </div>
           ))
         )}
@@ -460,27 +524,27 @@ export default function SecurityPanel() {
 
       {/* 3. TOTP 2FA */}
       <Panel title="两步验证 (TOTP)">
-        <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+        <div className="flex items-center justify-between gap-3 py-3.5">
+          <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
             <IconSmartphone width={15} height={15} className="text-ink-3" />
-            <span>动态口令保护</span>
+            <span>动态口令</span>
             {me?.totp_enabled ? <Badge tone="accent">已启用</Badge> : <Badge tone="neutral">未启用</Badge>}
           </div>
           {me?.totp_enabled ? (
-            <Button size="sm" variant="danger-ghost" onClick={handleDisableTotp}>
-              关闭两步验证
-            </Button>
+            <IconButton size="sm" variant="danger-ghost" label="关闭两步验证" onClick={handleDisableTotp}>
+              <IconTrash width={15} height={15} />
+            </IconButton>
           ) : (
             !totpSetupData && (
-              <Button
+              <IconButton
                 size="sm"
                 variant="primary"
-                loading={totpBusy}
-                icon={<IconShield width={14} height={14} />}
+                disabled={totpBusy}
+                label="开启两步验证"
                 onClick={handleStartTotp}
               >
-                开启两步验证
-              </Button>
+                {totpBusy ? <Spinner size={13} /> : <IconPlus width={15} height={15} />}
+              </IconButton>
             )
           )}
         </div>
@@ -489,41 +553,45 @@ export default function SecurityPanel() {
           <form onSubmit={handleEnableTotp} className="border-t border-line-subtle py-4">
             <div className="flex flex-col gap-5 md:flex-row md:items-center">
               <div
-                className="shrink-0 self-start rounded-xl border border-line-subtle bg-white p-2.5 shadow-2xs"
+                className="shrink-0 self-start rounded-2xl border border-line-subtle bg-white p-2.5 shadow-2xs"
                 dangerouslySetInnerHTML={{ __html: qrSvg }}
               />
               <div className="flex min-w-0 flex-1 flex-col gap-3">
-                <div className="text-[13px] font-medium text-ink">
-                  1. 使用身份验证器 App 扫描左侧二维码，或手动输入密钥：
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="rounded-lg bg-inset px-3 py-1.5 font-mono text-[12.5px] tracking-wider text-ink select-all">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <code className="rounded-xl bg-inset px-3 py-1.5 font-mono text-[12.5px] tracking-wider text-ink select-all">
                     {totpSetupData.secret}
                   </code>
-                  <Button
+                  <IconButton
                     size="sm"
-                    icon={<IconCopy width={12} height={12} />}
+                    variant="secondary"
+                    label="复制 TOTP 密钥"
                     onClick={() => void copyText(totpSetupData.secret, '已复制 TOTP 密钥')}
                   >
-                    复制密钥
-                  </Button>
+                    <IconCopy width={13.5} height={13.5} />
+                  </IconButton>
                 </div>
 
-                <div className="text-[13px] font-medium text-ink">2. 输入 App 显示的 6 位动态口令完成激活：</div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Input
                     value={totpCode}
-                    placeholder="输入 6 位数字验证码"
+                    aria-label="6 位动态口令"
+                    placeholder="6 位动态口令"
                     maxLength={10}
-                    className="h-9 w-48 font-mono tracking-widest"
+                    className="h-9 w-44 font-mono tracking-widest"
                     onChange={(e) => setTotpCode(e.target.value)}
                   />
-                  <Button type="submit" variant="primary" size="sm" loading={totpBusy} disabled={!totpCode.trim()}>
-                    验证并激活
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setTotpSetupData(null)}>
-                    取消
-                  </Button>
+                  <IconButton
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={!totpCode.trim() || totpBusy}
+                    label="验证并激活"
+                  >
+                    {totpBusy ? <Spinner size={14} /> : <IconCheck width={15.5} height={15.5} />}
+                  </IconButton>
+                  <IconButton size="md" label="取消设置" onClick={() => setTotpSetupData(null)}>
+                    <IconClose width={15} height={15} />
+                  </IconButton>
                 </div>
               </div>
             </div>
@@ -533,19 +601,24 @@ export default function SecurityPanel() {
 
       {/* 4. Active Device Sessions */}
       <Panel
-        title="登录设备会话管理"
+        title="活跃设备"
         action={
           otherSessionCount > 0 && (
-            <Button size="sm" variant="danger-ghost" onClick={handleRevokeOthers}>
-              退出其他所有设备 ({otherSessionCount})
-            </Button>
+            <IconButton
+              size="sm"
+              variant="danger-ghost"
+              label={`退出其他所有设备 (${otherSessionCount})`}
+              onClick={handleRevokeOthers}
+            >
+              <IconLogout width={15} height={15} />
+            </IconButton>
           )
         }
       >
         {!sessions ? (
           <Loading className="py-8" />
         ) : sessions.length === 0 ? (
-          <div className="py-8 text-center text-[13px] text-ink-4">暂无活跃会话记录</div>
+          <div className="py-8 text-center text-[13px] text-ink-4">暂无活跃会话</div>
         ) : (
           sessions.map((s) => (
             <div
@@ -554,24 +627,23 @@ export default function SecurityPanel() {
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] font-semibold text-ink">{describeUserAgent(s.user_agent)}</span>
+                  <span className="text-[13.5px] font-semibold text-ink">{describeUserAgent(s.user_agent)}</span>
                   {s.current && <Badge tone="accent">当前设备</Badge>}
                 </div>
-                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-ink-4">
-                  <span className="font-mono">IP: {s.ip || '本地'}</span>
-                  <span>最近活跃 {formatTime(s.last_seen)}</span>
-                  <span>登录于 {formatTime(s.created_at)}</span>
+                <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-ink-4">
+                  <span className="font-mono">{s.ip || '本地'}</span>
+                  <span>· 活跃于 {formatTime(s.last_seen)}</span>
                 </div>
               </div>
               {!s.current && (
-                <Button
+                <IconButton
                   size="sm"
                   variant="danger-ghost"
-                  icon={<IconTrash width={13} height={13} />}
+                  label="踢出此设备"
                   onClick={() => void handleRevokeSession(s)}
                 >
-                  踢出
-                </Button>
+                  <IconLogout width={14.5} height={14.5} />
+                </IconButton>
               )}
             </div>
           ))
@@ -581,26 +653,35 @@ export default function SecurityPanel() {
       {/* 5. Security Audit Logs (System Admin Only) */}
       {isSysAdmin && (
         <Panel
-          title="安全审计日志"
+          title="审计日志"
           action={
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={logsLoading}
-              icon={<IconRefresh width={13} height={13} />}
-              onClick={() => void loadAll()}
-            >
-              刷新
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Select<AuditCategory>
+                aria-label="筛选审计日志类别"
+                size="sm"
+                align="right"
+                value={auditCategory}
+                options={AUDIT_FILTER_OPTIONS}
+                onChange={setAuditCategory}
+              />
+              <IconButton
+                size="sm"
+                disabled={logsLoading}
+                label="刷新审计日志"
+                onClick={() => void loadAll()}
+              >
+                <IconRefresh width={14} height={14} className={cn(logsLoading && 'animate-spin')} />
+              </IconButton>
+            </div>
           }
         >
-          {!logs ? (
+          {!filteredLogs ? (
             <Loading className="py-8" />
-          ) : logs.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-ink-4">暂无安全审计事件</div>
+          ) : filteredLogs.length === 0 ? (
+            <div className="py-8 text-center text-[13px] text-ink-4">暂无审计记录</div>
           ) : (
             <div className="max-h-[420px] overflow-y-auto">
-              {logs.map((log) => {
+              {filteredLogs.map((log) => {
                 const label = AUDIT_LABELS[log.action] ?? log.action
                 const isFail = log.action.includes('fail')
                 return (
@@ -611,7 +692,7 @@ export default function SecurityPanel() {
                     <div className="flex min-w-0 items-center gap-2">
                       <Badge tone={isFail ? 'warn' : 'neutral'}>{label}</Badge>
                       {log.actor && (
-                        <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
+                        <span className="rounded-md bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
                           {log.actor}
                         </span>
                       )}
@@ -635,7 +716,7 @@ export default function SecurityPanel() {
 function showRecoveryCodesModal(codes: string[]) {
   const joined = codes.join('\n')
   const downloadTxt = () => {
-    const content = `Cairn 两步验证一次性恢复码\n生成时间：${new Date().toLocaleString('zh-CN')}\n每个恢复码仅可使用一次，请妥善离线保存：\n\n${joined}\n`
+    const content = `Cairn 两步验证恢复码\n${new Date().toLocaleString('zh-CN')}\n\n${joined}\n`
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -646,33 +727,36 @@ function showRecoveryCodesModal(codes: string[]) {
   }
 
   mount((close) => (
-    <Modal title="请妥善保存 8 个一次性恢复码" onClose={close}>
+    <Modal title="保存一次性恢复码" onClose={close}>
       <ModalBody className="flex flex-col gap-3.5">
-        <div className="flex items-start gap-2 rounded-xl border border-[color-mix(in_oklab,var(--warning)_40%,transparent)] bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] p-3 text-[12.5px] leading-relaxed text-ink">
-          <IconCheck width={16} height={16} className="mt-0.5 shrink-0 text-(--success)" />
-          <span>
-            两步验证已成功激活！当手机丢失或无法打开验证器 App 时，可使用以下<strong>一次性恢复码</strong>登录（每个恢复码使用后自动失效，关闭此窗口后将不再明文展示）：
-          </span>
+        <div className="flex items-center gap-2 rounded-xl border border-[color-mix(in_oklab,var(--warning)_40%,transparent)] bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] px-3 py-2.5 text-[12.5px] text-ink">
+          <IconCheck width={15} height={15} className="shrink-0 text-(--success)" />
+          <span>两步验证已激活。每个恢复码仅限使用一次，请离线妥善保存。</span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 rounded-xl border border-line-subtle bg-inset p-3.5 font-mono text-[13.5px] font-semibold tracking-wider text-ink">
+        <div className="grid grid-cols-2 gap-2 rounded-2xl border border-line-subtle bg-inset p-3.5 font-mono text-[13.5px] font-semibold tracking-wider text-ink">
           {codes.map((c) => (
-            <div key={c} className="rounded bg-surface px-2.5 py-1.5 text-center shadow-2xs select-all">
+            <div key={c} className="rounded-lg bg-surface px-2.5 py-1.5 text-center shadow-2xs select-all">
               {c}
             </div>
           ))}
         </div>
       </ModalBody>
       <ModalActions>
-        <Button icon={<IconCopy width={13} height={13} />} onClick={() => void copyText(joined, '已复制全部恢复码')}>
-          复制全部
-        </Button>
-        <Button icon={<IconDownload width={13} height={13} />} onClick={downloadTxt}>
-          下载 .txt
-        </Button>
-        <Button variant="primary" onClick={close}>
-          我已安全保存
-        </Button>
+        <IconButton
+          variant="secondary"
+          size="md"
+          label="复制全部恢复码"
+          onClick={() => void copyText(joined, '已复制全部恢复码')}
+        >
+          <IconCopy width={15} height={15} />
+        </IconButton>
+        <IconButton variant="secondary" size="md" label="下载恢复码 (.txt)" onClick={downloadTxt}>
+          <IconDownload width={15} height={15} />
+        </IconButton>
+        <IconButton variant="primary" size="md" label="我已安全保存" onClick={close}>
+          <IconCheck width={16} height={16} />
+        </IconButton>
       </ModalActions>
     </Modal>
   ))
@@ -695,7 +779,7 @@ function DisableTotpModal({ onClose, onDisabled }: { onClose: () => void; onDisa
       toast('已关闭两步验证')
       onDisabled()
     } catch (err: any) {
-      toast(err?.message || '验证未通过，无法关闭')
+      toast(err?.message || '验证未通过')
     } finally {
       setBusy(false)
     }
@@ -707,12 +791,14 @@ function DisableTotpModal({ onClose, onDisabled }: { onClose: () => void; onDisa
         <ModalBody className="flex flex-col gap-3">
           <Input
             type="password"
-            placeholder="当前登录密码（或填写下方动态口令）"
+            aria-label="当前登录密码"
+            placeholder="当前密码（或下方动态口令）"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
           <Input
             type="text"
+            aria-label="动态口令或恢复码"
             placeholder="6 位动态口令 / 恢复码"
             className="font-mono"
             value={code}
@@ -720,9 +806,11 @@ function DisableTotpModal({ onClose, onDisabled }: { onClose: () => void; onDisa
           />
         </ModalBody>
         <ModalActions>
-          <Button onClick={onClose}>取消</Button>
+          <IconButton label="取消" size="md" onClick={onClose}>
+            <IconClose width={15} height={15} />
+          </IconButton>
           <Button type="submit" variant="danger" loading={busy} disabled={!password && !code.trim()}>
-            确认关闭
+            关闭
           </Button>
         </ModalActions>
       </form>

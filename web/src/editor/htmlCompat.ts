@@ -15,6 +15,7 @@ import { htmlSchema } from '@milkdown/preset-commonmark'
 import type { Node as PMNode } from '@milkdown/prose/model'
 import type { EditorView, NodeView } from '@milkdown/prose/view'
 import { $markSchema, $nodeSchema, $remark, $view } from '@milkdown/utils'
+import { mountMediaPlayers } from '../components/MediaPlayer'
 import {
   ALIGN_VALUES,
   BR_RE,
@@ -276,9 +277,22 @@ export const htmlBlockSchema = $nodeSchema('html_block', () => ({
   },
 }))
 
+const HTML_EDIT_ICON =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>'
+const HTML_DONE_ICON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+
 function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () => number | undefined): NodeView {
   let currentNode = initialNode
   let editing = false
+  let cleanupMedia: (() => void) | null = null
+
+  const teardownMedia = () => {
+    if (cleanupMedia) {
+      cleanupMedia()
+      cleanupMedia = null
+    }
+  }
 
   const dom = document.createElement('div')
   dom.className = 'ink-html-block'
@@ -291,7 +305,9 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
   const editBtn = document.createElement('button')
   editBtn.type = 'button'
   editBtn.className = 'ink-html-edit-btn'
-  editBtn.textContent = '编辑 HTML'
+  editBtn.setAttribute('aria-label', '编辑 HTML 源码')
+  editBtn.title = '编辑 HTML 源码'
+  editBtn.innerHTML = HTML_EDIT_ICON
 
   const editorWrap = document.createElement('div')
   editorWrap.className = 'ink-html-editor'
@@ -299,23 +315,27 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
 
   const textarea = document.createElement('textarea')
   textarea.className = 'ink-html-textarea'
+  textarea.setAttribute('aria-label', 'HTML 源码')
   textarea.spellcheck = false
 
   const actions = document.createElement('div')
   actions.className = 'ink-html-editor-actions'
   const hint = document.createElement('span')
   hint.className = 'ink-html-editor-hint'
-  hint.textContent = 'HTML 源码'
+  hint.textContent = 'HTML'
   const doneBtn = document.createElement('button')
   doneBtn.type = 'button'
   doneBtn.className = 'ink-html-done-btn'
-  doneBtn.textContent = '完成'
+  doneBtn.setAttribute('aria-label', '完成编辑')
+  doneBtn.title = '完成编辑'
+  doneBtn.innerHTML = HTML_DONE_ICON
   actions.append(hint, doneBtn)
   editorWrap.append(actions, textarea)
 
   dom.append(editBtn, preview, editorWrap)
 
   const renderPreview = (value: string) => {
+    teardownMedia()
     dom.setAttribute('data-value', value)
     const trimmed = value.trim()
     const isComment = COMMENT_ONLY_RE.test(trimmed)
@@ -327,6 +347,17 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
     const clean = sanitizeHtml(trimmed)
     if (clean.trim()) {
       preview.innerHTML = clean
+      if (typeof document !== 'undefined' && preview.querySelector('video, audio')) {
+        if (preview.isConnected) {
+          cleanupMedia = mountMediaPlayers(preview)
+        } else {
+          queueMicrotask(() => {
+            if (!editing && !cleanupMedia && preview.isConnected && preview.querySelector('video, audio')) {
+              cleanupMedia = mountMediaPlayers(preview)
+            }
+          })
+        }
+      }
     } else {
       preview.textContent = trimmed
     }
@@ -346,12 +377,15 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
       } else {
         view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...currentNode.attrs, value: nextVal }))
       }
+    } else {
+      renderPreview(currentNode.attrs.value)
     }
   }
 
   const openEditor = () => {
     if (!view.editable || editing) return
     editing = true
+    teardownMedia()
     textarea.value = currentNode.attrs.value
     const lines = Math.min(18, Math.max(3, currentNode.attrs.value.split('\n').length + 1))
     textarea.rows = lines
@@ -407,8 +441,9 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
     dom,
     update(node) {
       if (node.type !== currentNode.type) return false
+      const changed = node.attrs.value !== currentNode.attrs.value
       currentNode = node
-      if (!editing) renderPreview(node.attrs.value)
+      if (!editing && changed) renderPreview(node.attrs.value)
       return true
     },
     stopEvent(event) {
@@ -416,10 +451,21 @@ function createHtmlBlockView(initialNode: PMNode, view: EditorView, getPos: () =
       if (!(event.target instanceof Node)) return false
       if (editBtn.contains(event.target) || editorWrap.contains(event.target)) return true
       const el = event.target instanceof Element ? event.target : event.target.parentElement
-      if (el && preview.contains(el) && el.closest('summary, details, video, audio, a[href]')) return true
+      if (
+        el &&
+        preview.contains(el) &&
+        el.closest(
+          'summary, details, video, audio, button, input, [role="slider"], [data-qj-media-host], [data-qj-media-mounted], a[href]',
+        )
+      ) {
+        return true
+      }
       return false
     },
     ignoreMutation: () => true,
+    destroy() {
+      teardownMedia()
+    },
   }
 }
 
@@ -461,19 +507,53 @@ function renderInlineHtmlDom(el: HTMLElement, value: string) {
 
 export const htmlInlineView = $view(htmlSchema.node, () => (initialNode) => {
   let currentNode = initialNode
+  let cleanupMedia: (() => void) | null = null
   const dom = document.createElement('span')
-  renderInlineHtmlDom(dom, initialNode.attrs.value ?? '')
+
+  const syncInline = (val: string) => {
+    cleanupMedia?.()
+    cleanupMedia = null
+    renderInlineHtmlDom(dom, val)
+    if (typeof document !== 'undefined' && dom.querySelector('video, audio')) {
+      if (dom.isConnected) {
+        cleanupMedia = mountMediaPlayers(dom)
+      } else {
+        queueMicrotask(() => {
+          if (!cleanupMedia && dom.isConnected && dom.querySelector('video, audio')) {
+            cleanupMedia = mountMediaPlayers(dom)
+          }
+        })
+      }
+    }
+  }
+
+  syncInline(initialNode.attrs.value ?? '')
   return {
     dom,
     update(node) {
       if (node.type !== currentNode.type) return false
       if (node.attrs.value !== currentNode.attrs.value) {
-        renderInlineHtmlDom(dom, node.attrs.value ?? '')
+        syncInline(node.attrs.value ?? '')
       }
       currentNode = node
       return true
     },
+    stopEvent(event) {
+      const el = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement
+      if (
+        el &&
+        dom.contains(el) &&
+        el.closest('video, audio, button, input, [role="slider"], [data-qj-media-host], [data-qj-media-mounted], a[href]')
+      ) {
+        return true
+      }
+      return false
+    },
     ignoreMutation: () => true,
+    destroy() {
+      cleanupMedia?.()
+      cleanupMedia = null
+    },
   }
 })
 

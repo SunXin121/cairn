@@ -6,9 +6,9 @@ import { Button, EmptyState, Loading, Switch } from '../components/ui'
 import { setPageMeta } from '../seo'
 
 const SCOPE_LABELS: { scope: MCPScope; label: string }[] = [
-  { scope: 'mcp:read', label: '读取与检索（知识库、文档、多维表格）' },
-  { scope: 'mcp:write', label: '创建与编辑（版本安全写入）' },
-  { scope: 'mcp:trash', label: '回收站操作（移入回收站与恢复）' },
+  { scope: 'mcp:read', label: '读取与检索' },
+  { scope: 'mcp:write', label: '创建与编辑' },
+  { scope: 'mcp:trash', label: '回收站管理' },
 ]
 
 export default function OAuthConsent() {
@@ -74,25 +74,32 @@ export default function OAuthConsent() {
 
   return (
     <main id="main-content" className="relative flex min-h-dvh items-center justify-center bg-base p-4">
-      <div className="relative flex w-full max-w-[400px] animate-rise flex-col rounded-xl border border-line-subtle bg-surface p-6 shadow-card sm:p-7">
-        <div className="flex items-center gap-3">
-          <Logo size={34} className="rounded-[9px]" />
+      <div className="relative flex w-full max-w-[392px] animate-rise flex-col rounded-2xl border border-line-subtle bg-surface p-6 shadow-modal sm:p-7">
+        <div className="flex items-center gap-3.5">
+          <Logo size={38} className="rounded-[10px] shadow-sm" />
           <div className="min-w-0">
-            <h1 className="m-0 truncate text-[17px] font-semibold text-ink">授权「{info.client_name}」</h1>
-            <div className="truncate font-mono text-[11.5px] text-ink-4">{new URL(info.redirect_uri).host || info.redirect_uri}</div>
+            <h1 className="m-0 truncate text-[21px] leading-tight font-bold tracking-[-0.022em] text-ink">
+              {info.client_name}
+            </h1>
+            <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-4">
+              {new URL(info.redirect_uri).host || info.redirect_uri}
+            </div>
           </div>
         </div>
 
-        <div className="mt-5 overflow-hidden rounded-xl border border-line-subtle bg-editor">
+        <div className="mt-6 overflow-hidden rounded-2xl border border-line-subtle bg-editor">
           {SCOPE_LABELS.map(({ scope, label }) => (
-            <div key={scope} className="flex items-center justify-between gap-3 border-b border-line-subtle px-3.5 py-3 text-[13px] last:border-b-0">
+            <div
+              key={scope}
+              className="flex items-center justify-between gap-3 border-b border-line-subtle px-4 py-3.5 text-[13.5px] font-medium last:border-b-0"
+            >
               <span className="text-ink">{label}</span>
               <Switch label={label} checked={scopes.has(scope)} disabled={busy} onChange={(v) => toggleScope(scope, v)} />
             </div>
           ))}
         </div>
 
-        <div className="mt-5 flex gap-2.5">
+        <div className="mt-6 flex gap-2.5">
           <Button block disabled={busy} onClick={() => submit(false)}>
             拒绝
           </Button>

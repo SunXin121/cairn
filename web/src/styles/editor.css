@@ -71,21 +71,21 @@
 }
 .ink-editor .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
   position: relative;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 650;
+  letter-spacing: -0.018em;
   padding: 3px 2px;
-  margin-bottom: 6px;
-  scroll-margin-top: calc(var(--header-h) + 16px);
+  margin-bottom: 8px;
+  scroll-margin-top: calc(var(--header-h) + 24px);
 }
 .ink-editor .ProseMirror :is(h1, h2, h3, h4, h5, h6) + p {
   margin-top: 6px;
 }
-.ink-editor .ProseMirror h1 { font-size: 1.875em; line-height: 1.35; margin-top: 2.25rem; }
-.ink-editor .ProseMirror h2 { font-size: 1.5em; line-height: 1.35; margin-top: 1.75rem; }
-.ink-editor .ProseMirror h3 { font-size: 1.25em; line-height: 1.4; margin-top: 1.4rem; }
-.ink-editor .ProseMirror h4 { font-size: 1.0625em; line-height: 1.45; margin-top: 1.2rem; }
-.ink-editor .ProseMirror h5 { font-size: 1em; line-height: 1.5; margin-top: 1.05rem; }
-.ink-editor .ProseMirror h6 { font-size: 0.9375em; line-height: 1.5; margin-top: 1.05rem; color: var(--c-text-2); }
+.ink-editor .ProseMirror h1 { font-size: 1.9em; font-weight: 700; letter-spacing: -0.025em; line-height: 1.28; margin-top: 2.35rem; }
+.ink-editor .ProseMirror h2 { font-size: 1.48em; font-weight: 650; letter-spacing: -0.02em; line-height: 1.33; margin-top: 1.9rem; }
+.ink-editor .ProseMirror h3 { font-size: 1.24em; font-weight: 620; letter-spacing: -0.014em; line-height: 1.38; margin-top: 1.45rem; }
+.ink-editor .ProseMirror h4 { font-size: 1.0625em; font-weight: 600; line-height: 1.45; margin-top: 1.2rem; }
+.ink-editor .ProseMirror h5 { font-size: 1em; font-weight: 600; line-height: 1.5; margin-top: 1.05rem; }
+.ink-editor .ProseMirror h6 { font-size: 0.9375em; font-weight: 600; line-height: 1.5; margin-top: 1.05rem; color: var(--c-text-2); }
 .ink-editor .ProseMirror > :is(p, h1, h2, h3, h4, h5, h6):first-child {
   margin-top: 0;
 }
@@ -174,6 +174,21 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
+}
+.doc-link-picker .bt-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-panel);
+  color: var(--c-text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.doc-link-picker .bt-input:focus {
+  border-color: var(--c-primary);
 }
 .doc-link-list {
   display: flex;
@@ -442,11 +457,12 @@
 /* Standard Code Blocks & Language Chip */
 .ink-editor .milkdown-code-block {
   position: relative;
-  margin: 14px 0;
-  padding: 8px 14px 12px;
+  margin: 16px 0;
+  padding: 9px 14px 13px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--c-code-bg);
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 .ink-editor .milkdown-code-block.selected {
   border-color: var(--c-primary);
@@ -457,12 +473,24 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 24px;
+  gap: 8px;
+  min-height: 28px;
   margin-bottom: 4px;
+}
+.qj-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.72;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.milkdown-code-block:hover .qj-code-actions,
+.milkdown-code-block:focus-within .qj-code-actions {
+  opacity: 1;
 }
 .ink-editor .milkdown-code-block .cm-editor,
 .ink-editor .milkdown-code-block .cm-gutters {
-  background: var(--c-code-bg);
+  background: transparent;
 }
 .ink-editor .milkdown-code-block .cm-editor.cm-focused {
   outline: none;
@@ -471,8 +499,8 @@
 .ink-editor .milkdown-code-block .cm-scroller,
 .ink-editor .milkdown-code-block .qj-cm-placeholder {
   font-family: var(--font-mono);
-  font-size: 13.6px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.58;
   letter-spacing: -0.01em;
   font-variant-ligatures: none;
 }
@@ -482,30 +510,36 @@
   overflow-x: auto;
   white-space: pre;
 }
+.ink-editor .milkdown-code-block.is-wrapped .qj-cm-placeholder,
+.qj-share-md .ProseMirror .qj-ro-code.is-wrapped pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 .ink-lang {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 6px 0 8px;
+  height: 26px;
+  padding: 0 8px 0 10px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   color: var(--c-text-3);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, color 0.15s;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 .ink-lang-input {
   box-sizing: content-box;
   min-width: 0;
-  max-width: 200px;
+  max-width: 180px;
   height: 22px;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   outline: none;
   cursor: inherit;
@@ -518,21 +552,24 @@
   flex: none;
   width: 12px;
   height: 12px;
-  opacity: 0;
-  transition: opacity 0.15s, transform 0.2s var(--ease);
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) var(--ease-out), transform 0.2s var(--ease-spring, var(--ease));
 }
 .milkdown-code-block:hover .ink-lang:has(> .ink-lang-input:not(:read-only)),
 .ink-lang.open {
-  border-color: var(--c-border);
-  background: var(--c-panel);
+  border-color: var(--glass-border, var(--c-border));
+  background: var(--glass-bg, color-mix(in oklab, var(--c-panel) 84%, transparent));
+  backdrop-filter: blur(12px) saturate(160%);
+  color: var(--c-text-2);
+  box-shadow: var(--shadow-sm);
 }
 .milkdown-code-block:hover .ink-lang:has(> .ink-lang-input:not(:read-only)) .ink-lang-caret,
 .ink-lang.open .ink-lang-caret {
-  opacity: 0.8;
+  opacity: 0.9;
 }
 .ink-lang:has(> .ink-lang-input:focus) {
   border-color: var(--c-border-strong);
-  background: var(--c-panel);
+  background: var(--glass-bg-strong, var(--c-panel));
   color: var(--c-text);
   cursor: text;
 }
@@ -541,35 +578,38 @@
 }
 .ink-lang:has(> .ink-lang-input:read-only) {
   cursor: default;
+  padding-left: 2px;
 }
 .ink-lang:has(> .ink-lang-input:read-only) .ink-lang-caret {
   display: none;
 }
 .ink-lang-menu {
   position: fixed;
-  z-index: 1000;
+  z-index: 260;
   width: 224px;
   max-height: 288px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 5px;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
-  background: var(--c-panel);
-  box-shadow: var(--shadow);
-  font-size: 13px;
-  animation: qj-pop 0.12s var(--ease);
+  border: 1px solid var(--glass-border, var(--c-border));
+  border-radius: 12px;
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-overlay) 88%, transparent));
+  backdrop-filter: var(--glass-blur, blur(18px) saturate(180%));
+  box-shadow: inset 0 1px 0 var(--glass-highlight, rgba(255, 255, 255, 0.1)), var(--shadow-float, var(--shadow));
+  font-size: 12.5px;
+  animation: qj-pop 150ms var(--ease-spring, var(--ease));
 }
 .ink-lang-item {
   display: flex;
   align-items: center;
   gap: 8px;
   height: 30px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-sm);
+  padding: 0 9px;
+  border-radius: 8px;
   color: var(--c-text);
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 100ms ease-out;
 }
 .ink-lang-name {
   flex: 1;
@@ -588,13 +628,14 @@
 }
 .ink-lang-check {
   flex: none;
-  color: var(--c-text);
+  color: var(--c-primary);
 }
 .ink-lang-item.active {
   background: var(--c-hover-strong);
 }
 .ink-lang-item.current {
   font-weight: 600;
+  color: var(--c-primary);
 }
 .ink-lang-item.current .ink-lang-alias {
   display: none;
@@ -602,36 +643,46 @@
 .ink-lang-empty {
   padding: 7px 10px;
   color: var(--c-text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
-/* Hover Action Bar & Pills for Diagrams, Drawings, Math & Images */
+/* Hover Action Bar & Frosted Glass Icon Pills for Diagrams, Drawings, Math, Code & Images */
 .qj-diagram-hoverbar,
 .qj-image-actions {
   position: absolute;
-  top: 8px;
+  top: 10px;
   right: 10px;
-  z-index: 4;
-  display: flex;
+  z-index: 8;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--glass-border, var(--c-border));
+  border-radius: 11px;
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-overlay) 82%, transparent));
+  backdrop-filter: var(--glass-blur, blur(18px) saturate(180%));
+  box-shadow: inset 0 1px 0 var(--glass-highlight, rgba(255, 255, 255, 0.12)), var(--shadow-float, var(--shadow-card));
   opacity: 0;
+  transform: translateY(-2px) scale(0.98);
   pointer-events: none;
-  transition: opacity 0.15s;
+  transition: opacity 140ms var(--ease-out), transform 160ms var(--ease-spring, var(--ease-out));
 }
 .qj-diagram-hoverbar[hidden] {
   display: none !important;
 }
 .milkdown-code-block:hover > .qj-diagram-hoverbar,
 .milkdown-code-block:focus-within > .qj-diagram-hoverbar,
-.qj-image-stage:hover > .qj-image-actions {
+.qj-image-stage:hover > .qj-image-actions,
+.qj-image-stage:focus-within > .qj-image-actions {
   opacity: 1;
+  transform: none;
   pointer-events: auto;
 }
 @media (hover: none) {
   .qj-diagram-hoverbar,
   .qj-image-actions {
-    opacity: 0.92;
+    opacity: 0.94;
+    transform: none;
     pointer-events: auto;
   }
 }
@@ -639,36 +690,46 @@
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--c-panel) 90%, transparent);
+  padding: 0 7px;
+  border-radius: 7px;
   color: var(--c-text-3);
-  font-size: 11.5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   font-weight: 600;
-  backdrop-filter: blur(6px);
+  letter-spacing: 0.01em;
+  user-select: none;
 }
 .qj-media-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--c-panel) 92%, transparent);
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--c-text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(6px);
-  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+  transition: background-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
 }
 .qj-media-pill:hover {
   background: var(--c-hover-strong);
-  border-color: var(--c-border-strong);
   color: var(--c-text);
+}
+.qj-media-pill:active {
+  transform: scale(0.93);
+}
+.qj-media-pill.is-active {
+  background: var(--accent-soft);
+  color: var(--c-primary);
+}
+.qj-media-pill.danger:hover {
+  background: color-mix(in oklab, var(--danger) 12%, transparent);
+  color: var(--danger);
 }
 
 /* Mermaid Text Diagram Block (Split Code + Live SVG Preview) */
@@ -679,26 +740,27 @@
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 10px;
-  transition: border-color 0.15s;
+  border-radius: 12px;
+  transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
 }
 .ink-editor:not(.readonly) .milkdown-code-block:is(.ink-textdiagram, .qj-drawing-block, .qj-math-block, .qj-table-embed-block):not(.editing):hover {
-  border-color: var(--c-border);
+  border-color: var(--border-subtle);
 }
 .ink-editor .milkdown-code-block.ink-textdiagram.editing,
 .ink-editor .milkdown-code-block.qj-math-block.editing {
   border-color: var(--c-border);
   background: var(--c-panel);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-card);
 }
 .td-toolbar {
   display: none;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-surface);
-  border-radius: 10px 10px 0 0;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--glass-bg, color-mix(in oklab, var(--c-surface) 84%, transparent));
+  backdrop-filter: blur(14px);
+  border-radius: 12px 12px 0 0;
 }
 .ink-textdiagram.editing .td-toolbar,
 .qj-math-block.editing .td-toolbar {
@@ -711,42 +773,60 @@
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
-  background: var(--c-hover-strong);
-  color: var(--c-text-2);
-  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--c-hover);
+  color: var(--c-text-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-weight: 600;
   user-select: none;
 }
 .td-btn {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: var(--c-panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
   color: var(--c-text-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
 }
 .td-btn:hover {
   background: var(--c-hover-strong);
+  color: var(--c-text);
+}
+.td-btn:active {
+  transform: scale(0.93);
+}
+.td-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--c-primary);
 }
 .td-btn.danger {
-  color: var(--c-danger);
+  color: var(--c-text-3);
 }
 .td-btn.danger:hover {
-  background: color-mix(in srgb, var(--c-danger) 8%, var(--c-panel));
+  color: var(--c-danger);
+  background: color-mix(in oklab, var(--c-danger) 12%, transparent);
 }
 .td-btn.primary {
-  border-color: var(--c-primary);
+  border-color: transparent;
   background: var(--c-primary);
   color: var(--accent-contrast);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
 }
 .td-btn.primary:hover {
   background: var(--c-primary-hover);
+  color: var(--accent-contrast);
 }
 .ink-textdiagram .td-body {
   display: grid;
@@ -812,8 +892,21 @@
   font-family: var(--font-mono);
   font-size: 12px;
 }
+.ink-textdiagram.has-error .td-preview-content:empty {
+  display: none;
+  min-height: 0;
+}
+.ink-textdiagram.has-error .td-preview-content:empty + .td-error {
+  margin-top: 12px;
+}
 .ink-textdiagram.has-error .td-preview-content .ink-diagram {
   opacity: 0.45;
+}
+
+/* Hide mobile bottom quick-bar whenever a modal / Outline drawer sheet is open */
+body:has([data-modal]) .qj-mobile-quickbar {
+  opacity: 0;
+  pointer-events: none;
 }
 @media (max-width: 767px) {
   .ink-textdiagram.editing .td-body {
@@ -996,14 +1089,22 @@
 
 /* Rich Attachment Preview Cards (`attachmentUtils.ts`) */
 .qj-att-widget {
-  margin: -6px 0 14px;
+  margin: -4px 0 18px;
 }
 .qj-att-card {
-  margin: 12px 0;
-  border: 1px solid var(--c-border);
-  border-radius: 10px;
+  margin: 16px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
   background: var(--c-surface);
   overflow: hidden;
+}
+.qj-att-card:is(.qj-att-video, .qj-att-audio) {
+  overflow: visible;
+}
+.qj-att-card:is(.qj-att-video, .qj-att-audio):is([data-qj-att-upgraded], :has([data-qj-media-host], [data-qj-media-mounted])) {
+  border-color: transparent;
+  background: transparent;
+  margin: 18px 0;
 }
 .qj-att-bar {
   display: flex;
@@ -1016,14 +1117,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 38px;
-  height: 22px;
+  min-width: 36px;
+  height: 21px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--accent-soft);
   color: var(--c-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
 }
 .qj-att-badge-pdf {
@@ -1036,7 +1137,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--c-text);
 }
@@ -1044,36 +1145,40 @@
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 4px;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
   background: var(--c-panel);
   color: var(--c-text-2) !important;
   font-size: 12px;
   font-weight: 500;
   text-decoration: none !important;
   cursor: pointer;
-  transition: background-color 0.12s, color 0.12s;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
 }
 .qj-att-btn:hover {
   background: var(--c-hover-strong);
+  border-color: var(--c-border);
   color: var(--c-text) !important;
 }
 .qj-att-video-player {
   display: block;
   width: 100%;
-  max-height: 460px;
+  max-height: 480px;
+  border-radius: 12px;
   background: #000;
 }
 .qj-att-audio-player {
   display: block;
   width: calc(100% - 28px);
-  height: 36px;
+  height: 38px;
   margin: 0 14px 10px;
 }
 .qj-att-pdf-stage {
-  border-top: 1px solid var(--c-border);
+  border-top: 1px solid var(--border-subtle);
   background: var(--c-panel);
 }
 .qj-att-pdf-stage[hidden] {
@@ -1089,16 +1194,16 @@
 /* SourceEditor (CodeMirror 6 Markdown Source Mode) */
 .qj-source-editor .cm-editor {
   min-height: 58vh;
-  background: var(--bg-surface);
+  background: transparent;
 }
 .qj-source-editor .cm-editor.cm-focused {
   outline: none;
 }
 .qj-source-editor .cm-scroller {
-  padding: 14px 8px;
+  padding: 16px 10px;
   font-family: var(--font-mono);
   font-size: 13.8px;
-  line-height: 1.68;
+  line-height: 1.7;
 }
 .qj-source-editor .cm-gutters {
   background: transparent;
@@ -1109,23 +1214,29 @@
 .ink-board-modal {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 205;
   display: flex;
   flex-direction: column;
   background: var(--c-bg);
-  animation: qj-fade 0.15s ease-out;
+  animation: qj-fade 0.16s var(--ease-out);
 }
 .ink-board-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: calc(52px + var(--safe-t));
-  padding: var(--safe-t) 12px 0 18px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-panel);
+  height: calc(46px + var(--safe-t));
+  padding: var(--safe-t) 12px 0 14px;
+  border-bottom: 1px solid var(--glass-border, var(--border-subtle));
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-surface) 84%, transparent));
+  backdrop-filter: var(--glass-blur, blur(18px) saturate(180%));
 }
 .ink-board-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--c-text-2);
 }
 .ink-board-canvas {
   position: relative;
@@ -1150,25 +1261,51 @@
   text-decoration-color: var(--c-border-strong);
 }
 .qj-share-md .ProseMirror .qj-ro-code-lang {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--c-text-3);
 }
 .qj-ro-code-copy {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-  background: var(--c-panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--glass-border, var(--border-subtle));
+  border-radius: 8px;
+  background: var(--glass-bg, color-mix(in oklab, var(--c-panel) 84%, transparent));
+  backdrop-filter: blur(12px);
   color: var(--c-text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out;
 }
 .qj-ro-code-copy:hover {
-  background: var(--c-hover);
+  background: var(--c-hover-strong);
+  border-color: var(--c-border);
   color: var(--c-text);
+}
+.qj-ro-code-copy:active {
+  transform: scale(0.93);
+}
+.qj-ro-code-copy.is-active {
+  border-color: color-mix(in oklab, var(--accent) 30%, transparent);
+  background: var(--accent-soft);
+  color: var(--c-primary);
+}
+.qj-ro-code-copy.is-copied {
+  border-color: color-mix(in oklab, var(--success) 35%, transparent);
+  background: color-mix(in oklab, var(--success) 14%, transparent);
+  color: var(--success);
 }
 .qj-share-md .ProseMirror .qj-ro-code pre {
   margin: 0;

@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useState, type DragEvent } from 'react'
 import { openMenu, openPopover, promptText } from '../components/dialog'
 import { IconDoc, IconEdit, IconMore, IconPlus, IconTrash } from '../components/icons'
+import { Button, IconButton, Select } from '../components/ui'
 import { CardLine, LoadMore, Tag } from './editors'
 import {
   cellMatches,
@@ -24,6 +25,7 @@ import {
   type SummaryPart,
 } from './engine'
 import { openFieldEditor } from './FieldEditor'
+import { FieldTypeIcon } from './icons'
 import type { TableModel } from './model'
 import { KanbanSummaryControls } from './ViewPanels'
 import { useVirtualList } from './virtual'
@@ -178,20 +180,28 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
     const fields = table.fields.filter(kanbanFieldOk)
     return (
       <div className="bt-kanban-empty">
-        <p>{cfg.kanbanExpr !== undefined ? '分组表达式为空或有误，请在工具栏的「看板设置」中修改，或改为按字段分组。' : '看板按一个字段把记录分成多列，请选择分组字段。'}</p>
+        <div className="text-[14px] font-semibold text-ink">
+          {cfg.kanbanExpr !== undefined ? '看板分组表达式未配置或无效' : '选择看板分组字段'}
+        </div>
         {!readOnly && fields.length > 0 && (
-          <select className="bt-input" value="" onChange={(e) => e.target.value && model.updateView(view.id, { kanbanField: e.target.value, kanbanExpr: undefined })}>
-            <option value="">选择分组字段…</option>
-            {fields.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            className="w-[240px]"
+            aria-label="选择看板分组字段"
+            placeholder="选择分组字段…"
+            value=""
+            options={fields.map((f) => ({
+              value: f.id,
+              label: f.name,
+              icon: <FieldTypeIcon type={f.type} size={13} />,
+            }))}
+            onChange={(v) => v && model.updateView(view.id, { kanbanField: v, kanbanExpr: undefined })}
+          />
         )}
         {!readOnly && (
-          <button
-            className="bt-btn-add"
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<IconPlus width={14} height={14} />}
             onClick={(e) =>
               openFieldEditor(e.currentTarget, model, {
                 type: 'select',
@@ -200,8 +210,8 @@ export default function KanbanView({ model, table, view, readOnly, onOpenRecord,
               })
             }
           >
-            <IconPlus width={15} height={15} /> 新建单选字段
-          </button>
+            新建单选字段
+          </Button>
         )}
       </div>
     )
@@ -373,14 +383,14 @@ const KanbanColumnView = memo(function KanbanColumnView({
         {!readOnly && (
           <>
             {writable && (
-              <button className="icon-btn sm" title="新建记录" aria-label="新建记录" onClick={() => onAddCard(col)}>
-                <IconPlus width={15} height={15} />
-              </button>
+              <IconButton size="sm" label="在此列新建记录" onClick={() => onAddCard(col)}>
+                <IconPlus width={14.5} height={14.5} />
+              </IconButton>
             )}
             {col.choice && (
-              <button className="icon-btn sm" title="更多" aria-label="更多" onClick={(e) => onColumnMenu(e.currentTarget, col.choice!)}>
-                <IconMore width={15} height={15} />
-              </button>
+              <IconButton size="sm" label="分组列操作" onClick={(e) => onColumnMenu(e.currentTarget, col.choice!)}>
+                <IconMore width={14.5} height={14.5} />
+              </IconButton>
             )}
           </>
         )}

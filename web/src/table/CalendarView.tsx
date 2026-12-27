@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState, type DragEvent } from 'react'
 import { openPopover } from '../components/dialog'
 import { IconChevron, IconPlus } from '../components/icons'
+import { Button, IconButton } from '../components/ui'
 import {
   addDays,
   calendarEndField,
@@ -18,6 +19,7 @@ import {
   viewRecords,
   visibleFields,
 } from './engine'
+import { IconToday } from './icons'
 import type { TableModel } from './model'
 import { useVirtualList } from './virtual'
 import type { Field, Rec, TableData, View } from './types'
@@ -105,7 +107,7 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
   if (!field)
     return (
       <div className="bt-kanban-empty">
-        <p>日历按日期字段排布记录，请先添加一个日期字段。</p>
+        <div className="text-[14px] font-semibold text-ink">请先添加日期字段</div>
       </div>
     )
 
@@ -167,23 +169,23 @@ export default function CalendarView({ model, table, view, readOnly, onOpenRecor
   return (
     <div className="bt-cal">
       <div className="bt-cal-head">
-        <button className="icon-btn sm" title="上个月" aria-label="上个月" onClick={() => shift(-1)}>
-          <IconChevron width={16} height={16} style={{ transform: 'rotate(180deg)' }} />
-        </button>
+        <IconButton size="sm" label="上个月" onClick={() => shift(-1)}>
+          <IconChevron width={15} height={15} style={{ transform: 'rotate(180deg)' }} />
+        </IconButton>
         <div className="bt-cal-month">
           {y} 年 {m} 月
         </div>
-        <button className="icon-btn sm" title="下个月" aria-label="下个月" onClick={() => shift(1)}>
-          <IconChevron width={16} height={16} />
-        </button>
-        <button className="btn sm" onClick={() => setMonth(today.slice(0, 7))}>
-          今天
-        </button>
+        <IconButton size="sm" label="下个月" onClick={() => shift(1)}>
+          <IconChevron width={15} height={15} />
+        </IconButton>
+        <IconButton size="sm" label="定位到今天" active={month === today.slice(0, 7)} onClick={() => setMonth(today.slice(0, 7))}>
+          <IconToday width={14.5} height={14.5} />
+        </IconButton>
         <span className="spacer" />
         {unscheduled.length > 0 && (
-          <button className="btn ghost sm" onClick={(e) => listPopover(e.currentTarget, unscheduled, `「${field.name}」为空的记录`)}>
+          <Button size="sm" variant="ghost" onClick={(e) => listPopover(e.currentTarget, unscheduled, `未排期 (${unscheduled.length})`)}>
             未排期 {unscheduled.length}
-          </button>
+          </Button>
         )}
       </div>
       <div className="bt-cal-grid">

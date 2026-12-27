@@ -4,7 +4,7 @@ import { confirmDialog, toast } from '../components/dialog'
 import { IconBook, IconClose, IconDoc, IconRestore, IconSearch, IconTable, IconTrash } from '../components/icons'
 import { Crumb, PageBody, PageTitle, RowIcon, RowList, rowClass } from '../components/page'
 import PageHeader, { Crumbs } from '../components/PageHeader'
-import { Badge, Button, EmptyState, Loading } from '../components/ui'
+import { Badge, EmptyState, IconButton, Loading, Spinner } from '../components/ui'
 import { nodeTitle, useStore } from '../store'
 
 const DAY_MS = 86_400_000
@@ -83,7 +83,7 @@ export default function Trash() {
   }
 
   const purge = async (it: TrashItem) => {
-    if (!(await confirmDialog(`彻底删除「${it.title || '无标题'}」？此操作不可撤销。`, { danger: true, okText: '彻底删除' }))) return
+    if (!(await confirmDialog(`彻底删除「${it.title || '无标题'}」？不可撤销。`, { danger: true, okText: '彻底删除' }))) return
     await api.purgeTrash(it.kind, it.id)
     await load()
   }
@@ -107,7 +107,7 @@ export default function Trash() {
   const batchPurge = async () => {
     if (!items || !selected.size) return
     const targets = items.filter((it) => selected.has(keyOf(it)))
-    if (!(await confirmDialog(`彻底删除选中的 ${targets.length} 项？此操作不可撤销。`, { danger: true, okText: '彻底删除' }))) return
+    if (!(await confirmDialog(`彻底删除选中的 ${targets.length} 项？不可撤销。`, { danger: true, okText: '彻底删除' }))) return
     setBusy(true)
     try {
       for (const it of targets) await api.purgeTrash(it.kind, it.id)
@@ -123,7 +123,7 @@ export default function Trash() {
 
   const emptyAll = async () => {
     if (!items?.length) return
-    if (!(await confirmDialog(`彻底删除回收站中的全部 ${items.length} 项？此操作不可撤销。`, { danger: true, okText: '清空回收站' }))) return
+    if (!(await confirmDialog(`清空回收站中的全部 ${items.length} 项？不可撤销。`, { danger: true, okText: '清空' }))) return
     await api.emptyTrash()
     setSelected(new Set())
     toast('回收站已清空')
@@ -148,9 +148,14 @@ export default function Trash() {
         <PageTitle
           action={
             !!items?.length && (
-              <Button variant="danger-ghost" icon={<IconTrash width={14} height={14} />} onClick={emptyAll}>
-                清空回收站
-              </Button>
+              <IconButton
+                variant="danger-ghost"
+                size="md"
+                label={`清空回收站 (${items.length})`}
+                onClick={emptyAll}
+              >
+                <IconTrash width={16} height={16} />
+              </IconButton>
             )
           }
         >
@@ -160,45 +165,66 @@ export default function Trash() {
         {!items ? (
           <Loading />
         ) : items.length === 0 ? (
-          <EmptyState icon={<IconTrash />} title="回收站是空的" />
+          <EmptyState
+            icon={<IconTrash />}
+            title="回收站为空"
+            className="rounded-2xl border border-line-subtle bg-surface py-16 shadow-card"
+          />
         ) : (
           <>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-ink-2 select-none hover:bg-hover">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-xl border border-line-subtle bg-surface px-2.5 text-[12px] font-medium text-ink-2 shadow-2xs select-none hover:bg-hover">
                   <input
                     type="checkbox"
+                    aria-label="全选回收站条目"
                     checked={allShownSelected}
                     onChange={toggleSelectAll}
                     className="size-3.5 rounded-xs accent-(--accent)"
                   />
-                  <span>{selected.size > 0 ? `已选 ${selected.size} 项` : '全选'}</span>
+                  <span className="tabular">{selected.size > 0 ? `${selected.size} 项` : '全选'}</span>
                 </label>
                 {selected.size > 0 && (
-                  <>
-                    <Button size="sm" loading={busy} icon={<IconRestore width={13} height={13} />} onClick={batchRestore}>
-                      批量恢复
-                    </Button>
-                    <Button size="sm" variant="danger-ghost" loading={busy} icon={<IconTrash width={13} height={13} />} onClick={batchPurge}>
-                      批量彻底删除
-                    </Button>
-                  </>
+                  <div className="glass-pill inline-flex items-center gap-0.5 rounded-xl border border-line-subtle bg-surface p-0.5 shadow-sm">
+                    <IconButton
+                      size="sm"
+                      disabled={busy}
+                      label={`批量恢复 (${selected.size})`}
+                      onClick={batchRestore}
+                    >
+                      {busy ? <Spinner size={13} /> : <IconRestore width={14.5} height={14.5} />}
+                    </IconButton>
+                    <IconButton
+                      size="sm"
+                      variant="danger-ghost"
+                      disabled={busy}
+                      label={`批量彻底删除 (${selected.size})`}
+                      onClick={batchPurge}
+                    >
+                      <IconTrash width={14.5} height={14.5} />
+                    </IconButton>
+                  </div>
                 )}
               </div>
 
               {items.length > 3 && (
-                <div className="flex h-8 w-56 max-w-full items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[12.5px] focus-within:border-accent">
+                <div className="flex h-8 w-56 max-w-full items-center gap-1.5 rounded-xl border border-line-subtle bg-surface px-2.5 text-[12.5px] shadow-2xs transition-colors focus-within:border-accent">
                   <IconSearch width={13} height={13} className="shrink-0 text-ink-4" />
                   <input
                     value={filter}
                     aria-label="筛选回收站条目"
-                    placeholder="搜索标题或原路径…"
+                    placeholder="筛选标题或路径…"
                     className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
                     onChange={(e) => setFilter(e.target.value)}
                     onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
                   />
                   {filter && (
-                    <button type="button" aria-label="清除搜索" className="text-ink-4 hover:text-ink" onClick={() => setFilter('')}>
+                    <button
+                      type="button"
+                      aria-label="清除筛选"
+                      className="grid size-4 place-items-center rounded-xs text-ink-4 hover:text-ink"
+                      onClick={() => setFilter('')}
+                    >
                       <IconClose width={12} height={12} />
                     </button>
                   )}
@@ -207,16 +233,16 @@ export default function Trash() {
             </div>
 
             {shown.length === 0 ? (
-              <EmptyState title="没有匹配的回收站条目" className="py-12" />
+              <EmptyState title="无匹配项" className="rounded-2xl border border-line-subtle bg-surface py-12 shadow-card" />
             ) : (
               <RowList>
                 {shown.map((it) => {
                   const k = keyOf(it)
                   const isChecked = selected.has(k)
-                  const locationText = it.kind === 'repo' ? '整个知识库' : it.path ? `${it.repo_name} / ${it.path}` : `${it.repo_name}（根目录）`
+                  const locationText = it.kind === 'repo' ? '知识库' : it.path ? `${it.repo_name} / ${it.path}` : it.repo_name
                   const leftText = remainLabel(it.deleted_at)
                   return (
-                    <div key={k} className={rowClass + ' flex-wrap sm:flex-nowrap'}>
+                    <div key={k} className={rowClass}>
                       <input
                         type="checkbox"
                         aria-label={`选择 ${it.title || '无标题'}`}
@@ -229,25 +255,27 @@ export default function Trash() {
                       </RowIcon>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-medium text-ink">{it.kind === 'repo' ? it.title || '未命名知识库' : nodeTitle(it)}</span>
+                          <span className="truncate font-semibold text-ink">
+                            {it.kind === 'repo' ? it.title || '未命名知识库' : nodeTitle(it)}
+                          </span>
                           {it.kind === 'repo' && <Badge tone="accent">知识库</Badge>}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-ink-4">
-                          <span className="truncate" title={`原位置：${locationText}`}>
-                            原位置：{locationText}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-4">
+                          <span className="truncate" title={locationText}>
+                            {locationText}
                           </span>
-                          <span>· 删除于 {formatTime(it.deleted_at)}</span>
+                          <span>· {formatTime(it.deleted_at)}</span>
                           {leftText && <span className="text-warning/90">· {leftText}</span>}
                         </div>
                       </div>
-                      <span className="flex shrink-0 gap-1.5 max-sm:w-full max-sm:justify-end max-sm:pl-14">
-                        <Button size="sm" icon={<IconRestore width={13} height={13} />} onClick={() => restore(it)}>
-                          恢复
-                        </Button>
-                        <Button size="sm" variant="danger-ghost" icon={<IconTrash width={13} height={13} />} onClick={() => purge(it)}>
-                          彻底删除
-                        </Button>
-                      </span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <IconButton size="sm" label="恢复" onClick={() => restore(it)}>
+                          <IconRestore width={15} height={15} />
+                        </IconButton>
+                        <IconButton size="sm" variant="danger-ghost" label="彻底删除" onClick={() => purge(it)}>
+                          <IconTrash width={15} height={15} />
+                        </IconButton>
+                      </div>
                     </div>
                   )
                 })}

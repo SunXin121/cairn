@@ -23,8 +23,16 @@ import {
 import { emitAppEvent } from '../events'
 import { copyText } from './dialog'
 import { collectDocumentMedia, openMediaLightbox } from './MediaLightbox'
+import { mountMediaPlayers } from './MediaPlayer'
 
 const LARGE_DOC = 50_000
+
+const RO_COPY_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+const RO_COPIED_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+const RO_WRAP_SVG =
+  '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><path d="M3 18h7"/></svg>'
 
 const escHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -87,6 +95,29 @@ function hydrateBlockFragment(
   }
 
   for (const codeBox of queryElements('data-qj-code-id')) {
+    // Upgrade read-only code block toolbar buttons into crisp icon-only floating glass pills
+    const copyBtn = codeBox.querySelector<HTMLButtonElement>('button[data-qj-copy]')
+    if (copyBtn && !copyBtn.hasAttribute('data-qj-iconified')) {
+      copyBtn.setAttribute('data-qj-iconified', '1')
+      copyBtn.setAttribute('aria-label', '复制代码')
+      copyBtn.title = '复制代码'
+      copyBtn.innerHTML = RO_COPY_SVG
+
+      const wrapBtn = document.createElement('button')
+      wrapBtn.type = 'button'
+      wrapBtn.className = 'qj-ro-code-copy'
+      wrapBtn.setAttribute('data-qj-wrap', '')
+      wrapBtn.setAttribute('aria-label', '切换自动换行')
+      wrapBtn.setAttribute('aria-pressed', 'false')
+      wrapBtn.title = '切换自动换行'
+      wrapBtn.innerHTML = RO_WRAP_SVG
+
+      const group = document.createElement('div')
+      group.className = 'qj-code-actions'
+      copyBtn.replaceWith(group)
+      group.append(wrapBtn, copyBtn)
+    }
+
     const id = codeBox.getAttribute('data-qj-code-id')!
     const item = specials.get(id)
     if (!item || !item.lang) continue
@@ -298,7 +329,6 @@ export default function ShareMarkdownView({
             cursorAnchor = item.startMarker
           } else {
             if (item.endMarker.nextSibling !== cursorAnchor) {
-              // Move existing DOM range [startMarker .. endMarker] intact without re-rendering!
               const moveFrag = document.createDocumentFragment()
               let cur: ChildNode | null = item.startMarker
               while (cur) {
@@ -336,6 +366,7 @@ export default function ShareMarkdownView({
     const el = hostRef.current
     if (!el) return
     let unmounted = false
+    const offMediaPlayers = mountMediaPlayers(el)
 
     const offMermaidTheme = onMermaidThemeRefresh(() => {
       if (unmounted) return
@@ -368,11 +399,33 @@ export default function ShareMarkdownView({
       const target = e.target as HTMLElement | null
       if (!target) return
 
+      const wrapBtn = target.closest<HTMLButtonElement>('button[data-qj-wrap]')
+      if (wrapBtn) {
+        e.preventDefault()
+        const codeBox = wrapBtn.closest('.qj-ro-code')
+        if (codeBox) {
+          const next = codeBox.classList.toggle('is-wrapped')
+          wrapBtn.classList.toggle('is-active', next)
+          wrapBtn.setAttribute('aria-pressed', String(next))
+        }
+        return
+      }
+
       const copyBtn = target.closest<HTMLButtonElement>('button[data-qj-copy]')
       if (copyBtn) {
         e.preventDefault()
         const code = copyBtn.closest('.qj-ro-code')?.querySelector('pre code')?.textContent ?? ''
         void copyText(code, '已复制')
+        if (copyBtn.hasAttribute('data-qj-iconified')) {
+          copyBtn.innerHTML = RO_COPIED_SVG
+          copyBtn.classList.add('is-copied')
+          window.setTimeout(() => {
+            if (copyBtn.isConnected) {
+              copyBtn.innerHTML = RO_COPY_SVG
+              copyBtn.classList.remove('is-copied')
+            }
+          }, 1400)
+        }
         return
       }
 
@@ -430,6 +483,7 @@ export default function ShareMarkdownView({
     return () => {
       unmounted = true
       offMermaidTheme()
+      offMediaPlayers()
       el.removeEventListener('click', onClick)
       mountedRef.current = []
       if (embedConfiguredRef.current) {

@@ -9,19 +9,19 @@
 }
 .bt-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
   gap: 14px;
-  padding: 14px 16px 24px;
+  padding: 14px 16px 28px;
   align-items: start;
 }
 .bt-gallery-card {
   padding: 0;
   overflow: hidden;
   gap: 0;
-  border-radius: 10px;
+  border-radius: 12px;
 }
 .bt-gallery-card:hover {
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
 .bt-gallery-cover {
   height: 156px;

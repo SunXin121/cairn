@@ -3,6 +3,8 @@ import { api, formatTime, getConfig, type UserInfo } from '../../api'
 import { useStore } from '../../store'
 import { confirmDialog, Modal, ModalActions, ModalBody, mount, openMenu, promptForm, toast } from '../dialog'
 import {
+  IconCheck,
+  IconClose,
   IconEdit,
   IconEye,
   IconEyeOff,
@@ -10,22 +12,29 @@ import {
   IconLock,
   IconMore,
   IconPlus,
+  IconRefresh,
   IconShield,
   IconTrash,
+  IconUser,
   UserAvatar,
 } from '../icons'
-import { Badge, Button, Field, IconButton, Input, Loading, Segmented, Switch } from '../ui'
+import { Badge, Field, IconButton, Input, Loading, Select, Spinner, Switch, type SelectOption } from '../ui'
 
 const RE_USERNAME = /^[A-Za-z0-9_.-]{2,32}$/
+
+const ROLE_OPTIONS: SelectOption<'user' | 'admin'>[] = [
+  { value: 'user', label: '普通用户', icon: <IconUser width={13.5} height={13.5} /> },
+  { value: 'admin', label: '管理员', icon: <IconShield width={13.5} height={13.5} /> },
+]
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="animate-rise">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-[17px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+        <h2 className="m-0 text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h2>
         {action}
       </div>
-      <div className="mt-3.5 rounded-xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
+      <div className="mt-3 rounded-2xl border border-line-subtle bg-surface px-4 shadow-card md:px-5">{children}</div>
     </section>
   )
 }
@@ -93,9 +102,11 @@ export default function UsersPanel() {
   }
 
   const handleEditDisplayName = async (u: UserInfo) => {
-    const res = await promptForm('修改显示名称', [
-      { name: 'display_name', label: '显示名称', value: u.display_name || '', placeholder: u.username },
-    ], '保存')
+    const res = await promptForm(
+      '修改显示名称',
+      [{ name: 'display_name', label: '显示名称', value: u.display_name || '', placeholder: u.username }],
+      '保存',
+    )
     if (!res) return
     try {
       const updated = await api.adminUpdateUser(u.id, { display_name: res.display_name.trim() })
@@ -109,8 +120,8 @@ export default function UsersPanel() {
     }
   }
 
-  const handleToggleRole = async (u: UserInfo) => {
-    const nextRole = u.role === 'admin' ? 'user' : 'admin'
+  const handleChangeRole = async (u: UserInfo, nextRole: 'user' | 'admin') => {
+    if (nextRole === u.role) return
     try {
       await api.adminUpdateUser(u.id, { role: nextRole })
       toast(nextRole === 'admin' ? `已将 @${u.username} 设为管理员` : `已将 @${u.username} 设为普通用户`)
@@ -124,9 +135,9 @@ export default function UsersPanel() {
     const nextDisabled = !u.disabled
     if (
       nextDisabled &&
-      !(await confirmDialog(`确定禁用账号「${u.display_name || u.username} (@${u.username})」吗？`, {
+      !(await confirmDialog(`禁用账号「${u.display_name || u.username} (@${u.username})」？`, {
         danger: true,
-        okText: '禁用账号',
+        okText: '禁用',
       }))
     ) {
       return
@@ -141,9 +152,9 @@ export default function UsersPanel() {
   }
 
   const handleDeleteUser = async (u: UserInfo) => {
-    const ok = await confirmDialog(`确定删除账号「${u.display_name || u.username} (@${u.username})」吗？此操作不可撤销。`, {
+    const ok = await confirmDialog(`删除账号「${u.display_name || u.username} (@${u.username})」？不可撤销。`, {
       danger: true,
-      okText: '删除账号',
+      okText: '删除',
     })
     if (!ok) return
     try {
@@ -169,15 +180,9 @@ export default function UsersPanel() {
         onClick: () => openResetPasswordModal(u),
       },
       {
-        label: u.role === 'admin' ? '设为普通用户' : '设为管理员',
-        icon: <IconShield />,
-        divider: true,
-        hidden: isSelf,
-        onClick: () => void handleToggleRole(u),
-      },
-      {
         label: u.disabled ? '启用账号' : '禁用账号',
         icon: <IconLock />,
+        divider: true,
         hidden: isSelf,
         onClick: () => void handleToggleDisabled(u),
       },
@@ -197,28 +202,30 @@ export default function UsersPanel() {
       <Panel
         title="注册与账号"
         action={
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<IconPlus width={14} height={14} />}
-            onClick={openCreateUserModal}
-          >
-            新建用户
-          </Button>
+          <IconButton size="sm" variant="primary" label="新建用户" onClick={openCreateUserModal}>
+            <IconPlus width={15} height={15} />
+          </IconButton>
         }
       >
         <div className="flex items-center justify-between gap-4 py-3.5">
-          <span className="text-[13px] font-medium text-ink">开放新用户注册</span>
+          <span className="text-[13.5px] font-medium text-ink">开放公开注册</span>
           <Switch
             checked={allowRegister}
             disabled={regSaving}
-            label="开放新用户注册"
+            label="开放公开注册"
             onChange={(next) => void handleToggleRegister(next)}
           />
         </div>
       </Panel>
 
-      <Panel title={users ? `全部用户 (${users.length})` : '全部用户'}>
+      <Panel
+        title={users ? `用户列表 (${users.length})` : '用户列表'}
+        action={
+          <IconButton size="sm" label="刷新用户列表" onClick={() => void load()}>
+            <IconRefresh width={14} height={14} />
+          </IconButton>
+        }
+      >
         {!users ? (
           <Loading className="py-10" />
         ) : users.length === 0 ? (
@@ -232,25 +239,49 @@ export default function UsersPanel() {
                 className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle py-3.5 last:border-b-0"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <UserAvatar user={u} size={34} />
+                  <UserAvatar user={u} size={36} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-[13.5px] font-semibold text-ink">
                         {u.display_name || u.username}
                       </span>
                       <span className="font-mono text-[12px] text-ink-3">@{u.username}</span>
-                      {u.role === 'admin' && <Badge tone="accent">管理员</Badge>}
                       {u.disabled && <Badge tone="danger">已禁用</Badge>}
-                      {isSelf && <Badge tone="neutral">当前账号</Badge>}
+                      {isSelf && <Badge tone="neutral">本人</Badge>}
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-4">
+                      <span className="tabular">{u.repo_count ?? 0} 库</span>
+                      <span>· {u.last_login_at ? formatTime(u.last_login_at) : '未登录'}</span>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-3 text-[12px] text-ink-4">
-                  <span className="tabular text-ink-3">{u.repo_count ?? 0} 个库</span>
-                  <span className="tabular max-sm:hidden">
-                    {u.last_login_at ? formatTime(u.last_login_at) : '未登录'}
-                  </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Select<'user' | 'admin'>
+                    aria-label={`用户 ${u.username} 角色`}
+                    size="sm"
+                    align="right"
+                    disabled={isSelf}
+                    value={u.role}
+                    options={ROLE_OPTIONS}
+                    onChange={(nextRole) => void handleChangeRole(u, nextRole)}
+                  />
+                  <IconButton
+                    label={`编辑 @${u.username} 名称`}
+                    size="sm"
+                    className="max-sm:hidden"
+                    onClick={() => void handleEditDisplayName(u)}
+                  >
+                    <IconEdit width={14} height={14} />
+                  </IconButton>
+                  <IconButton
+                    label={`重置 @${u.username} 密码`}
+                    size="sm"
+                    className="max-sm:hidden"
+                    onClick={() => openResetPasswordModal(u)}
+                  >
+                    <IconKey width={14} height={14} />
+                  </IconButton>
                   <IconButton
                     label={`用户 ${u.username} 更多操作`}
                     size="sm"
@@ -339,44 +370,50 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
                 className="pr-9"
                 onChange={(e) => setPassword(e.target.value)}
               />
-              <button
-                type="button"
-                aria-label={showPw ? '隐藏密码' : '显示密码'}
+              <IconButton
+                label={showPw ? '隐藏密码' : '显示密码'}
+                size="sm"
                 tabIndex={-1}
-                className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-md text-ink-4 hover:bg-hover hover:text-ink-2"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2"
                 onClick={() => setShowPw((v) => !v)}
               >
                 {showPw ? <IconEyeOff width={14} height={14} /> : <IconEye width={14} height={14} />}
-              </button>
+              </IconButton>
             </div>
           </Field>
           <div className="flex items-center justify-between gap-3 pt-0.5">
-            <span className="text-[12px] font-medium text-ink-2">角色</span>
-            <Segmented<'user' | 'admin'>
-              label="用户角色"
+            <span className="text-[12px] font-medium text-ink-2">角色权限</span>
+            <Select<'user' | 'admin'>
+              aria-label="选择新用户角色"
               size="sm"
+              align="right"
               value={role}
+              options={ROLE_OPTIONS}
               onChange={setRole}
-              options={[
-                { value: 'user', label: '普通用户' },
-                { value: 'admin', label: '管理员' },
-              ]}
             />
           </div>
           {err && (
             <div
               role="alert"
-              className="rounded-md bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-1.5 text-[12.5px] text-danger"
+              className="rounded-xl bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-1.5 text-[12.5px] text-danger"
             >
               {err}
             </div>
           )}
         </ModalBody>
         <ModalActions>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="submit" variant="primary" loading={busy} disabled={!username.trim() || !password}>
-            创建
-          </Button>
+          <IconButton label="取消" size="md" onClick={onClose}>
+            <IconClose width={15} height={15} />
+          </IconButton>
+          <IconButton
+            type="submit"
+            variant="primary"
+            size="md"
+            disabled={!username.trim() || !password || busy}
+            label="创建用户"
+          >
+            {busy ? <Spinner size={14} /> : <IconCheck width={16} height={16} />}
+          </IconButton>
         </ModalActions>
       </form>
     </Modal>
@@ -430,31 +467,39 @@ function ResetPasswordModal({
                 className="pr-9"
                 onChange={(e) => setNewPassword(e.target.value)}
               />
-              <button
-                type="button"
-                aria-label={showPw ? '隐藏密码' : '显示密码'}
+              <IconButton
+                label={showPw ? '隐藏密码' : '显示密码'}
+                size="sm"
                 tabIndex={-1}
-                className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-md text-ink-4 hover:bg-hover hover:text-ink-2"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2"
                 onClick={() => setShowPw((v) => !v)}
               >
                 {showPw ? <IconEyeOff width={14} height={14} /> : <IconEye width={14} height={14} />}
-              </button>
+              </IconButton>
             </div>
           </Field>
           {err && (
             <div
               role="alert"
-              className="rounded-md bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-1.5 text-[12.5px] text-danger"
+              className="rounded-xl bg-[color-mix(in_oklab,var(--danger)_10%,transparent)] px-3 py-1.5 text-[12.5px] text-danger"
             >
               {err}
             </div>
           )}
         </ModalBody>
         <ModalActions>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="submit" variant="primary" loading={busy} disabled={!newPassword}>
-            保存
-          </Button>
+          <IconButton label="取消" size="md" onClick={onClose}>
+            <IconClose width={15} height={15} />
+          </IconButton>
+          <IconButton
+            type="submit"
+            variant="primary"
+            size="md"
+            disabled={!newPassword || busy}
+            label="确认重置密码"
+          >
+            {busy ? <Spinner size={14} /> : <IconCheck width={16} height={16} />}
+          </IconButton>
         </ModalActions>
       </form>
     </Modal>

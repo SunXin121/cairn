@@ -1,5 +1,5 @@
 /* =====================================================================
-   多维表格 — follows Cairn's Notion appearance tokens (--accent, --bg-*, --border-*)
+   多维表格 — Spatial Glass & Editorial Data Canvas Tokens (Light & Dark)
    ===================================================================== */
 :root {
   --bt-blue: var(--accent);
@@ -8,20 +8,37 @@
   --bt-blue-ring: var(--accent-ring);
   --bt-accent-light: var(--accent-soft);
   --bt-accent-subtle: var(--accent-softer);
+
+  /* Frosted glass & floating surface tokens (consume foundation tokens with calibrated fallbacks) */
+  --bt-glass-bg: var(--glass-bg, rgba(255, 255, 255, 0.78));
+  --bt-glass-strong: var(--glass-bg-strong, rgba(255, 255, 255, 0.94));
+  --bt-glass-border: var(--glass-border, rgba(55, 53, 47, 0.11));
+  --bt-glass-highlight: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.65));
+  --bt-glass-blur: var(--glass-blur, blur(18px) saturate(180%));
+  --bt-glass-pop-blur: blur(22px) saturate(180%);
+  --bt-shadow-float: var(
+    --shadow-float,
+    0 12px 32px -6px rgba(15, 15, 15, 0.16),
+    0 4px 12px -2px rgba(15, 15, 15, 0.08),
+    0 0 0 1px rgba(15, 15, 15, 0.06)
+  );
+  --bt-spring: var(--ease-spring, cubic-bezier(0.32, 1.32, 0.54, 1));
+
   --bt-header-bg: #f7f7f5;
   --bt-header-hover: #efefec;
   --bt-header-focus: color-mix(in oklab, var(--accent) 9%, var(--bg-surface));
   --bt-group-bg: #fafaf9;
-  --bt-row-hover: #fafaf8;
-  --bt-row-selected: rgba(35, 131, 226, 0.08);
-  --bt-sort-bg: rgba(35, 131, 226, 0.08);
-  --bt-filter-bg: rgba(15, 123, 108, 0.08);
-  --bt-grid-line: rgba(55, 53, 47, 0.09);
+  --bt-row-hover: #f9f9f7;
+  --bt-row-selected: rgba(35, 131, 226, 0.09);
+  --bt-sort-bg: rgba(35, 131, 226, 0.085);
+  --bt-filter-bg: rgba(15, 123, 108, 0.085);
+  --bt-grid-line: rgba(55, 53, 47, 0.085);
   --bt-search-hit: #fbf3db;
   --bt-search-current: #f6e09e;
   --bt-star: #cb912f;
   --bt-star-off: #e3e2e0;
-  /* Notion's 10-colour option tags: warm, muted editorial pills */
+
+  /* Notion's 10-colour option tags: warm, crisp editorial pills */
   --tag-0-bg: #d3e5ef;
   --tag-0-fg: #183347;
   --tag-1-bg: #fadec9;
@@ -43,20 +60,33 @@
   --tag-9-bg: #eee0da;
   --tag-9-fg: #442a1e;
 }
-:root[data-theme='dark'] {
+:root[data-theme='dark'],
+.dark {
+  --bt-glass-bg: var(--glass-bg, rgba(28, 28, 28, 0.78));
+  --bt-glass-strong: var(--glass-bg-strong, rgba(32, 32, 36, 0.94));
+  --bt-glass-border: var(--glass-border, rgba(255, 255, 255, 0.11));
+  --bt-glass-highlight: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.07));
+  --bt-shadow-float: var(
+    --shadow-float,
+    0 16px 40px -8px rgba(0, 0, 0, 0.62),
+    0 4px 14px -2px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.09)
+  );
+
   --bt-header-bg: #202020;
   --bt-header-hover: #282828;
-  --bt-header-focus: rgba(35, 131, 226, 0.16);
-  --bt-group-bg: #1d1d1d;
-  --bt-row-hover: #222222;
-  --bt-row-selected: rgba(35, 131, 226, 0.15);
-  --bt-sort-bg: rgba(35, 131, 226, 0.14);
-  --bt-filter-bg: rgba(77, 171, 154, 0.14);
-  --bt-grid-line: rgba(255, 255, 255, 0.08);
+  --bt-header-focus: rgba(35, 131, 226, 0.18);
+  --bt-group-bg: #1c1c1c;
+  --bt-row-hover: #232323;
+  --bt-row-selected: rgba(35, 131, 226, 0.16);
+  --bt-sort-bg: rgba(35, 131, 226, 0.15);
+  --bt-filter-bg: rgba(77, 171, 154, 0.15);
+  --bt-grid-line: rgba(255, 255, 255, 0.075);
   --bt-search-hit: #4a3c1d;
   --bt-search-current: #6e541b;
   --bt-star: #e2ac4b;
-  --bt-star-off: #373737;
+  --bt-star-off: #3a3a3a;
+
   --tag-0-bg: #28456c;
   --tag-0-fg: #b6d6f2;
   --tag-1-bg: #5c3b23;

@@ -2,17 +2,22 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, ApiError, formatTime, nodePath, type Doc, type NodeType, type TemplateSummary, type TreeNode } from '../api'
 import Backlinks from '../components/Backlinks'
-import { confirmDialog, copyText, Modal, ModalActions, ModalBody, mount, openMenu, toast } from '../components/dialog'
+import { confirmDialog, copyText, Modal, ModalBody, mount, openMenu, toast } from '../components/dialog'
 import DocMetaBar, { type DocMetadataPatch } from '../components/DocMetaBar'
 import { exportMarkdown } from '../components/ExportDialog'
 import { openSaveAsTemplateDialog, openTemplateDialog } from '../components/TemplateDialog'
 import {
   IconCamera,
   IconCards,
+  IconCheck,
+  IconClock,
+  IconCode,
   IconCopy,
   IconCopyPlus,
   IconDocPlus,
   IconDownload,
+  IconEdit,
+  IconEye,
   IconForward,
   IconFullWidth,
   IconHistory,
@@ -20,6 +25,7 @@ import {
   IconList,
   IconMore,
   IconPrinter,
+  IconRefresh,
   IconShare,
   IconSparkles,
   IconSplit,
@@ -639,15 +645,12 @@ function DocPageInstance({
       const remote = await api.doc(docId)
       const local = getMd.current()
       mount((close) => (
-        <Modal title="与服务器上的版本对比" onClose={close} wide className="sm:max-w-[880px]">
-          <ModalBody className="max-h-[min(60vh,560px)] overflow-auto p-0">
+        <Modal title="版本差异对比" onClose={close} wide className="sm:max-w-[880px]">
+          <ModalBody className="max-h-[min(68vh,620px)] overflow-auto p-0">
             <Suspense fallback={<Loading />}>
-              <DiffView oldText={remote.markdown} newText={local} oldLabel="服务器上的版本" newLabel="当前窗口的内容" />
+              <DiffView oldText={remote.markdown} newText={local} oldLabel="服务器" newLabel="本地" />
             </Suspense>
           </ModalBody>
-          <ModalActions>
-            <Button onClick={close}>关闭</Button>
-          </ModalActions>
         </Modal>
       ))
     } catch (e: any) {
@@ -853,7 +856,7 @@ function DocPageInstance({
 
   return (
     <div ref={paneRootRef} className={cn('flex flex-col bg-editor', isSecondaryPane ? 'min-h-full' : 'min-h-dvh')}>
-      <PageHeader>
+      <PageHeader className="backdrop-blur-xl backdrop-saturate-180 bg-(--glass-bg,color-mix(in_oklab,var(--bg-editor)_82%,transparent))">
         <Crumbs>
           {isRepoAccessible && repo ? (
             <Crumb to={`/r/${repoId}`} icon={<RepoMark repo={repo} size={18} />}>
@@ -868,9 +871,23 @@ function DocPageInstance({
           <Crumb current icon={docIcon ? <NodeIcon icon={docIcon} type="doc" size={15} /> : undefined}>
             {title.trim() || '无标题文档'}
           </Crumb>
-          {isHomeDoc && <Badge tone="accent" className="@max-2xl:hidden">导读首页</Badge>}
+          {isHomeDoc && (
+            <span
+              title="知识库导读首页"
+              aria-label="知识库导读首页"
+              className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-accent-soft text-accent @max-2xl:hidden"
+            >
+              <IconHome width={11.5} height={11.5} />
+            </span>
+          )}
           {isViewer ? (
-            <Badge tone="neutral">只读</Badge>
+            <span
+              title="只读权限"
+              aria-label="只读权限"
+              className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-active text-ink-3"
+            >
+              <IconEye width={11.5} height={11.5} />
+            </span>
           ) : (
             <SaveState status={status} label={statusText[status]} />
           )}
@@ -880,26 +897,31 @@ function DocPageInstance({
           <Segmented<EditMode>
             size="sm"
             label="编辑模式切换 (Ctrl+/)"
-            className="@max-md:hidden"
+            className="@max-sm:hidden"
             value={editMode}
             onChange={switchEditMode}
             options={[
               {
                 value: 'wysiwyg',
-                label: (
-                  <>
-                    <span className="@max-3xl:hidden">所见即所得</span>
-                    <span className="@3xl:hidden">编辑</span>
-                  </>
-                ),
+                icon: <IconEdit width={13.5} height={13.5} />,
+                title: '所见即所得编辑 (Ctrl+/)',
               },
-              { value: 'split', label: '分栏' },
-              { value: 'source', label: '源码' },
+              {
+                value: 'split',
+                icon: <IconSplit width={13.5} height={13.5} />,
+                title: '分栏实时预览',
+              },
+              {
+                value: 'source',
+                icon: <IconCode width={13.5} height={13.5} />,
+                title: 'Markdown 源码 (Ctrl+/)',
+              },
             ]}
           />
         )}
 
         <IconButton
+          tooltipSide="bottom"
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
           className={cn('@max-sm:hidden', isPinned && 'text-warning hover:text-warning')}
           onClick={async () => {
@@ -909,13 +931,31 @@ function DocPageInstance({
         >
           <IconStar width={15} height={15} fill={isPinned ? 'currentColor' : 'none'} />
         </IconButton>
-        {headings.length > 0 && (isViewer || editMode !== 'split') && (
-          <IconButton label="文档大纲" className="@6xl:hidden" active={outlineOpen} onClick={() => setOutlineOpen((v) => !v)}>
-            <IconList width={16} height={16} />
+
+        <IconButton
+          tooltipSide="bottom"
+          label={fullWidth ? '切换为标准宽度' : '切换为全宽显示'}
+          className="@max-lg:hidden"
+          active={fullWidth}
+          onClick={toggleFullWidth}
+        >
+          {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
+        </IconButton>
+
+        {headings.length > 0 && (
+          <IconButton
+            tooltipSide="bottom"
+            label="文档大纲"
+            active={outlineOpen}
+            onClick={() => setOutlineOpen((v) => !v)}
+          >
+            <IconList width={15.5} height={15.5} />
           </IconButton>
         )}
-        {!isSecondaryPane && (!ws?.splitPath) && (
+
+        {!isSecondaryPane && !ws?.splitPath && (
           <IconButton
+            tooltipSide="bottom"
             label="在右侧分屏打开 (Ctrl+Shift+\\)"
             className="@max-3xl:hidden"
             onClick={() => ws?.openSplit(`/r/${repoId}/d/${docId}`)}
@@ -923,41 +963,54 @@ function DocPageInstance({
             <IconSplit width={15} height={15} />
           </IconButton>
         )}
+
         <IconButton
-          label={doc.member_count && doc.member_count > 0 ? `页面协作成员 (${doc.member_count})` : '页面协作成员'}
+          tooltipSide="bottom"
+          label={doc.member_count && doc.member_count > 0 ? `协作成员 (${doc.member_count})` : '协作成员'}
+          badge={doc.member_count && doc.member_count > 0 ? doc.member_count : undefined}
           className={cn('@max-lg:hidden', Boolean(doc.member_count && doc.member_count > 0) && 'text-accent')}
           onClick={openCollab}
         >
           <IconUsers width={15.5} height={15.5} />
         </IconButton>
+
         {canRepoEdit && (
-          <Button
-            size="sm"
-            variant={isShared ? 'subtle' : 'ghost'}
-            className="@max-xl:hidden"
-            title={isShared ? '已开启公开分享（点击管理链接）' : '分享文档'}
-            icon={
-              isShared ? (
-                <span className="size-2 rounded-full bg-success" aria-hidden />
-              ) : (
-                <IconShare width={14} height={14} />
-              )
-            }
+          <IconButton
+            tooltipSide="bottom"
+            label={isShared ? '公开分享已开启（点击管理链接）' : '分享文档'}
+            active={isShared}
+            badge={isShared ? true : undefined}
+            className="@max-md:hidden"
             onClick={share}
           >
-            {isShared ? '已分享' : '分享'}
-          </Button>
+            <IconShare width={15} height={15} />
+          </IconButton>
         )}
+
         <IconButton
+          tooltipSide="bottom"
+          label="导出 Markdown"
+          className="@max-xl:hidden"
+          onClick={async () => {
+            if (!isViewer) await save()
+            await exportMarkdown('doc', docId)
+          }}
+        >
+          <IconDownload width={15} height={15} />
+        </IconButton>
+
+        <IconButton
+          tooltipSide="bottom"
           label="历史版本"
           onClick={async () => {
             if (!isViewer) await save()
             setVersionsOpen(true)
           }}
         >
-          <IconHistory width={16} height={16} />
+          <IconHistory width={15.5} height={15.5} />
         </IconButton>
-        <IconButton label="更多操作" onClick={(e) => more(e.currentTarget)}>
+
+        <IconButton tooltipSide="bottom" label="更多操作" onClick={(e) => more(e.currentTarget)}>
           <IconMore width={16} height={16} />
         </IconButton>
       </PageHeader>
@@ -965,17 +1018,17 @@ function DocPageInstance({
       {status === 'conflict' && (
         <div
           role="alert"
-          className="flex flex-wrap items-center gap-2 border-b border-[color-mix(in_oklab,var(--warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--warning)_10%,var(--bg-editor))] px-4 py-2.5 text-[12.5px] text-ink md:px-6"
+          className="flex flex-wrap items-center gap-1.5 border-b border-[color-mix(in_oklab,var(--warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--warning)_10%,var(--bg-editor))] px-4 py-2 text-[12px] text-ink backdrop-blur-md md:px-6"
         >
-          <span className="mr-auto font-medium">这篇文档在其他窗口或设备上被修改过。</span>
-          <Button size="sm" onClick={showConflictDiff}>
-            查看差异
+          <span className="mr-auto font-medium">检测到外部版本冲突</span>
+          <Button size="sm" icon={<IconEye width={13} height={13} />} onClick={showConflictDiff}>
+            差异
           </Button>
-          <Button size="sm" onClick={load}>
-            放弃本地修改并加载最新
+          <Button size="sm" icon={<IconRefresh width={13} height={13} />} onClick={load}>
+            加载最新
           </Button>
-          <Button size="sm" variant="danger" onClick={() => save({ force: true })}>
-            用当前内容覆盖
+          <Button size="sm" variant="danger" icon={<IconCheck width={13} height={13} />} onClick={() => save({ force: true })}>
+            覆盖
           </Button>
         </div>
       )}
@@ -990,7 +1043,7 @@ function DocPageInstance({
         >
           <article
             className={cn(
-              'mx-auto w-full px-5 pt-7 pb-[26vh] @2xl:px-10 @2xl:pt-10 @4xl:pt-11',
+              'mx-auto w-full px-5 pt-8 pb-[26vh] @2xl:px-10 @2xl:pt-11 @4xl:pt-13',
               !isViewer && editMode === 'split'
                 ? 'max-w-[1520px] @4xl:px-8'
                 : 'max-w-[calc(var(--prose-width)+128px)] @4xl:px-16',
@@ -1006,7 +1059,7 @@ function DocPageInstance({
             >
               {isViewer ? (
                 <h1
-                  className="m-0 block w-full break-words text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink @2xl:text-[36px] @4xl:text-[40px]"
+                  className="m-0 block w-full break-words text-[30px] leading-[1.18] font-bold tracking-[-0.028em] text-ink @2xl:text-[36px] @4xl:text-[40px]"
                   style={{ fontFamily: 'var(--prose-font)' }}
                 >
                   {title.trim() || '无标题文档'}
@@ -1015,7 +1068,7 @@ function DocPageInstance({
                 <textarea
                   ref={titleEl}
                   aria-label="文档标题"
-                  className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[28px] leading-[1.22] font-bold tracking-[-0.015em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none @2xl:text-[36px] @4xl:text-[40px]"
+                  className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[30px] leading-[1.18] font-bold tracking-[-0.028em] text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none @2xl:text-[36px] @4xl:text-[40px]"
                   style={{ fontFamily: 'var(--prose-font)' }}
                   rows={1}
                   value={title}
@@ -1042,12 +1095,11 @@ function DocPageInstance({
 
             {showEmptyTemplateBar && quickTemplates.length > 0 && (
               <div
-                aria-label="从模板开始"
-                className="mb-5 flex flex-wrap items-center gap-1.5 rounded-xl border border-line-subtle bg-surface/75 px-3 py-2 text-[12px] text-ink-3"
+                aria-label="快速应用模板"
+                className="mb-6 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-subtle bg-surface/70 px-2.5 py-1.5 text-[12px] text-ink-3 backdrop-blur-md"
               >
-                <span className="mr-0.5 inline-flex items-center gap-1 font-medium text-ink-3">
-                  <IconSparkles width={13} height={13} className="text-accent" />
-                  从模板开始：
+                <span className="inline-grid size-6 place-items-center rounded-lg bg-accent-softer text-accent" aria-hidden>
+                  <IconSparkles width={13} height={13} />
                 </span>
                 {quickTemplates.map((tpl) => (
                   <button
@@ -1061,8 +1113,9 @@ function DocPageInstance({
                     <span>{tpl.title}</span>
                   </button>
                 ))}
-                <button
-                  type="button"
+                <IconButton
+                  size="sm"
+                  label="浏览全部模板"
                   onClick={() =>
                     openTemplateDialog({
                       repoId,
@@ -1074,10 +1127,9 @@ function DocPageInstance({
                       },
                     })
                   }
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-accent transition-colors hover:bg-accent-softer"
                 >
-                  更多模板…
-                </button>
+                  <IconMore width={13.5} height={13.5} />
+                </IconButton>
               </div>
             )}
 
@@ -1114,7 +1166,6 @@ function DocPageInstance({
             ) : (
               <div className="grid grid-cols-1 items-start gap-6 @4xl:grid-cols-2">
                 <div className="min-w-0">
-                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-ink-3">Markdown 源码</div>
                   <SourceEditor
                     key={doc.id + ':split:' + mountKey}
                     value={md.current}
@@ -1126,8 +1177,7 @@ function DocPageInstance({
                     }}
                   />
                 </div>
-                <div className="min-w-0 rounded-xl border border-line-subtle bg-surface/40 p-5 md:p-7">
-                  <div className="mb-3 border-b border-line-subtle pb-2 text-[11.5px] font-medium text-ink-3">实时渲染预览</div>
+                <div className="min-w-0 rounded-2xl border border-line-subtle bg-surface/45 p-5 md:p-7">
                   <ShareMarkdownView markdown={livePreviewMd} />
                 </div>
               </div>
@@ -1147,16 +1197,14 @@ function DocPageInstance({
             <Backlinks nodeId={doc.id} repoId={repoId} />
           </article>
         </main>
-        {(isViewer || editMode !== 'split') && (
-          <Outline
-            headings={headings}
-            open={outlineOpen}
-            onClose={() => setOutlineOpen(false)}
-            containerRef={docMainRef}
-            scrollRef={scrollContainerRef}
-            onJumpToLine={(line) => sourceHandleRef.current?.scrollToLine(line)}
-          />
-        )}
+        <Outline
+          headings={headings}
+          open={outlineOpen}
+          onClose={() => setOutlineOpen(false)}
+          containerRef={docMainRef}
+          scrollRef={scrollContainerRef}
+          onJumpToLine={(line) => sourceHandleRef.current?.scrollToLine(line)}
+        />
       </div>
 
       <DocStats markdown={stats} headingCount={headings.length} updatedAt={savedAt} />
@@ -1240,20 +1288,19 @@ function SubpagesSection({
         prominent ? 'mt-4 pt-5' : 'mt-14 pt-6',
       )}
     >
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <IconCards width={14} height={14} className="shrink-0 text-ink-3" />
-        <h2 className="m-0 text-[13px] font-semibold text-ink-2">子页面</h2>
+      <div className="mb-2.5 flex items-center gap-1.5">
+        <IconCards width={13.5} height={13.5} className="shrink-0 text-ink-4" />
         <span className="tabular rounded-full bg-active px-1.5 py-px text-[11px] font-medium text-ink-3">{items.length}</span>
         <span className="flex-1" />
         {!readOnly && (
-          <>
-            <Button size="sm" variant="ghost" icon={<IconDocPlus width={13} height={13} />} onClick={onNewDoc}>
-              新建子文档
-            </Button>
-            <Button size="sm" variant="ghost" icon={<IconTable width={13} height={13} />} onClick={onNewTable}>
-              新建子表格
-            </Button>
-          </>
+          <div className="flex items-center gap-0.5">
+            <IconButton size="sm" label="新建子文档" onClick={onNewDoc}>
+              <IconDocPlus width={14} height={14} />
+            </IconButton>
+            <IconButton size="sm" label="新建子表格" onClick={onNewTable}>
+              <IconTable width={14} height={14} />
+            </IconButton>
+          </div>
         )}
       </div>
       {useVirtual ? (
@@ -1281,11 +1328,27 @@ function SubpagesSection({
 
 function SaveState({ status, label }: { status: Status; label: string }) {
   const tone =
-    status === 'saved' ? 'bg-success' : status === 'conflict' || status === 'error' ? 'bg-danger' : status === 'saving' ? 'bg-accent animate-pulse' : 'bg-warning'
+    status === 'saved'
+      ? 'bg-success/80'
+      : status === 'conflict' || status === 'error'
+        ? 'bg-danger'
+        : status === 'saving'
+          ? 'bg-accent animate-pulse'
+          : 'bg-warning'
+  const showAlertLabel = status === 'error' || status === 'conflict'
   return (
-    <span className="ml-2 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={label}>
+    <span
+      className={cn(
+        'ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] whitespace-nowrap',
+        showAlertLabel ? 'bg-[color-mix(in_oklab,var(--danger)_12%,transparent)] font-medium text-danger' : 'text-ink-4',
+      )}
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+      title={label}
+    >
       <span className={cn('size-1.5 rounded-full transition-colors duration-(--dur-base)', tone)} />
-      <span className="@max-xl:hidden">{label}</span>
+      {showAlertLabel && <span>{status === 'conflict' ? '冲突' : '重试中'}</span>}
     </span>
   )
 }
@@ -1417,10 +1480,7 @@ function countWords(md: string) {
 function DocStats({ markdown, headingCount, updatedAt }: { markdown: string; headingCount: number; updatedAt: number }) {
   const { words, chars } = useMemo(() => countWords(markdown), [markdown])
   const minutes = Math.max(1, Math.round(words / 400))
-  const updatedLabel =
-    updatedAt > 0
-      ? `更新于 ${new Date(updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}`
-      : ''
+  const updatedLabel = updatedAt > 0 ? formatTime(updatedAt) : ''
   return (
     <footer
       aria-label="文档统计信息"
@@ -1430,12 +1490,12 @@ function DocStats({ markdown, headingCount, updatedAt }: { markdown: string; hea
         title={[`${words.toLocaleString()} 字`, `${chars.toLocaleString()} 字符`, headingCount ? `${headingCount} 节` : '', updatedLabel]
           .filter(Boolean)
           .join(' · ')}
-        className="tabular group/stats pointer-events-auto inline-flex items-center gap-2 rounded-full border border-line-subtle bg-[color-mix(in_oklab,var(--bg-surface)_86%,transparent)] px-3 py-1 text-[11px] whitespace-nowrap text-ink-4 shadow-2xs backdrop-blur-md transition-[opacity,border-color,color,box-shadow] duration-(--dur-fast) opacity-72 hover:border-line hover:text-ink-2 hover:opacity-100 hover:shadow-card"
+        className="tabular group/stats pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-(--glass-border,var(--border-subtle)) bg-(--glass-bg,color-mix(in_oklab,var(--bg-surface)_80%,transparent)) px-2.5 py-1 text-[11px] whitespace-nowrap text-ink-4 shadow-2xs backdrop-blur-xl transition-[opacity,border-color,color,box-shadow] duration-(--dur-fast) opacity-65 hover:border-line hover:text-ink-2 hover:opacity-100 hover:shadow-card"
       >
         <span>{words.toLocaleString()} 字</span>
         <span className="text-line-strong">·</span>
-        <span>约 {minutes} 分钟</span>
-        <span className="hidden items-center gap-2 group-hover/stats:inline-flex">
+        <span>{minutes}m</span>
+        <span className="hidden items-center gap-1.5 group-hover/stats:inline-flex">
           <span className="text-line-strong">·</span>
           <span>{chars.toLocaleString()} 字符</span>
           {headingCount > 0 && (
@@ -1447,7 +1507,10 @@ function DocStats({ markdown, headingCount, updatedAt }: { markdown: string; hea
           {updatedLabel && (
             <>
               <span className="text-line-strong @max-2xl:hidden">·</span>
-              <span className="@max-2xl:hidden">{updatedLabel}</span>
+              <span className="inline-flex items-center gap-1 @max-2xl:hidden">
+                <IconClock width={10.5} height={10.5} />
+                <span>{updatedLabel}</span>
+              </span>
             </>
           )}
         </span>

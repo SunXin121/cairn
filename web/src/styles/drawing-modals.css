@@ -1,10 +1,12 @@
-/* ---------- drawing modals ---------- */
+/* ---------- drawing modals (frosted glass HUD & status capsules) ---------- */
 .ink-editor.readonly .ink-drawing-empty {
   display: none;
 }
+
 .drawio-modal {
   background: var(--c-bg);
 }
+
 .drawio-frame {
   flex: 1;
   width: 100%;
@@ -12,21 +14,42 @@
   padding-top: var(--safe-t);
   padding-bottom: var(--safe-b);
 }
-.drawio-close {
+
+.drawio-close-pill {
   position: absolute;
   top: calc(12px + var(--safe-t));
-  right: 12px;
+  right: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--glass-border, var(--border-default));
+  border-radius: 11px;
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-overlay) 84%, transparent));
+  backdrop-filter: var(--glass-blur, blur(18px) saturate(180%));
+  box-shadow: inset 0 1px 0 var(--glass-highlight, rgba(255, 255, 255, 0.14)), var(--shadow-float, var(--shadow-pop));
+  animation: qj-pop 150ms var(--ease-spring, var(--ease-out));
 }
-.drawio-saving {
+
+.drawio-saving-pill {
   position: absolute;
   top: calc(12px + var(--safe-t));
   left: 50%;
+  z-index: 10;
   transform: translateX(-50%);
-  padding: 4px 12px;
-  border-radius: 12px;
-  background: var(--c-toast-bg);
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--glass-border, var(--border-default));
+  border-radius: 999px;
+  background: var(--glass-bg-strong, color-mix(in oklab, var(--bg-overlay) 88%, transparent));
+  backdrop-filter: var(--glass-blur, blur(18px) saturate(180%));
+  color: var(--c-text);
   font-size: 12px;
+  font-weight: 500;
+  box-shadow: inset 0 1px 0 var(--glass-highlight, rgba(255, 255, 255, 0.14)), var(--shadow-float, var(--shadow-pop));
 }
 
 @media (max-width: 767px) {

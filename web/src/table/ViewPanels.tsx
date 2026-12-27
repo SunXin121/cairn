@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { openMenu, openPopover } from '../components/dialog'
-import { IconClose, IconEdit, IconPlus, IconSearch } from '../components/icons'
+import { IconClose, IconEdit, IconPlus, IconSearch, IconTrash } from '../components/icons'
+import { Button, IconButton, Segmented, Select, Switch } from '../components/ui'
 import { DateField } from './DatePicker'
 import { ChoicePicker, Tags } from './editors'
 import {
@@ -28,11 +29,11 @@ import {
 } from './engine'
 import { openFieldEditor } from './FieldEditor'
 import { compileFilter, compileFormula, FORMULA_FUNCTIONS, toDisplayExpr, toStoredExpr } from './formula'
-import { FieldTypeIcon } from './icons'
+import { FieldTypeIcon, IconGrip } from './icons'
 import { orderIds, useTable, type TableModel } from './model'
-import { baseField, fieldTypeLabel, isComputed, newId, type Field, type FilterCond, type SortRule, type SummaryKind, type View } from './types'
+import { baseField, fieldTypeLabel, newId, type Field, type FilterCond, type SortRule, type SummaryKind, type View } from './types'
 
-/** select value standing for "use an expression" */
+/** Select value standing for "use an expression" */
 const EXPR = '__expr'
 
 function useView(model: TableModel, viewId: string): [View | undefined, Field[]] {
@@ -41,15 +42,20 @@ function useView(model: TableModel, viewId: string): [View | undefined, Field[]]
   return [v, t.fields]
 }
 
-function FieldSelect({ fields, value, onChange }: { fields: Field[]; value: string; onChange: (id: string) => void }) {
+function FieldSelect({ fields, value, onChange, label = '选择字段' }: { fields: Field[]; value: string; onChange: (id: string) => void; label?: string }) {
   return (
-    <select className="bt-input sm" value={value} onChange={(e) => onChange(e.target.value)}>
-      {fields.map((f) => (
-        <option key={f.id} value={f.id}>
-          {f.name}
-        </option>
-      ))}
-    </select>
+    <Select
+      size="sm"
+      className="bt-cond-field"
+      aria-label={label}
+      value={value}
+      options={fields.map((f) => ({
+        value: f.id,
+        label: f.name,
+        icon: <FieldTypeIcon type={f.type} size={13} />,
+      }))}
+      onChange={onChange}
+    />
   )
 }
 
@@ -65,25 +71,31 @@ export function FilterPanel({ model, viewId }: { model: TableModel; viewId: stri
   return (
     <div className="bt-panel">
       <div className="bt-panel-title">
-        <span>筛选条件</span>
+        <span>筛选</span>
         <span className="spacer" />
         {filter.conds.length > 0 && (
-          <button className="btn ghost sm" onClick={() => set([])}>
-            清空全部
-          </button>
+          <IconButton size="sm" label="清空全部筛选" variant="danger-ghost" onClick={() => set([])}>
+            <IconTrash width={13.5} height={13.5} />
+          </IconButton>
         )}
       </div>
-      {filter.conds.length === 0 && <div className="bt-panel-empty">设置筛选条件后，当前视图仅展示满足条件的记录</div>}
+      {filter.conds.length === 0 && <div className="bt-panel-empty">暂无筛选规则</div>}
       {filter.conds.map((c, i) => {
         const conj = (
           <span className="bt-cond-conj">
             {i === 0 ? (
               '满足'
             ) : i === 1 ? (
-              <select className="bt-input sm" value={filter.conj} onChange={(e) => set(filter.conds, e.target.value as 'and' | 'or')}>
-                <option value="and">且</option>
-                <option value="or">或</option>
-              </select>
+              <Select<'and' | 'or'>
+                size="sm"
+                aria-label="条件逻辑关系"
+                value={filter.conj}
+                options={[
+                  { value: 'and', label: '且' },
+                  { value: 'or', label: '或' },
+                ]}
+                onChange={(v) => set(filter.conds, v)}
+              />
             ) : filter.conj === 'and' ? (
               '且'
             ) : (
@@ -92,9 +104,9 @@ export function FilterPanel({ model, viewId }: { model: TableModel; viewId: stri
           </span>
         )
         const remove = (
-          <button className="icon-btn sm" title="删除条件" aria-label="删除条件" onClick={() => set(filter.conds.filter((_, j) => j !== i))}>
-            <IconClose width={14} height={14} />
-          </button>
+          <IconButton size="sm" label="删除筛选条件" onClick={() => set(filter.conds.filter((_, j) => j !== i))}>
+            <IconClose width={13.5} height={13.5} />
+          </IconButton>
         )
         if (c.op === 'expr') return <ExprCond key={c.id} model={model} value={c.value ?? ''} conj={conj} remove={remove} onChange={(value) => update(i, { value })} />
         const f0 = fields.find((x) => x.id === c.field)
@@ -112,31 +124,39 @@ export function FilterPanel({ model, viewId }: { model: TableModel; viewId: stri
                 update(i, { field: id, op: filterOps(nf.type)[0].op, value: defaultCondValue(nf.type) })
               }}
             />
-            <select className="bt-input sm bt-cond-op" value={c.op} onChange={(e) => update(i, { op: e.target.value as FilterCond['op'] })}>
-              {ops.map((o) => (
-                <option key={o.op} value={o.op}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            <Select<FilterCond['op']>
+              size="sm"
+              className="bt-cond-op"
+              aria-label="筛选运算符"
+              value={c.op}
+              options={ops.map((o) => ({ value: o.op, label: o.label }))}
+              onChange={(v) => update(i, { op: v })}
+            />
             {f && !op?.unary ? <CondValue field={f} value={c.value} onChange={(value) => update(i, { value })} /> : <span className="bt-cond-value" />}
             {remove}
           </div>
         )
       })}
       <div className="bt-panel-actions">
-        <button
-          className="btn ghost sm"
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<IconPlus width={13.5} height={13.5} />}
           onClick={() => {
             const f = fields[0]
             set([...filter.conds, { id: newId(), field: f.id, op: filterOps(f.type)[0].op, value: defaultCondValue(f.type) }])
           }}
         >
-          <IconPlus width={14} height={14} /> 添加筛选条件
-        </button>
-        <button className="btn ghost sm" onClick={() => set([...filter.conds, { id: newId(), field: '', op: 'expr', value: '' }])}>
-          <IconPlus width={14} height={14} /> 公式条件
-        </button>
+          筛选条件
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<IconPlus width={13.5} height={13.5} />}
+          onClick={() => set([...filter.conds, { id: newId(), field: '', op: 'expr', value: '' }])}
+        >
+          公式条件
+        </Button>
       </div>
     </div>
   )
@@ -194,7 +214,7 @@ export function ExprInput({
     if ('test' in evalRes) {
       let n = 0
       for (const r of t.records) if (evalRes.test(r)) n++
-      return `符合 ${n} 条记录`
+      return `匹配 ${n} 条`
     }
     const f = exprField(t, evalStored)
     if (!f) return null
@@ -208,7 +228,7 @@ export function ExprInput({
     const seen = new Set<string>()
     for (const r of t.records) seen.add(displayText(f, cellValue(r, f)))
     seen.delete('')
-    return `得到 ${seen.size} 个不同的值`
+    return `${seen.size} 组结果`
   }, [res, t, stored, evalStored, mode, sample])
   const change = (v: string) => {
     setText(v)
@@ -242,8 +262,9 @@ export function ExprInput({
         {trailing}
       </div>
       <div className="bt-expr-bar">
-        <button
-          className="btn ghost sm"
+        <Button
+          size="sm"
+          variant="ghost"
           onClick={(e) =>
             openMenu(
               e.currentTarget,
@@ -252,14 +273,15 @@ export function ExprInput({
             )
           }
         >
-          {'{ }'} 插入字段
-        </button>
-        <button
-          className="btn ghost sm"
+          {'{ }'} 字段
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
           onClick={(e) => openPopover(e.currentTarget, (close) => <FormulaHelp onPick={(name) => (close(), insert(name + '()', 1))} formula={mode === 'value'} />, { width: 380, align: 'left' })}
         >
-          ƒ 函数与语法
-        </button>
+          ƒ 函数
+        </Button>
         {extra}
         <span className="spacer" />
         {res && !res.ok ? <span className="bt-expr-error">{res.error}</span> : status ? <span className="bt-expr-ok">{status}</span> : null}
@@ -273,27 +295,19 @@ export function FormulaHelp({ onPick, formula }: { onPick: (name: string) => voi
   return (
     <div className="bt-formula-help">
       <div className="bt-formula-syntax">
-        {formula && <div>公式对每条记录计算一次，结果可以是数字、文本、日期或真假值（显示为复选框）。</div>}
         <div>
-          字段写作 <code>{'{字段名}'}</code>，文本用引号 <code>"文本"</code>
+          字段写作 <code>{'{字段名}'}</code>，文本使用 <code>"引号"</code>，比较 <code>= != &gt; &gt;= &lt; &lt;=</code>，逻辑 <code>AND OR NOT</code>
         </div>
-        <div>
-          比较 <code>= != &gt; &gt;= &lt; &lt;=</code>，逻辑 <code>AND OR NOT</code>（或 <code>&amp;&amp; || !</code>），括号分组
-        </div>
-        <div>
-          运算 <code>+ - * / %</code>，<code>&amp;</code> 拼接文本；日期 ± 数字按天计算，日期 − 日期得到天数
-        </div>
-        <div>单选取选项名；多选与某个值比较时，包含该选项即为相等；文本比较不区分大小写</div>
         <div>
           示例：
-          {formula ? <code>{'IF({截止日期} < TODAY(), "已逾期", DAYS({截止日期}, TODAY()) & " 天后到期")'}</code> : <code>{'{截止日期} < TODAY() AND {状态} != "已完成"'}</code>}
+          {formula ? <code>{'IF({截止日期} < TODAY(), "已逾期", DAYS({截止日期}, TODAY()) & " 天")'}</code> : <code>{'{截止日期} < TODAY() AND {状态} != "已完成"'}</code>}
         </div>
       </div>
       {groups.map((g) => (
         <div key={g} className="bt-formula-group">
           <div className="bt-formula-group-title">{g}</div>
           {FORMULA_FUNCTIONS.filter((f) => f.group === g).map((f) => (
-            <button key={f.name} className="bt-formula-fn" onClick={() => onPick(f.name)}>
+            <button key={f.name} type="button" className="bt-formula-fn" onClick={() => onPick(f.name)}>
               <code>{f.sig}</code>
               <span>{f.desc}</span>
             </button>
@@ -309,10 +323,17 @@ function CondValue({ field, value, onChange }: { field: Field; value: any; onCha
   switch (field.type) {
     case 'checkbox':
       return (
-        <select className="bt-input sm bt-cond-value" value={value ? '1' : '0'} onChange={(e) => onChange(e.target.value === '1')}>
-          <option value="1">已勾选</option>
-          <option value="0">未勾选</option>
-        </select>
+        <Select<'1' | '0'>
+          size="sm"
+          className="bt-cond-value"
+          aria-label="勾选状态"
+          value={value ? '1' : '0'}
+          options={[
+            { value: '1', label: '已勾选' },
+            { value: '0', label: '未勾选' },
+          ]}
+          onChange={(v) => onChange(v === '1')}
+        />
       )
     case 'select':
     case 'multiselect': {
@@ -320,12 +341,13 @@ function CondValue({ field, value, onChange }: { field: Field; value: any; onCha
       return (
         <button
           ref={ref}
+          type="button"
           className="bt-input sm bt-cond-value bt-choice-field"
           onClick={() =>
-            openPopover(ref.current!, (close) => <PickerState field={pseudo} initial={Array.isArray(value) ? value : []} onChange={onChange} onDone={close} />, { width: 260 })
+            openPopover(ref.current!, (close) => <PickerState field={pseudo} initial={Array.isArray(value) ? value : []} onChange={onChange} onDone={close} />, { width: 268 })
           }
         >
-          {Array.isArray(value) && value.length ? <Tags field={pseudo} value={value} /> : <span className="muted">选择选项</span>}
+          {Array.isArray(value) && value.length ? <Tags field={pseudo} value={value} /> : <span className="muted">选择选项…</span>}
         </button>
       )
     }
@@ -335,14 +357,16 @@ function CondValue({ field, value, onChange }: { field: Field; value: any; onCha
       const preset = DATE_PRESETS.some((p) => p.value === value)
       return (
         <span className="bt-cond-value bt-cond-date">
-          <select className="bt-input sm" value={preset ? value : 'exact'} onChange={(e) => onChange(e.target.value === 'exact' ? '' : e.target.value)}>
-            {DATE_PRESETS.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-            <option value="exact">具体日期</option>
-          </select>
+          <Select
+            size="sm"
+            aria-label="日期筛选范围"
+            value={preset ? String(value) : 'exact'}
+            options={[
+              ...DATE_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+              { value: 'exact', label: '具体日期' },
+            ]}
+            onChange={(v) => onChange(v === 'exact' ? '' : v)}
+          />
           {!preset && <DateField small value={typeof value === 'string' && value ? value : undefined} onChange={(v) => onChange(v ?? '')} placeholder="选择日期" />}
         </span>
       )
@@ -353,7 +377,7 @@ function CondValue({ field, value, onChange }: { field: Field; value: any; onCha
           className="bt-input sm bt-cond-value"
           value={value ?? ''}
           inputMode={field.type === 'number' || field.type === 'autonumber' ? 'decimal' : undefined}
-          placeholder="输入值"
+          placeholder="输入值…"
           onChange={(e) => onChange(e.target.value)}
         />
       )
@@ -394,15 +418,22 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
   const unused = fields.filter((f) => !rules.some((r) => r.expr === undefined && r.field === f.id) && (kind === 'sorts' || f.type !== 'attachment'))
   const max = kind === 'groups' ? 3 : 5
   const order = (r: SortRule, i: number) => (
-    <select className="bt-input sm" value={r.desc ? '1' : '0'} onChange={(e) => update(i, { desc: e.target.value === '1' })}>
-      <option value="0">升序 A → Z</option>
-      <option value="1">降序 Z → A</option>
-    </select>
+    <Select<'0' | '1'>
+      size="sm"
+      className="w-[116px] shrink-0"
+      aria-label="排序方向"
+      value={r.desc ? '1' : '0'}
+      options={[
+        { value: '0', label: '升序 A → Z' },
+        { value: '1', label: '降序 Z → A' },
+      ]}
+      onChange={(v) => update(i, { desc: v === '1' })}
+    />
   )
   const remove = (i: number) => (
-    <button className="icon-btn sm" title="删除" aria-label="删除" onClick={() => set(rules.filter((_, j) => j !== i))}>
-      <IconClose width={14} height={14} />
-    </button>
+    <IconButton size="sm" label="删除规则" onClick={() => set(rules.filter((_, j) => j !== i))}>
+      <IconClose width={13.5} height={13.5} />
+    </IconButton>
   )
   const collapseAll = () => {
     const t = model.data
@@ -415,25 +446,25 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
   return (
     <div className="bt-panel">
       <div className="bt-panel-title">
-        <span>{kind === 'sorts' ? '排序规则' : '分组设置'}</span>
+        <span>{kind === 'sorts' ? '排序' : '分组'}</span>
         <span className="spacer" />
         {kind === 'groups' && rules.length > 0 && (
           <>
-            <button className="btn ghost sm" onClick={() => model.updateView(viewId, { collapsed: [] })}>
-              全部展开
-            </button>
-            <button className="btn ghost sm" onClick={collapseAll}>
-              全部折叠
-            </button>
+            <Button size="sm" variant="ghost" onClick={() => model.updateView(viewId, { collapsed: [] })}>
+              展开
+            </Button>
+            <Button size="sm" variant="ghost" onClick={collapseAll}>
+              折叠
+            </Button>
           </>
         )}
         {rules.length > 0 && (
-          <button className="btn ghost sm" onClick={() => set([])}>
-            清空
-          </button>
+          <IconButton size="sm" label="清空全部" variant="danger-ghost" onClick={() => set([])}>
+            <IconTrash width={13.5} height={13.5} />
+          </IconButton>
         )}
       </div>
-      {rules.length === 0 && <div className="bt-panel-empty">{kind === 'sorts' ? '按字段或表达式对记录自动排序' : '按字段或表达式将记录分组展示，最多支持 3 级分组'}</div>}
+      {rules.length === 0 && <div className="bt-panel-empty">{kind === 'sorts' ? '暂无排序规则' : '暂无分组规则（最多 3 级）'}</div>}
       {rules.map((r, i) =>
         r.expr !== undefined ? (
           <ExprInput key={r.id ?? 'e' + i} model={model} value={r.expr} mode="value" trailing={remove(i)} extra={order(r, i)} onChange={(expr) => update(i, { expr })} />
@@ -456,7 +487,7 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
           >
             {rules.length > 1 && (
               <span className="bt-drag-handle" title="拖拽调整优先级">
-                ⠿
+                <IconGrip width={13} height={13} />
               </span>
             )}
             <FieldSelect fields={fields.filter((f) => f.id === r.field || unused.includes(f))} value={r.field} onChange={(id) => update(i, { field: id })} />
@@ -468,30 +499,32 @@ function RulesPanel({ model, viewId, kind }: { model: TableModel; viewId: string
       {rules.length < max && (
         <div className="bt-panel-actions">
           {unused.length > 0 && (
-            <button
-              className="btn ghost sm"
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconPlus width={13.5} height={13.5} />}
               onClick={() => {
                 const pick = kind === 'groups' ? (unused.find((f) => f.type === 'select') ?? unused.find((f) => f.type === 'checkbox' || f.type === 'multiselect') ?? unused[0]) : unused[0]
                 set([...rules, { field: pick.id }])
               }}
             >
-              <IconPlus width={14} height={14} /> {kind === 'sorts' ? '添加排序字段' : '添加分组字段'}
-            </button>
+              {kind === 'sorts' ? '排序字段' : '分组字段'}
+            </Button>
           )}
-          <button className="btn ghost sm" onClick={() => set([...rules, { field: '', expr: '', id: newId() }])}>
-            <IconPlus width={14} height={14} /> 按表达式
-          </button>
+          <Button size="sm" variant="ghost" icon={<IconPlus width={13.5} height={13.5} />} onClick={() => set([...rules, { field: '', expr: '', id: newId() }])}>
+            表达式
+          </Button>
         </div>
       )}
       {kind === 'groups' && rules.length > 0 && (
-        <label className="bt-check-row">
-          <input
-            type="checkbox"
+        <div className="bt-check-row">
+          <span>分组标题行显示汇总</span>
+          <Switch
+            label="分组标题行显示汇总"
             checked={!view.config.hideGroupSummary}
-            onChange={(e) => model.updateView(viewId, { hideGroupSummary: !e.target.checked || undefined })}
-          />{' '}
-          在分组标题行显示各列汇总小计
-        </label>
+            onChange={(on) => model.updateView(viewId, { hideGroupSummary: !on || undefined })}
+          />
+        </div>
       )}
     </div>
   )
@@ -509,42 +542,35 @@ export function KanbanPanel({ model, viewId }: { model: TableModel; viewId: stri
   const isExpr = view.config.kanbanExpr !== undefined
   return (
     <div className="bt-panel">
-      <div className="bt-panel-title">看板分组依据</div>
-      <select
-        className="bt-input sm"
+      <div className="bt-panel-title">分组依据</div>
+      <Select
+        size="sm"
+        aria-label="看板分组字段"
+        placeholder="选择分组字段…"
         value={isExpr ? EXPR : (cur?.id ?? '')}
-        onChange={(e) => model.updateView(viewId, e.target.value === EXPR ? { kanbanExpr: '' } : { kanbanField: e.target.value, kanbanExpr: undefined })}
-      >
-        {!cur && !isExpr && <option value="">选择分组字段…</option>}
-        {options.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}（{fieldTypeLabel(f.type)}）
-          </option>
-        ))}
-        <option value={EXPR}>按表达式分组…</option>
-      </select>
+        options={[
+          ...options.map((f) => ({
+            value: f.id,
+            label: f.name,
+            description: fieldTypeLabel(f.type),
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+          { value: EXPR, label: '按表达式分组…' },
+        ]}
+        onChange={(v) => model.updateView(viewId, v === EXPR ? { kanbanExpr: '' } : { kanbanField: v, kanbanExpr: undefined })}
+      />
       {isExpr && <ExprInput key={viewId} model={model} value={view.config.kanbanExpr ?? ''} mode="value" onChange={(kanbanExpr) => model.updateView(viewId, { kanbanExpr })} />}
-      <div className="bt-panel-empty">
-        {isExpr
-          ? '每个不同的计算结果一列；结果由表达式自动计算，卡片不能拖到其他列'
-          : !cur
-            ? '可按除附件、自动编号外的任意字段分组'
-            : cur.type === 'select' || cur.type === 'multiselect'
-              ? cur.type === 'multiselect'
-                ? '每个选项一列，有多个选项的记录会出现在多列中'
-                : '每个选项一列，拖动卡片即可修改选项'
-              : cur.type === 'checkbox'
-                ? '分为「未勾选」「已勾选」两列'
-                : isComputed(cur.type)
-                  ? '每个日期一列；该字段自动生成，卡片不能拖到其他列'
-                  : '每个不同的值一列，拖动卡片会把值改成目标列的值'}
-      </div>
       {cur?.type !== 'checkbox' && (
-        <label className="bt-check-row">
-          <input type="checkbox" checked={!view.config.hideEmptyColumn} onChange={(e) => model.updateView(viewId, { hideEmptyColumn: !e.target.checked || undefined })} /> 显示「未分组」列
-        </label>
+        <div className="bt-check-row">
+          <span>显示「未分组」列</span>
+          <Switch
+            label="显示未分组列"
+            checked={!view.config.hideEmptyColumn}
+            onChange={(on) => model.updateView(viewId, { hideEmptyColumn: !on || undefined })}
+          />
+        </div>
       )}
-      <div className="bt-panel-title">列顶部统计</div>
+      <div className="bt-panel-title pt-1">列顶部统计</div>
       <KanbanSummaryControls model={model} viewId={viewId} />
     </div>
   )
@@ -561,51 +587,43 @@ export function KanbanSummaryControls({ model, viewId }: { model: TableModel; vi
   const sumKind = sumField && ks?.kind && kinds.some((k) => k.kind === ks.kind) ? ks.kind : sumField ? defaultSummaryKind(sumField) : 'none'
 
   return (
-    <>
-      <div className="bt-cond">
-        <select
-          className="bt-input sm"
-          aria-label="统计字段"
-          value={sumField?.id ?? ''}
-          onChange={(e) => {
-            const id = e.target.value
-            if (!id) {
-              model.updateView(viewId, { kanbanSummary: undefined })
-              return
-            }
-            const nf = fields.find((x) => x.id === id)
-            if (!nf) return
-            const nfKinds = summaryKinds(nf).filter((k) => k.kind !== 'none' && k.kind !== 'count')
-            const nextKind = ks?.kind && nfKinds.some((k) => k.kind === ks.kind) ? ks.kind : defaultSummaryKind(nf)
-            model.updateView(viewId, { kanbanSummary: { field: nf.id, kind: nextKind } })
-          }}
-        >
-          <option value="">仅显示记录数（默认）</option>
-          {fields.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}（{fieldTypeLabel(f.type)}）
-            </option>
-          ))}
-        </select>
-        {sumField && kinds.length > 0 && (
-          <select
-            className="bt-input sm bt-kanban-sum-kind"
-            aria-label="统计方式"
-            value={sumKind}
-            onChange={(e) => model.updateView(viewId, { kanbanSummary: { field: sumField.id, kind: e.target.value as SummaryKind } })}
-          >
-            {kinds.map((k) => (
-              <option key={k.kind} value={k.kind}>
-                {k.label}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-      <div className="bt-panel-empty">
-        {sumField ? `每列顶部除卡片数外，同步展示「${sumField.name}」的统计值；也可点击列头的数字徽章快速切换` : '选择字段后，可在每列顶部汇总金额、工时、进度或完成占比'}
-      </div>
-    </>
+    <div className="bt-cond">
+      <Select
+        size="sm"
+        className="min-w-0 flex-1"
+        aria-label="统计字段"
+        value={sumField?.id ?? ''}
+        options={[
+          { value: '', label: '仅记录数' },
+          ...fields.map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+        ]}
+        onChange={(id) => {
+          if (!id) {
+            model.updateView(viewId, { kanbanSummary: undefined })
+            return
+          }
+          const nf = fields.find((x) => x.id === id)
+          if (!nf) return
+          const nfKinds = summaryKinds(nf).filter((k) => k.kind !== 'none' && k.kind !== 'count')
+          const nextKind = ks?.kind && nfKinds.some((k) => k.kind === ks.kind) ? ks.kind : defaultSummaryKind(nf)
+          model.updateView(viewId, { kanbanSummary: { field: nf.id, kind: nextKind } })
+        }}
+      />
+      {sumField && kinds.length > 0 && (
+        <Select<SummaryKind>
+          size="sm"
+          className="w-[106px] shrink-0"
+          aria-label="统计方式"
+          value={sumKind}
+          options={kinds.map((k) => ({ value: k.kind, label: k.label }))}
+          onChange={(v) => model.updateView(viewId, { kanbanSummary: { field: sumField.id, kind: v } })}
+        />
+      )}
+    </div>
   )
 }
 
@@ -632,23 +650,23 @@ export function FieldsPanel({ model, viewId, readOnly }: { model: TableModel; vi
   return (
     <div className="bt-panel">
       <div className="bt-panel-title">
-        <span>字段配置</span>
+        <span>字段显示</span>
         <span className="spacer" />
-        <button className="btn ghost sm" onClick={() => setHidden(new Set())}>
-          全部显示
-        </button>
-        <button className="btn ghost sm" onClick={() => setHidden(new Set(fields.slice(1).map((f) => f.id)))}>
-          仅主字段
-        </button>
+        <Button size="sm" variant="ghost" onClick={() => setHidden(new Set())}>
+          全显
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setHidden(new Set(fields.slice(1).map((f) => f.id)))}>
+          仅主列
+        </Button>
       </div>
       {fields.length > 5 && (
         <div className="bt-field-search">
           <IconSearch width={13} height={13} />
           <input value={q} placeholder="搜索字段…" onChange={(e) => setQ(e.target.value)} />
           {q && (
-            <button className="icon-btn sm" onClick={() => setQ('')} aria-label="清除">
+            <IconButton size="sm" label="清除搜索" onClick={() => setQ('')}>
               <IconClose width={12} height={12} />
-            </button>
+            </IconButton>
           )}
         </div>
       )}
@@ -672,43 +690,46 @@ export function FieldsPanel({ model, viewId, readOnly }: { model: TableModel; vi
                 setDrag(null)
               }}
             >
-              <span className="bt-drag-handle">{!isPrimary && !needle ? '⠿' : ''}</span>
+              <span className="bt-drag-handle">{!isPrimary && !needle ? <IconGrip width={13} height={13} /> : null}</span>
               <FieldTypeIcon type={f.type} size={14} className="bt-field-icon" />
               <span className="ellipsis bt-field-name">{f.name}</span>
-              <span className="bt-field-type">{isPrimary ? '主字段' : fieldTypeLabel(f.type)}</span>
+              <span className="bt-field-type">{isPrimary ? '主列' : fieldTypeLabel(f.type)}</span>
               {!readOnly && (
-                <button className="icon-btn sm" title="编辑字段" aria-label="编辑字段" onClick={(e) => openFieldEditor(e.currentTarget, model, { field: f })}>
+                <IconButton size="sm" label={`编辑字段 ${f.name}`} onClick={(e) => openFieldEditor(e.currentTarget, model, { field: f })}>
                   <IconEdit width={13} height={13} />
-                </button>
+                </IconButton>
               )}
-              <label className="switch bt-switch" title={isPrimary ? '主字段不能隐藏' : hidden.has(f.id) ? '显示' : '隐藏'}>
-                <input
-                  type="checkbox"
-                  disabled={isPrimary}
-                  checked={isPrimary || !hidden.has(f.id)}
-                  onChange={(e) => {
-                    const h = new Set(hidden)
-                    e.target.checked ? h.delete(f.id) : h.add(f.id)
-                    setHidden(h)
-                  }}
-                />
-                <span />
-              </label>
+              <Switch
+                label={isPrimary ? '主字段固定显示' : `${hidden.has(f.id) ? '显示' : '隐藏'} ${f.name}`}
+                disabled={isPrimary}
+                checked={isPrimary || !hidden.has(f.id)}
+                onChange={(on) => {
+                  const h = new Set(hidden)
+                  on ? h.delete(f.id) : h.add(f.id)
+                  setHidden(h)
+                }}
+              />
             </div>
           )
         })}
-        {!filteredFields.length && <div className="bt-panel-empty">没有匹配的字段</div>}
+        {!filteredFields.length && <div className="bt-panel-empty">无匹配字段</div>}
       </div>
       {!readOnly && (
-        <button className="btn ghost sm bt-panel-add" onClick={(e) => openFieldEditor(e.currentTarget, model, { viewId, after: fields.at(-1)?.id })}>
-          <IconPlus width={14} height={14} /> 新建字段
-        </button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="bt-panel-add"
+          icon={<IconPlus width={13.5} height={13.5} />}
+          onClick={(e) => openFieldEditor(e.currentTarget, model, { viewId, after: fields.at(-1)?.id })}
+        >
+          新建字段
+        </Button>
       )}
     </div>
   )
 }
 
-// ---------- gallery / calendar ----------
+// ---------- gallery / calendar / gantt ----------
 
 export function GalleryPanel({ model, viewId }: { model: TableModel; viewId: string }) {
   const [view, fields] = useView(model, viewId)
@@ -717,22 +738,32 @@ export function GalleryPanel({ model, viewId }: { model: TableModel; viewId: str
   const cur = coverField(model.data, view)
   return (
     <div className="bt-panel">
-      <div className="bt-panel-title">画册封面</div>
-      <select className="bt-input sm" value={cur?.id ?? ''} onChange={(e) => model.updateView(viewId, { coverField: e.target.value })}>
-        <option value="">不显示封面</option>
-        {files.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}
-          </option>
-        ))}
-      </select>
-      {!files.length && <div className="bt-panel-empty">添加一个附件字段后，可将其中的图片作为卡片封面展示</div>}
+      <div className="bt-panel-title">封面字段</div>
+      <Select
+        size="sm"
+        aria-label="画册封面字段"
+        value={cur?.id ?? ''}
+        options={[
+          { value: '', label: '不显示封面' },
+          ...files.map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+        ]}
+        onChange={(v) => model.updateView(viewId, { coverField: v })}
+      />
+      {!files.length && <div className="bt-panel-empty">无附件字段可用作封面</div>}
       {cur && (
-        <label className="bt-check-row">
-          <input type="checkbox" checked={view.config.coverFit === 'contain'} onChange={(e) => model.updateView(viewId, { coverFit: e.target.checked ? 'contain' : undefined })} /> 完整适应图片（不裁剪）
-        </label>
+        <div className="bt-check-row">
+          <span>完整适应图片（不裁剪）</span>
+          <Switch
+            label="完整适应图片"
+            checked={view.config.coverFit === 'contain'}
+            onChange={(on) => model.updateView(viewId, { coverFit: on ? 'contain' : undefined })}
+          />
+        </div>
       )}
-      <div className="bt-panel-empty">卡片展示的其他字段可在「字段配置」中开关</div>
     </div>
   )
 }
@@ -746,31 +777,38 @@ export function CalendarPanel({ model, viewId, gantt }: { model: TableModel; vie
   return (
     <div className="bt-panel">
       <div className="bt-panel-title">开始日期</div>
-      <select className="bt-input sm" value={cur?.id ?? ''} onChange={(e) => model.updateView(viewId, { dateField: e.target.value })}>
-        {!cur && <option value="">选择日期字段…</option>}
-        {options.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}（{fieldTypeLabel(f.type)}）
-          </option>
-        ))}
-      </select>
+      <Select
+        size="sm"
+        aria-label="开始日期字段"
+        placeholder="选择日期字段…"
+        value={cur?.id ?? ''}
+        options={options.map((f) => ({
+          value: f.id,
+          label: f.name,
+          description: fieldTypeLabel(f.type),
+          icon: <FieldTypeIcon type={f.type} size={13} />,
+        }))}
+        onChange={(v) => model.updateView(viewId, { dateField: v })}
+      />
       <div className="bt-panel-title">结束日期</div>
-      <select className="bt-input sm" value={end?.id ?? ''} onChange={(e) => model.updateView(viewId, { endField: e.target.value || undefined })}>
-        <option value="">{gantt ? '无（每条记录占一天）' : '无（仅显示在开始日）'}</option>
-        {options
-          .filter((f) => f.id !== cur?.id)
-          .map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}
-            </option>
-          ))}
-      </select>
+      <Select
+        size="sm"
+        aria-label="结束日期字段"
+        value={end?.id ?? ''}
+        options={[
+          { value: '', label: gantt ? '无（单日节点）' : '无（仅开始日）' },
+          ...options
+            .filter((f) => f.id !== cur?.id)
+            .map((f) => ({
+              value: f.id,
+              label: f.name,
+              icon: <FieldTypeIcon type={f.type} size={13} />,
+            })),
+        ]}
+        onChange={(v) => model.updateView(viewId, { endField: v || undefined })}
+      />
       <TitleOptions model={model} view={view} fields={fields} />
-      {gantt ? (
-        <GanttOptions model={model} view={view} fields={fields} />
-      ) : (
-        <div className="bt-panel-empty">{cur?.type === 'date' ? '拖动日程条可修改日期，双击日期格新建记录' : '该字段自动计算，记录不能拖动'}</div>
-      )}
+      {gantt && <GanttOptions model={model} view={view} fields={fields} />}
     </div>
   )
 }
@@ -786,16 +824,18 @@ function TitleOptions({ model, view, fields }: { model: TableModel; view: View; 
   return (
     <>
       <div className="bt-panel-title">
-        显示内容
+        <span>标题内容</span>
         <span className="spacer" />
-        <span className="seg">
-          <button className={isExpr ? '' : 'active'} onClick={() => isExpr && model.updateView(view.id, { titleExpr: undefined })}>
-            字段
-          </button>
-          <button className={isExpr ? 'active' : ''} onClick={() => !isExpr && model.updateView(view.id, { titleExpr: '' })}>
-            表达式
-          </button>
-        </span>
+        <Segmented<'fields' | 'expr'>
+          size="sm"
+          label="标题来源模式"
+          value={isExpr ? 'expr' : 'fields'}
+          options={[
+            { value: 'fields', label: '字段' },
+            { value: 'expr', label: '表达式' },
+          ]}
+          onChange={(mode) => model.updateView(view.id, { titleExpr: mode === 'expr' ? '' : undefined })}
+        />
       </div>
       {isExpr ? (
         <ExprInput
@@ -804,7 +844,7 @@ function TitleOptions({ model, view, fields }: { model: TableModel; view: View; 
           value={cfg.titleExpr ?? ''}
           mode="value"
           sample
-          placeholder={'例如 {标题} & " - " & {负责人}'}
+          placeholder={'例如 {标题} & " · " & {负责人}'}
           onChange={(titleExpr) => model.updateView(view.id, { titleExpr })}
         />
       ) : (
@@ -813,15 +853,17 @@ function TitleOptions({ model, view, fields }: { model: TableModel; view: View; 
             <span key={id} className="bt-title-field">
               <span className="ellipsis">{byId.get(id)!.name}</span>
               {shown.length > 1 && (
-                <button className="icon-btn sm" title="移除" aria-label="移除" onClick={() => setFields(shown.filter((x) => x !== id))}>
-                  <IconClose width={12} height={12} />
-                </button>
+                <IconButton size="sm" label="移除标题字段" onClick={() => setFields(shown.filter((x) => x !== id))}>
+                  <IconClose width={11.5} height={11.5} />
+                </IconButton>
               )}
             </span>
           ))}
           {rest.length > 0 && (
-            <button
-              className="btn ghost sm"
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconPlus width={13} height={13} />}
               onClick={(e) =>
                 openMenu(
                   e.currentTarget,
@@ -830,12 +872,11 @@ function TitleOptions({ model, view, fields }: { model: TableModel; view: View; 
                 )
               }
             >
-              <IconPlus width={14} height={14} /> 添加字段
-            </button>
+              字段
+            </Button>
           )}
         </div>
       )}
-      <div className="bt-panel-empty">{isExpr ? '用表达式组合多个字段，例如拼接文本、格式化日期' : '多个字段的值用「·」连接显示'}</div>
     </>
   )
 }
@@ -854,43 +895,56 @@ function GanttOptions({ model, view, fields }: { model: TableModel; view: View; 
   }
   return (
     <>
-      <div className="bt-panel-title">条形颜色</div>
-      <select className="bt-input sm" value={pick(colors, cfg.colorField)} onChange={(e) => model.updateView(view.id, { colorField: e.target.value || undefined })}>
-        <option value="">默认颜色</option>
-        {colors.map((f) => (
-          <option key={f.id} value={f.id}>
-            按「{f.name}」的选项颜色
-          </option>
-        ))}
-      </select>
-      <div className="bt-panel-title">进度</div>
-      <select className="bt-input sm" value={pick(progress, cfg.progressField)} onChange={(e) => model.updateView(view.id, { progressField: e.target.value || undefined })}>
-        <option value="">不显示</option>
-        {progress.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}
-          </option>
-        ))}
-      </select>
-      <div className="bt-panel-title">前置任务</div>
-      <select className="bt-input sm" value={pick(deps, cfg.depField)} onChange={(e) => model.updateView(view.id, { depField: e.target.value || undefined })}>
-        <option value="">不显示依赖</option>
-        {deps.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.name}
-          </option>
-        ))}
-      </select>
+      <div className="bt-panel-title">条形配色</div>
+      <Select
+        size="sm"
+        aria-label="条形颜色字段"
+        value={pick(colors, cfg.colorField)}
+        options={[
+          { value: '', label: '默认颜色' },
+          ...colors.map((f) => ({
+            value: f.id,
+            label: `按「${f.name}」着色`,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+        ]}
+        onChange={(v) => model.updateView(view.id, { colorField: v || undefined })}
+      />
+      <div className="bt-panel-title">完成进度</div>
+      <Select
+        size="sm"
+        aria-label="进度字段"
+        value={pick(progress, cfg.progressField)}
+        options={[
+          { value: '', label: '不显示进度' },
+          ...progress.map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+        ]}
+        onChange={(v) => model.updateView(view.id, { progressField: v || undefined })}
+      />
+      <div className="bt-panel-title">前置依赖</div>
+      <Select
+        size="sm"
+        aria-label="前置依赖字段"
+        value={pick(deps, cfg.depField)}
+        options={[
+          { value: '', label: '不显示依赖连线' },
+          ...deps.map((f) => ({
+            value: f.id,
+            label: f.name,
+            icon: <FieldTypeIcon type={f.type} size={13} />,
+          })),
+        ]}
+        onChange={(v) => model.updateView(view.id, { depField: v || undefined })}
+      />
       {!deps.length && !model.readOnly && (
-        <button className="btn ghost sm bt-panel-add" onClick={addDepField}>
-          <IconPlus width={14} height={14} /> 新建「前置任务」字段
-        </button>
+        <Button size="sm" variant="ghost" className="bt-panel-add" icon={<IconPlus width={13.5} height={13.5} />} onClick={addDepField}>
+          新建「前置任务」字段
+        </Button>
       )}
-      <div className="bt-panel-empty">
-        {calendarField(model.data, view)?.type === 'date'
-          ? '拖动条形可调整日期，拖动两端可调整开始 / 结束；没有日期的记录点击时间轴即可安排。前置任务是关联本表的关联字段，依赖用箭头表示，冲突时显示为红色。'
-          : '前置任务是关联本表的关联字段，依赖用箭头表示，冲突时显示为红色。'}
-      </div>
     </>
   )
 }

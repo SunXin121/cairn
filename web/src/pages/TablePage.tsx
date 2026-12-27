@@ -635,7 +635,12 @@ function TableScreen({
                 onBlur={saveTitle}
                 onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLInputElement).blur()}
               />
-              <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4" role="status" aria-live="polite" title={status}>
+              <span
+                className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-4"
+                role="status"
+                aria-live="polite"
+                title={status}
+              >
                 <span
                   className={cn(
                     'size-1.5 rounded-full',
@@ -648,22 +653,24 @@ function TableScreen({
                           : 'bg-success',
                   )}
                 />
-                <span className={cn('@max-xl:hidden', sync === 'offline' && 'font-medium text-warning')}>{status}</span>
+                {sync !== 'saved' && (
+                  <span className={cn('@max-xl:hidden', sync === 'offline' && 'font-medium text-warning', sync === 'error' && 'font-medium text-danger')}>
+                    {status}
+                  </span>
+                )}
               </span>
             </>
           )}
         </Crumbs>
         {canSplitDoc && (
-          <Button
-            size="sm"
-            variant={effectiveSplitDoc ? 'primary' : 'ghost'}
+          <IconButton
+            label={effectiveSplitDoc ? '关闭左表右文分屏' : '左表右文联动分屏'}
+            active={effectiveSplitDoc}
             className="@max-5xl:hidden"
-            title="开启「左表右文」联动模式：点击左侧任意行即在右侧实时展开该记录的 Markdown 文档"
-            icon={<IconSplit width={14} height={14} />}
             onClick={() => setSplitDocOpen((v) => !v)}
           >
-            分屏正文
-          </Button>
+            <IconDoc width={15} height={15} />
+          </IconButton>
         )}
         <IconButton
           label={isPinned ? '取消收藏置顶' : '收藏置顶'}
@@ -685,11 +692,9 @@ function TableScreen({
           </IconButton>
         )}
         {backlinks.length > 0 && (
-          <Button
-            size="sm"
-            variant="ghost"
-            title="链接到这个表格的文档"
-            icon={<IconLink width={14} height={14} />}
+          <IconButton
+            label={`反向链接 (${backlinks.length})`}
+            badge={backlinks.length}
             onClick={(e) =>
               openPopover(
                 e.currentTarget,
@@ -707,33 +712,63 @@ function TableScreen({
               )
             }
           >
-            {backlinks.length}
-          </Button>
+            <IconLink width={15} height={15} />
+          </IconButton>
         )}
         <IconButton
           label={table.member_count && table.member_count > 0 ? `页面协作成员 (${table.member_count})` : '页面协作成员'}
+          badge={table.member_count && table.member_count > 0 ? table.member_count : undefined}
           className={cn('@max-lg:hidden', Boolean(table.member_count && table.member_count > 0) && 'text-accent')}
           onClick={openCollab}
         >
           <IconUsers width={15.5} height={15.5} />
         </IconButton>
+        <IconButton
+          label="导入与导出"
+          className="@max-md:hidden"
+          onClick={(e) =>
+            openMenu(
+              e.currentTarget,
+              [
+                {
+                  label: '导出 Excel (.xlsx)',
+                  icon: <IconDownload />,
+                  onClick: () =>
+                    import('../table/xlsx')
+                      .then((m) => m.exportXLSX(model.data, active))
+                      .catch((err) => toast('导出失败：' + err.message)),
+                },
+                { label: '导出 CSV (.csv)', icon: <IconDownload />, onClick: () => exportCSV(model.data, active) },
+                {
+                  label: '导入 Excel / CSV',
+                  icon: <IconUpload />,
+                  divider: true,
+                  hidden: isViewer,
+                  onClick: async () => {
+                    const [file] = await pickFiles(false)
+                    if (!file) return
+                    const xlsx = /\.xlsx$/i.test(file.name)
+                    const run = xlsx ? import('../table/xlsx').then((m) => m.importXLSX(model, file, active.id)) : importCSV(model, file, active.id)
+                    run.catch((err) => toast('导入失败：' + (xlsx && /zip|central directory/i.test(err.message) ? '不是有效的 .xlsx 文件' : err.message)))
+                  },
+                },
+              ],
+              { align: 'right', width: 184 },
+            )
+          }
+        >
+          <IconDownload width={15} height={15} />
+        </IconButton>
         {canRepoEdit && (
-          <Button
-            size="sm"
-            variant={isShared ? 'subtle' : 'ghost'}
-            className="@max-xl:hidden"
-            title={isShared ? '已开启公开分享（点击管理链接）' : '分享表格'}
-            icon={
-              isShared ? (
-                <span className="size-2 rounded-full bg-success" aria-hidden />
-              ) : (
-                <IconShare width={14} height={14} />
-              )
-            }
+          <IconButton
+            label={isShared ? '公开分享中（点击管理链接）' : '分享表格'}
+            active={isShared}
+            badge={isShared ? '' : undefined}
+            className="@max-sm:hidden"
             onClick={share}
           >
-            {isShared ? '已分享' : '分享'}
-          </Button>
+            <IconShare width={15} height={15} />
+          </IconButton>
         )}
         <IconButton label="更多操作" onClick={(e) => more(e.currentTarget)}>
           <IconMore width={16} height={16} />
@@ -861,7 +896,7 @@ function LinkedRecordDocPane({
       className="hidden h-full min-w-0 flex-1 flex-col border-t border-line-subtle bg-editor lg:flex"
     >
       {/* Synced Record Header Bar */}
-      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-line-subtle bg-surface px-3.5 text-[12.5px]">
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-line-subtle bg-surface/80 px-3.5 text-[12.5px] backdrop-blur-md">
         <IconDoc width={14} height={14} className="shrink-0 text-accent" />
         <span className="truncate font-semibold text-ink">{recTitle || '未命名记录'}</span>
         {recordList.length > 0 && idx >= 0 && (
@@ -888,15 +923,13 @@ function LinkedRecordDocPane({
             >
               <IconDown width={14} height={14} />
             </IconButton>
-            <Button
+            <IconButton
+              label="打开完整属性卡片"
               size="sm"
-              variant="ghost"
-              icon={<IconCards width={13} height={13} />}
               onClick={() => onOpenFullCard(rec.id)}
-              title="打开完整属性详情卡片"
             >
-              属性
-            </Button>
+              <IconCards width={14} height={14} />
+            </IconButton>
           </>
         )}
         <IconButton label="关闭分屏正文" size="sm" onClick={onClose}>
@@ -905,11 +938,9 @@ function LinkedRecordDocPane({
       </div>
 
       {/* Synced Record Markdown Document */}
-      <div className="min-h-0 flex-1 overflow-y-auto py-5 pr-6 pl-8">
+      <div className="min-h-0 flex-1 overflow-y-auto py-6 pr-6 pl-8">
         {!rec ? (
-          <div className="py-16 text-center text-[13px] text-ink-3">
-            {readOnly ? '当前表格暂无记录' : '当前表格暂无记录，点击左侧「添加记录」后即可在此处联动撰写正文。'}
-          </div>
+          <div className="py-16 text-center text-[13px] text-ink-3">暂无记录</div>
         ) : (
           <div className="mx-auto max-w-[720px]">
             {!readOnly && primary && primary.type === 'text' ? (
@@ -927,10 +958,10 @@ function LinkedRecordDocPane({
                 }}
                 onBlur={flushPendingTitle}
                 onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
-                className="mb-3 w-full border-0 bg-transparent p-0 text-[24px] font-bold text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
+                className="mb-4 w-full border-0 bg-transparent p-0 text-[26px] font-bold tracking-tight text-ink outline-none placeholder:text-ink-4 focus-visible:outline-none"
               />
             ) : (
-              <h2 className="mt-0 mb-3 text-[24px] font-bold text-ink">{recTitle || '未命名记录'}</h2>
+              <h2 className="mt-0 mb-4 text-[26px] font-bold tracking-tight text-ink">{recTitle || '未命名记录'}</h2>
             )}
 
             <Suspense fallback={<div className="py-6 text-[12.5px] text-ink-3">加载记录文档中…</div>}>

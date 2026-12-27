@@ -12,6 +12,7 @@ import {
   IconTrash,
   IconUp,
 } from '../components/icons'
+import { IconButton } from '../components/ui'
 import { CardLine } from './editors'
 import {
   activeConds,
@@ -40,6 +41,7 @@ import {
   IconRowHeight,
   IconSort,
   IconUndo,
+  IconViewSettings,
 } from './icons'
 import { tableLookup, useTable, type TableModel } from './model'
 import { CalendarPanel, FieldsPanel, FilterPanel, GalleryPanel, GanttPanel, GroupPanel, KanbanPanel, SortPanel } from './ViewPanels'
@@ -73,19 +75,19 @@ interface Props {
 export const viewIcon = (t: ViewType) => (
   <span className={`bt-view-icon ${t}`}>
     {t === 'kanban' ? (
-      <IconBoard width={15} height={15} />
+      <IconBoard width={14.5} height={14.5} />
     ) : t === 'gallery' ? (
-      <IconGallery width={15} height={15} />
+      <IconGallery width={14.5} height={14.5} />
     ) : t === 'calendar' ? (
-      <IconCalendar width={15} height={15} />
+      <IconCalendar width={14.5} height={14.5} />
     ) : t === 'gantt' ? (
-      <IconGantt width={15} height={15} />
+      <IconGantt width={14.5} height={14.5} />
     ) : t === 'form' ? (
-      <IconForm width={15} height={15} />
+      <IconForm width={14.5} height={14.5} />
     ) : t === 'chart' ? (
-      <IconChart width={15} height={15} />
+      <IconChart width={14.5} height={14.5} />
     ) : (
-      <IconGrid width={15} height={15} />
+      <IconGrid width={14.5} height={14.5} />
     )}
   </span>
 )
@@ -120,7 +122,6 @@ export default function TableView({
   // table search: grid highlights matching cells and steps through them, kanban filters cards
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
-  // big tables: wait for a pause in typing instead of searching on every keystroke
   const [debounced, setDebounced] = useState('')
   const big = table.records.length > 3000
   useEffect(() => {
@@ -176,7 +177,7 @@ export default function TableView({
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return
       const t = e.target as HTMLElement
       if (!(t === document.body || rootRef.current?.contains(t))) return
-      if (document.querySelector('.bt-sheet, [data-modal]')) return
+      if (document.querySelector('.bt-sheet, [data-modal], [data-drill-drawer]')) return
       e.preventDefault()
       openSearch()
     }
@@ -266,7 +267,8 @@ export default function TableView({
   const nGroup = cfg.groups?.length ?? 0
   const nHidden = (cfg.hidden ?? []).filter((id) => table.fields.some((f, i) => i > 0 && f.id === id)).length
   const rhInfo = rowHeightInfo(cfg.rowHeight)
-  const panel = (el: HTMLElement, render: () => React.ReactNode, width = 420) => openPopover(el, () => render(), { width, align: 'left' })
+  const panel = (el: HTMLElement, render: () => React.ReactNode, width = 420, align: 'left' | 'right' = 'right') =>
+    openPopover(el, () => render(), { width, align })
 
   const startRename = (v: View) => {
     if (readOnly) return
@@ -347,7 +349,7 @@ export default function TableView({
         checked: r.value === rhInfo.value,
         onClick: () => model.updateView(active.id, { rowHeight: r.value === 'short' ? undefined : r.value }),
       })),
-      { align: 'left', width: 148 },
+      { align: 'right', width: 148 },
     )
 
   const addRecord = () => {
@@ -362,226 +364,284 @@ export default function TableView({
 
   return (
     <div className="bt" ref={rootRef}>
-      <div className="bt-tabs" role="tablist">
-        {table.views.map((v) => {
-          const isRenaming = renamingId === v.id
-          const isOver = dragTab?.over === v.id && dragTab.id !== v.id
-          return (
-            <button
-              key={v.id}
-              role="tab"
-              aria-selected={v.id === active.id}
-              draggable={!readOnly && !isRenaming && table.views.length > 1}
-              className={
-                'bt-tab' +
-                (v.id === active.id ? ' active' : '') +
-                (dragTab?.id === v.id ? ' dragging' : '') +
-                (isOver ? (dragTab.after ? ' drop-after' : ' drop-before') : '')
-              }
-              onClick={() => !isRenaming && selectView(v.id)}
-              onDoubleClick={() => startRename(v)}
-              onContextMenu={(e) => {
-                if (readOnly) return
-                e.preventDefault()
-                viewMenu(e.currentTarget, v)
-              }}
-              onDragStart={(e) => {
-                e.dataTransfer.effectAllowed = 'move'
-                setDragTab({ id: v.id })
-              }}
-              onDragEnd={() => setDragTab(null)}
-              onDragOver={(e) => {
-                if (!dragTab || dragTab.id === v.id) return
-                e.preventDefault()
-                const r = e.currentTarget.getBoundingClientRect()
-                const after = e.clientX > r.left + r.width / 2
-                if (dragTab.over !== v.id || dragTab.after !== after) setDragTab({ ...dragTab, over: v.id, after })
-              }}
-              onDrop={(e) => {
-                e.preventDefault()
-                dropViewTab(v.id, !!dragTab?.after)
-              }}
+      {/* Unified Translucent Sticky Glass Chrome: View Tabs (left) + Icon-First Tools (right) */}
+      <div className="bt-chrome">
+        <div className="bt-tabs" role="tablist" aria-label="多维表格视图切换">
+          {table.views.map((v) => {
+            const isRenaming = renamingId === v.id
+            const isOver = dragTab?.over === v.id && dragTab.id !== v.id
+            return (
+              <button
+                key={v.id}
+                type="button"
+                role="tab"
+                aria-selected={v.id === active.id}
+                draggable={!readOnly && !isRenaming && table.views.length > 1}
+                className={
+                  'bt-tab' +
+                  (v.id === active.id ? ' active' : '') +
+                  (dragTab?.id === v.id ? ' dragging' : '') +
+                  (isOver ? (dragTab.after ? ' drop-after' : ' drop-before') : '')
+                }
+                onClick={() => !isRenaming && selectView(v.id)}
+                onDoubleClick={() => startRename(v)}
+                onContextMenu={(e) => {
+                  if (readOnly) return
+                  e.preventDefault()
+                  viewMenu(e.currentTarget, v)
+                }}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'move'
+                  setDragTab({ id: v.id })
+                }}
+                onDragEnd={() => setDragTab(null)}
+                onDragOver={(e) => {
+                  if (!dragTab || dragTab.id === v.id) return
+                  e.preventDefault()
+                  const r = e.currentTarget.getBoundingClientRect()
+                  const after = e.clientX > r.left + r.width / 2
+                  if (dragTab.over !== v.id || dragTab.after !== after) setDragTab({ ...dragTab, over: v.id, after })
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  dropViewTab(v.id, !!dragTab?.after)
+                }}
+              >
+                {viewIcon(v.type)}
+                {isRenaming ? (
+                  <input
+                    className="bt-tab-rename"
+                    autoFocus
+                    value={renameText}
+                    onClick={(e) => e.stopPropagation()}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setRenameText(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitRename()
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setRenamingId(null)
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="ellipsis">{v.name}</span>
+                )}
+                {!readOnly && v.id === active.id && !isRenaming && (
+                  <span
+                    className="bt-tab-more"
+                    role="button"
+                    aria-label="视图菜单"
+                    title="视图菜单"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      viewMenu(e.currentTarget.parentElement!, v)
+                    }}
+                  >
+                    ▾
+                  </span>
+                )}
+              </button>
+            )
+          })}
+          {!readOnly && (
+            <IconButton size="sm" label="新建视图" onClick={(e) => addView(e.currentTarget)}>
+              <IconPlus width={14.5} height={14.5} />
+            </IconButton>
+          )}
+        </div>
+
+        {active.type !== 'form' && (
+          <div className="bt-toolbar" role="toolbar" aria-label="视图工具栏">
+            <span
+              className="bt-record-stat hide-mobile"
+              title={nFilter > 0 ? `筛选匹配 ${shownCount} 条 / 共 ${table.records.length} 条记录` : `共 ${table.records.length} 条记录`}
             >
-              {viewIcon(v.type)}
-              {isRenaming ? (
+              {nFilter > 0 ? `${shownCount}/${table.records.length}` : table.records.length}
+            </span>
+
+            {active.type !== 'chart' && (
+              <IconButton
+                size="sm"
+                label={nHidden > 0 ? `字段配置 (${table.fields.length - nHidden}/${table.fields.length} 显示)` : '字段配置'}
+                active={nHidden > 0}
+                badge={nHidden > 0 ? table.fields.length - nHidden : undefined}
+                onClick={(e) => panel(e.currentTarget, () => <FieldsPanel model={model} viewId={active.id} readOnly={readOnly} />, 352)}
+              >
+                <IconFields width={15} height={15} />
+              </IconButton>
+            )}
+
+            <IconButton
+              size="sm"
+              label={nFilter > 0 ? `筛选 (${nFilter} 项生效)` : '筛选'}
+              active={nFilter > 0}
+              badge={nFilter > 0 ? nFilter : undefined}
+              onClick={(e) => panel(e.currentTarget, () => <FilterPanel model={model} viewId={active.id} />, 584)}
+            >
+              <IconFilter width={15} height={15} />
+            </IconButton>
+
+            {(active.type === 'grid' || active.type === 'gantt') && (
+              <IconButton
+                size="sm"
+                label={nGroup > 0 ? `分组 (${nGroup} 级)` : '分组'}
+                active={nGroup > 0}
+                badge={nGroup > 0 ? nGroup : undefined}
+                onClick={(e) => panel(e.currentTarget, () => <GroupPanel model={model} viewId={active.id} />, 420)}
+              >
+                <IconGroup width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type !== 'chart' && (
+              <IconButton
+                size="sm"
+                label={nSort > 0 ? `排序 (${nSort} 项)` : '排序'}
+                active={nSort > 0}
+                badge={nSort > 0 ? nSort : undefined}
+                onClick={(e) => panel(e.currentTarget, () => <SortPanel model={model} viewId={active.id} />, 420)}
+              >
+                <IconSort width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type === 'grid' && !readOnly && (
+              <IconButton
+                size="sm"
+                className="hide-mobile"
+                label={`行高：${rhInfo.label}`}
+                active={rhInfo.value !== 'short'}
+                badge={rhInfo.value !== 'short' ? '' : undefined}
+                onClick={(e) => rowHeightMenu(e.currentTarget)}
+              >
+                <IconRowHeight width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type === 'grid' && (
+              <IconButton
+                size="sm"
+                className="bt-mobile-cards-toggle"
+                label={mobileCards ? '切换回网格表格' : '切换为手机卡片列表'}
+                active={mobileCards}
+                onClick={() => setMobileCards((v) => !v)}
+              >
+                {mobileCards ? <IconGrid width={15} height={15} /> : <IconCards width={15} height={15} />}
+              </IconButton>
+            )}
+
+            {active.type === 'kanban' && (
+              <IconButton
+                size="sm"
+                label="看板设置"
+                onClick={(e) => panel(e.currentTarget, () => <KanbanPanel model={model} viewId={active.id} />, 332)}
+              >
+                <IconViewSettings width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type === 'gallery' && (
+              <IconButton
+                size="sm"
+                label="画册设置"
+                onClick={(e) => panel(e.currentTarget, () => <GalleryPanel model={model} viewId={active.id} />, 320)}
+              >
+                <IconViewSettings width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type === 'calendar' && (
+              <IconButton
+                size="sm"
+                label="日历设置"
+                onClick={(e) => panel(e.currentTarget, () => <CalendarPanel model={model} viewId={active.id} />, 332)}
+              >
+                <IconViewSettings width={15} height={15} />
+              </IconButton>
+            )}
+
+            {active.type === 'gantt' && (
+              <IconButton
+                size="sm"
+                label="甘特设置"
+                onClick={(e) => panel(e.currentTarget, () => <GanttPanel model={model} viewId={active.id} />, 348)}
+              >
+                <IconViewSettings width={15} height={15} />
+              </IconButton>
+            )}
+
+            {searchOpen ? (
+              <div className="bt-search">
+                <IconSearch width={13.5} height={13.5} />
                 <input
-                  className="bt-tab-rename"
-                  autoFocus
-                  value={renameText}
-                  onClick={(e) => e.stopPropagation()}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setRenameText(e.target.value)}
-                  onBlur={commitRename}
+                  ref={searchRef}
+                  value={query}
+                  placeholder={active.type === 'grid' ? '搜索单元格…' : '搜索记录…'}
+                  onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return
                     if (e.key === 'Enter') {
                       e.preventDefault()
-                      commitRename()
+                      step(e.shiftKey ? -1 : 1)
                     } else if (e.key === 'Escape') {
                       e.preventDefault()
                       e.stopPropagation()
-                      setRenamingId(null)
+                      closeSearch()
                     }
                   }}
                 />
-              ) : (
-                <span className="ellipsis">{v.name}</span>
-              )}
-              {!readOnly && v.id === active.id && !isRenaming && (
-                <span
-                  className="bt-tab-more"
-                  role="button"
-                  title="视图菜单"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    viewMenu(e.currentTarget.parentElement!, v)
-                  }}
-                >
-                  ▾
-                </span>
-              )}
-            </button>
-          )
-        })}
-        {!readOnly && (
-          <button className="bt-tab add" title="新建视图" aria-label="新建视图" onClick={(e) => addView(e.currentTarget)}>
-            <IconPlus width={14} height={14} />
-            {table.views.length <= 1 && <span className="bt-tab-add-label">新建视图</span>}
-          </button>
-        )}
-      </div>
-
-      {active.type !== 'form' && (
-        <div className="bt-toolbar">
-          {!readOnly && active.type !== 'chart' && (
-            <>
-              <button className="bt-btn-add" onClick={addRecord}>
-                <IconPlus width={14} height={14} /> <span>添加记录</span>
-              </button>
-              <span className="bt-toolbar-sep" />
-            </>
-          )}
-          {active.type !== 'chart' && (
-            <button className={'bt-tool' + (nHidden ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FieldsPanel model={model} viewId={active.id} readOnly={readOnly} />, 352)}>
-              <IconFields width={14} height={14} />
-              <span className="bt-tool-label">字段配置</span>
-              {nHidden > 0 && <span className="bt-tool-badge">{table.fields.length - nHidden}/{table.fields.length}</span>}
-            </button>
-          )}
-          <button className={'bt-tool' + (nFilter ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <FilterPanel model={model} viewId={active.id} />, 580)}>
-            <IconFilter width={14} height={14} />
-            <span className="bt-tool-label">筛选</span>
-            {nFilter > 0 && <span className="bt-tool-badge">{nFilter}</span>}
-          </button>
-          {(active.type === 'grid' || active.type === 'gantt') && (
-            <button className={'bt-tool' + (nGroup ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <GroupPanel model={model} viewId={active.id} />)}>
-              <IconGroup width={14} height={14} />
-              <span className="bt-tool-label">分组</span>
-              {nGroup > 0 && <span className="bt-tool-badge">{nGroup}</span>}
-            </button>
-          )}
-          {active.type !== 'chart' && (
-            <button className={'bt-tool' + (nSort ? ' on' : '')} onClick={(e) => panel(e.currentTarget, () => <SortPanel model={model} viewId={active.id} />)}>
-              <IconSort width={14} height={14} />
-              <span className="bt-tool-label">排序</span>
-              {nSort > 0 && <span className="bt-tool-badge">{nSort}</span>}
-            </button>
-          )}
-        {active.type === 'grid' && !readOnly && (
-          <button className={'bt-tool hide-mobile' + (rhInfo.value !== 'short' ? ' on' : '')} onClick={(e) => rowHeightMenu(e.currentTarget)}>
-            <IconRowHeight width={14} height={14} />
-            <span className="bt-tool-label">{rhInfo.value === 'short' ? '行高' : `行高·${rhInfo.label}`}</span>
-          </button>
-        )}
-        {active.type === 'grid' && (
-          <button
-            className={'bt-tool bt-mobile-cards-toggle' + (mobileCards ? ' on' : '')}
-            title={mobileCards ? '切换回网格表格' : '切换为手机卡片列表'}
-            onClick={() => setMobileCards((v) => !v)}
-          >
-            {mobileCards ? <IconGrid width={14} height={14} /> : <IconCards width={14} height={14} />}
-            <span className="bt-tool-label">{mobileCards ? '卡片' : '列表'}</span>
-          </button>
-        )}
-        {active.type === 'kanban' && (
-          <button className="bt-tool" onClick={(e) => panel(e.currentTarget, () => <KanbanPanel model={model} viewId={active.id} />, 320)}>
-            <IconBoard width={14} height={14} /> <span className="bt-tool-label">看板设置</span>
-          </button>
-        )}
-        {active.type === 'gallery' && (
-          <button className="bt-tool" onClick={(e) => panel(e.currentTarget, () => <GalleryPanel model={model} viewId={active.id} />, 320)}>
-            <IconGallery width={14} height={14} /> <span className="bt-tool-label">画册设置</span>
-          </button>
-        )}
-        {active.type === 'calendar' && (
-          <button className="bt-tool" onClick={(e) => panel(e.currentTarget, () => <CalendarPanel model={model} viewId={active.id} />, 320)}>
-            <IconCalendar width={14} height={14} /> <span className="bt-tool-label">日历设置</span>
-          </button>
-        )}
-        {active.type === 'gantt' && (
-          <button className="bt-tool" onClick={(e) => panel(e.currentTarget, () => <GanttPanel model={model} viewId={active.id} />, 340)}>
-            <IconGantt width={14} height={14} /> <span className="bt-tool-label">甘特设置</span>
-          </button>
-        )}
-        <span className="spacer" />
-        <span className="bt-record-stat hide-mobile">
-          {nFilter > 0 ? `${shownCount} / ${table.records.length} 条记录` : `共 ${table.records.length} 条记录`}
-        </span>
-        {searchOpen ? (
-          <div className="bt-search">
-            <IconSearch width={14} height={14} />
-            <input
-              ref={searchRef}
-              value={query}
-              placeholder={active.type === 'grid' ? '搜索单元格…' : '搜索记录…'}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  step(e.shiftKey ? -1 : 1)
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  closeSearch()
-                }
-              }}
-            />
-            {search.trim() && (
-              <span className="bt-search-count">{!hits ? '无结果' : active.type === 'grid' ? `${Math.min(cursor, hits - 1) + 1}/${hits}` : `${hits} 条`}</span>
+                {search.trim() && (
+                  <span className="bt-search-count">{!hits ? '0' : active.type === 'grid' ? `${Math.min(cursor, hits - 1) + 1}/${hits}` : `${hits}`}</span>
+                )}
+                {active.type === 'grid' && (
+                  <>
+                    <IconButton size="sm" label="上一个匹配 (Shift+Enter)" disabled={!hits} onClick={() => step(-1)}>
+                      <IconUp width={13.5} height={13.5} />
+                    </IconButton>
+                    <IconButton size="sm" label="下一个匹配 (Enter)" disabled={!hits} onClick={() => step(1)}>
+                      <IconDown width={13.5} height={13.5} />
+                    </IconButton>
+                  </>
+                )}
+                <IconButton size="sm" label="关闭搜索 (Esc)" onClick={closeSearch}>
+                  <IconClose width={13.5} height={13.5} />
+                </IconButton>
+              </div>
+            ) : (
+              <IconButton size="sm" label="搜索 (Ctrl+F)" onClick={openSearch}>
+                <IconSearch width={15} height={15} />
+              </IconButton>
             )}
-            {active.type === 'grid' && (
+
+            {!readOnly && (
               <>
-                <button className="icon-btn sm" title="上一个 (Shift+Enter)" aria-label="上一个 (Shift+Enter)" disabled={!hits} onClick={() => step(-1)}>
-                  <IconUp width={14} height={14} />
-                </button>
-                <button className="icon-btn sm" title="下一个 (Enter)" aria-label="下一个 (Enter)" disabled={!hits} onClick={() => step(1)}>
-                  <IconDown width={14} height={14} />
-                </button>
+                <span className="bt-toolbar-sep hide-mobile" />
+                <IconButton size="sm" className="hide-mobile" label="撤销 (Ctrl+Z)" disabled={!model.canUndo} onClick={() => model.undo()}>
+                  <IconUndo width={15} height={15} />
+                </IconButton>
+                <IconButton size="sm" className="hide-mobile" label="重做 (Ctrl+Shift+Z)" disabled={!model.canRedo} onClick={() => model.redo()}>
+                  <IconRedo width={15} height={15} />
+                </IconButton>
               </>
             )}
-            <button className="icon-btn sm" title="关闭搜索 (Esc)" aria-label="关闭搜索 (Esc)" onClick={closeSearch}>
-              <IconClose width={14} height={14} />
-            </button>
+
+            {!readOnly && active.type !== 'chart' && (
+              <>
+                <span className="bt-toolbar-sep" />
+                <IconButton size="sm" variant="primary" label="添加记录" onClick={addRecord}>
+                  <IconPlus width={15} height={15} />
+                </IconButton>
+              </>
+            )}
           </div>
-        ) : (
-          <button className="bt-tool" title="搜索 (Ctrl+F)" aria-label="搜索 (Ctrl+F)" onClick={openSearch}>
-            <IconSearch width={15} height={15} />
-          </button>
-        )}
-        {!readOnly && (
-          <>
-            <span className="bt-toolbar-sep hide-mobile" />
-            <button className="icon-btn sm hide-mobile" title="撤销 (Ctrl+Z)" aria-label="撤销 (Ctrl+Z)" disabled={!model.canUndo} onClick={() => model.undo()}>
-              <IconUndo width={15} height={15} />
-            </button>
-            <button className="icon-btn sm hide-mobile" title="重做 (Ctrl+Shift+Z)" aria-label="重做 (Ctrl+Shift+Z)" disabled={!model.canRedo} onClick={() => model.redo()}>
-              <IconRedo width={15} height={15} />
-            </button>
-          </>
         )}
       </div>
-      )}
 
       <div className={'bt-body ' + active.type + (active.type === 'grid' && mobileCards ? ' mobile-cards' : '')} ref={bodyRef}>
         {active.type !== 'form' && (hydratingRecords || !model.recordsLoaded) ? (
@@ -737,7 +797,7 @@ function MobileRecordCards({
           })}
         </div>
       )}
-      {!records.length && <div className="bt-panel-empty">暂无匹配的记录</div>}
+      {!records.length && <div className="bt-panel-empty">暂无记录</div>}
       {!readOnly && (
         <button type="button" className="bt-col-add" onClick={add}>
           <IconPlus width={15} height={15} /> 添加记录

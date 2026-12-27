@@ -1,15 +1,16 @@
 import { useState } from 'react'
 import { openPopover, toast, type Anchor } from '../components/dialog'
 import { IconCheck, IconChevron, IconClose, IconPlus } from '../components/icons'
+import { Button, IconButton, Select, Switch } from '../components/ui'
 import { FormulaOptions, LinkOptions, LookupOptions, NumberFormat } from './ComputedOptions'
-import { FieldTypeIcon } from './icons'
+import { FieldTypeIcon, IconGrip } from './icons'
 import type { TableModel } from './model'
 import { FIELD_TYPES, fieldTypeLabel, newId, TAG_COLORS, type Choice, type Field, type FieldOptions, type FieldType } from './types'
 
 type Target = { field: Field } | { viewId?: string; after?: string; first?: boolean; type?: FieldType; name?: string; onCreated?: (id: string) => void }
 
 export function openFieldEditor(anchor: Anchor, model: TableModel, target: Target) {
-  openPopover(anchor, (close) => <FieldEditor model={model} target={target} onClose={close} />, { width: 364, align: 'left' })
+  openPopover(anchor, (close) => <FieldEditor model={model} target={target} onClose={close} />, { width: 368, align: 'left' })
 }
 
 function defaultName(model: TableModel, type: FieldType) {
@@ -28,6 +29,7 @@ function openColorPalette(anchor: HTMLElement, current: number, onPick: (color: 
           <button
             key={c}
             type="button"
+            aria-label={`配色 ${c + 1}`}
             className={`bt-swatch c${c}` + (current % TAG_COLORS === c ? ' active' : '')}
             onClick={() => {
               onPick(c)
@@ -104,7 +106,7 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
     onClose()
   }
 
-  // the primary field identifies a record, so it is limited to text-like types
+  // Primary field identifies a record, limited to text-like types
   const types = isPrimary ? FIELD_TYPES.filter((t) => ['text', 'number', 'date', 'url', 'phone', 'email', 'autonumber'].includes(t.type)) : FIELD_TYPES
   const basicTypes = types.filter((t) => t.group === 'basic')
   const advTypes = types.filter((t) => t.group === 'advanced')
@@ -117,25 +119,30 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
         submit()
       }}
     >
-      <div className="bt-field-editor-head">{editing ? '编辑字段' : '新建字段'}</div>
+      <div className="bt-field-editor-head">
+        <span>{editing ? '编辑字段' : '新建字段'}</span>
+        <IconButton size="sm" label="关闭" onClick={onClose}>
+          <IconClose width={14} height={14} />
+        </IconButton>
+      </div>
 
       <label className="bt-form-row">
-        <span>字段名称</span>
+        <span>名称</span>
         <input className="bt-input" autoFocus value={name} placeholder={defaultName(model, type)} onChange={(e) => setName(e.target.value)} />
       </label>
 
       <div className="bt-form-row">
-        <span>字段类型</span>
+        <span>类型</span>
         <button type="button" className={'bt-type-trigger' + (typeOpen ? ' open' : '')} onClick={() => setTypeOpen((o) => !o)}>
           <FieldTypeIcon type={type} size={15} className="bt-type-trigger-icon" />
           <span>{fieldTypeLabel(type)}</span>
           <span className="spacer" />
-          <IconChevron width={14} height={14} style={{ transform: typeOpen ? 'rotate(270deg)' : 'rotate(90deg)', transition: 'transform 0.15s' }} />
+          <IconChevron width={14} height={14} style={{ transform: typeOpen ? 'rotate(270deg)' : 'rotate(90deg)', transition: 'transform 0.16s' }} />
         </button>
 
         {typeOpen && (
           <div className="bt-type-picker">
-            <div className="bt-type-group-label">基础字段</div>
+            <div className="bt-type-group-label">基础</div>
             <div className="bt-type-grid">
               {basicTypes.map((t) => (
                 <button key={t.type} type="button" className={'bt-type-option' + (t.type === type ? ' active' : '')} onClick={() => pickType(t.type)}>
@@ -146,7 +153,7 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
             </div>
             {advTypes.length > 0 && (
               <>
-                <div className="bt-type-group-label">高级与计算字段</div>
+                <div className="bt-type-group-label">关联与计算</div>
                 <div className="bt-type-grid">
                   {advTypes.map((t) => (
                     <button key={t.type} type="button" className={'bt-type-option' + (t.type === type ? ' active' : '')} onClick={() => pickType(t.type)}>
@@ -169,38 +176,45 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
       {type === 'number' && <NumberFormat options={options} setOptions={setOptions} />}
 
       {type === 'rating' && (
-        <label className="bt-form-row">
+        <div className="bt-form-row">
           <span>最高分</span>
-          <select className="bt-input" value={options.max ?? 5} onChange={(e) => setOptions({ ...options, max: Number(e.target.value) })}>
-            {[3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
-              <option key={n} value={n}>
-                {n} 星
-              </option>
-            ))}
-          </select>
-        </label>
+          <Select
+            size="sm"
+            aria-label="最高星级"
+            value={String(options.max ?? 5)}
+            options={[3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: `${n} 星` }))}
+            onChange={(v) => setOptions({ ...options, max: Number(v) })}
+          />
+        </div>
       )}
 
       {type === 'progress' && (
-        <label className="bt-form-row">
+        <div className="bt-form-row">
           <span>小数位数</span>
-          <select className="bt-input" value={options.precision ?? 0} onChange={(e) => setOptions({ ...options, precision: Number(e.target.value) })}>
-            <option value="0">整数 50%</option>
-            <option value="1">1 位 50.0%</option>
-            <option value="2">2 位 50.00%</option>
-          </select>
-        </label>
+          <Select
+            size="sm"
+            aria-label="进度小数位数"
+            value={String(options.precision ?? 0)}
+            options={[
+              { value: '0', label: '整数 (50%)' },
+              { value: '1', label: '1 位小数 (50.0%)' },
+              { value: '2', label: '2 位小数 (50.00%)' },
+            ]}
+            onChange={(v) => setOptions({ ...options, precision: Number(v) })}
+          />
+        </div>
       )}
 
       {type === 'date' && (
-        <label className="bt-check-row">
-          <input type="checkbox" checked={!!options.time} onChange={(e) => setOptions({ ...options, time: e.target.checked })} /> 包含时间 (HH:mm)
-        </label>
+        <div className="bt-check-row">
+          <span>包含时间 (HH:mm)</span>
+          <Switch label="包含时间" checked={!!options.time} onChange={(on) => setOptions({ ...options, time: on })} />
+        </div>
       )}
 
       {(type === 'select' || type === 'multiselect') && (
         <div className="bt-form-row">
-          <span>选项配置（点击色块切换颜色，可拖拽排序）</span>
+          <span>选项</span>
           <div className="bt-choices">
             {choices.map((c, i) => (
               <div
@@ -227,14 +241,14 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
                   setDragIdx(null)
                 }}
               >
-                <span className="bt-drag-handle" title="拖动调整顺序">
-                  ⠿
+                <span className="bt-drag-handle" title="拖拽排序">
+                  <IconGrip width={13} height={13} />
                 </span>
                 <button
                   type="button"
                   className={`bt-color-dot c${c.color % 10}`}
-                  title="选择颜色"
-                  aria-label="选择颜色"
+                  title="切换选项配色"
+                  aria-label="切换选项配色"
                   onClick={(e) => openColorPalette(e.currentTarget, c.color, (color) => setChoices(choices.map((x, j) => (j === i ? { ...x, color } : x))))}
                 />
                 <input
@@ -253,29 +267,37 @@ function FieldEditor({ model, target, onClose }: { model: TableModel; target: Ta
                     }
                   }}
                 />
-                <button type="button" className="icon-btn sm" title="删除选项" aria-label="删除选项" onClick={() => setChoices(choices.filter((_, j) => j !== i))}>
-                  <IconClose width={14} height={14} />
-                </button>
+                <IconButton size="sm" label="删除选项" onClick={() => setChoices(choices.filter((_, j) => j !== i))}>
+                  <IconClose width={13} height={13} />
+                </IconButton>
               </div>
             ))}
-            <button type="button" className="btn ghost sm bt-add-choice" onClick={() => setChoices([...choices, { id: newId(), name: '', color: choices.length % TAG_COLORS }])}>
-              <IconPlus width={14} height={14} /> 添加选项
-            </button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="bt-add-choice"
+              icon={<IconPlus width={13.5} height={13.5} />}
+              onClick={() => setChoices([...choices, { id: newId(), name: '', color: choices.length % TAG_COLORS }])}
+            >
+              添加选项
+            </Button>
           </div>
         </div>
       )}
 
-      {editing && type !== editing.type && <div className="bt-hint warn">修改类型会转换这一列已有的数据，可用 Ctrl+Z 撤销。</div>}
-      {(type === 'autonumber' || type === 'created_time' || type === 'modified_time') && <div className="bt-hint">由系统自动生成，不能手动编辑。</div>}
-      {editing && type !== editing.type && (type === 'formula' || type === 'lookup' || type === 'rollup') && <div className="bt-hint">这一列会改为自动计算，已有的数据会被清除。</div>}
+      {editing && type !== editing.type && (
+        <div className="bt-hint warn">
+          {type === 'formula' || type === 'lookup' || type === 'rollup' ? '改为自动计算列后原数据将被清除（可 Ctrl+Z 撤销）' : '变更类型将转换已有数据（可 Ctrl+Z 撤销）'}
+        </div>
+      )}
 
       <div className="bt-form-actions">
-        <button type="button" className="btn sm" onClick={onClose}>
+        <Button size="sm" onClick={onClose}>
           取消
-        </button>
-        <button type="submit" className="btn sm primary">
-          {editing ? '保存修改' : '确定创建'}
-        </button>
+        </Button>
+        <Button size="sm" variant="primary" type="submit">
+          {editing ? '保存' : '创建'}
+        </Button>
       </div>
     </form>
   )

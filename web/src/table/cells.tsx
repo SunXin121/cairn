@@ -416,7 +416,7 @@ function DateEditor({ value: cell, onChange, onFinishedEditing, initialValue }: 
   const withTime = !!cell.data.field.options.time
   const cur = useRef(cell)
   return (
-    <div className="bt-overlay" style={{ width: withTime ? 372 : 276 }}>
+    <div className="bt-overlay" style={{ width: withTime ? 380 : 284 }}>
       <DatePicker
         value={typeof cell.data.value === 'string' ? cell.data.value : undefined}
         withTime={withTime}

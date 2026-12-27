@@ -3,16 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, type TableSummary } from '../api'
 import { openMenu, openPopover } from '../components/dialog'
+import { Button, Select, Switch } from '../components/ui'
 import { ROLLUP_AGGS } from './compute'
 import { displayText } from './engine'
 import { compileFormula, toCellValue, toDisplayExpr, toStoredExpr } from './formula'
+import { FieldTypeIcon } from './icons'
 import { useTable, type TableModel } from './model'
 import { FormulaHelp } from './ViewPanels'
 import { fieldTypeLabel, newId, type Field, type FieldOptions, type FieldType } from './types'
 
 interface Props {
   model: TableModel
-  /** the field being edited (undefined while creating one) */
+  /** the field being edited (null while creating one) */
   editing: Field | null
   options: FieldOptions
   setOptions: (o: FieldOptions) => void
@@ -24,7 +26,6 @@ function useTables(): TableSummary[] | null {
   useEffect(() => {
     tablesCache ??= api.tables()
     tablesCache.then(setList).catch(() => setList([]))
-    // refreshed next time an editor opens
     return () => {
       tablesCache = null
     }
@@ -41,49 +42,61 @@ export function LinkOptions({ model, editing, options, setOptions }: Props) {
   useEffect(() => {
     if (target) model.ensureLinked(target).catch(() => {})
   }, [model, target])
+
+  const tableOptions = [
+    { value: self.id, label: `当前表格（${self.title.trim() || '未命名表格'}）` },
+    ...(tables ?? [])
+      .filter((t) => t.id !== self.id)
+      .map((t) => ({
+        value: t.id,
+        label: t.title.trim() || '未命名表格',
+        description: t.repo_name,
+      })),
+    ...(tables && target && target !== self.id && !tables.some((t) => t.id === target)
+      ? [{ value: target, label: '已删除的表格' }]
+      : []),
+  ]
+
   return (
     <>
-      <label className="bt-form-row">
-        <span>关联的表格</span>
-        <select
-          className="bt-input"
+      <div className="bt-form-row">
+        <span>关联表格</span>
+        <Select
+          size="sm"
+          aria-label="关联目标表格"
+          placeholder="选择表格…"
           value={target ?? ''}
-          onChange={(e) => {
-            const table = e.target.value || undefined
+          options={tableOptions}
+          onChange={(val) => {
+            const table = val || undefined
             const o: FieldOptions = { ...options, table }
-            // a two-way link to this very table is not supported
             if (table === self.id) {
               delete o.pair
               delete o.pairName
             }
             setOptions(o)
           }}
-        >
-          <option value="">选择表格…</option>
-          <option value={self.id}>当前表格（{self.title.trim() || '未命名表格'}）</option>
-          {(tables ?? [])
-            .filter((t) => t.id !== self.id)
-            .map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title.trim() || '未命名表格'} · {t.repo_name}
-              </option>
-            ))}
-          {tables && target && target !== self.id && !tables.some((t) => t.id === target) && <option value={target}>（已删除的表格）</option>}
-        </select>
-      </label>
-      {editing && target !== editing.options.table && editing.options.table && <div className="bt-hint warn">更换关联的表格会清空这一列已关联的记录。</div>}
-      <label className="bt-check-row">
-        <input type="checkbox" checked={options.multiple !== false} onChange={(e) => setOptions({ ...options, multiple: e.target.checked ? undefined : false })} /> 允许关联多条记录
-      </label>
+        />
+      </div>
+      {editing && target !== editing.options.table && editing.options.table && <div className="bt-hint warn">更换关联表格将清空此列已有记录关联</div>}
+      <div className="bt-check-row">
+        <span>允许关联多条记录</span>
+        <Switch
+          label="允许关联多条记录"
+          checked={options.multiple !== false}
+          onChange={(on) => setOptions({ ...options, multiple: on ? undefined : false })}
+        />
+      </div>
       {target && !isSelf && (
         <>
-          <label className="bt-check-row">
-            <input
-              type="checkbox"
+          <div className="bt-check-row">
+            <span>双向同步关联</span>
+            <Switch
+              label="双向同步关联"
               checked={!!options.pair}
-              onChange={(e) => {
+              onChange={(on) => {
                 const o = { ...options }
-                if (e.target.checked) {
+                if (on) {
                   o.pair = editing?.options.pair ?? newId()
                   if (!wasTwoWay) o.pairName = self.title.trim() || '关联'
                 } else {
@@ -92,19 +105,14 @@ export function LinkOptions({ model, editing, options, setOptions }: Props) {
                 }
                 setOptions(o)
               }}
-            />{' '}
-            双向关联
-          </label>
+            />
+          </div>
           {options.pair && !wasTwoWay && (
             <label className="bt-form-row">
-              <span>对方表格中的字段名称</span>
-              <input className="bt-input" value={options.pairName ?? ''} onChange={(e) => setOptions({ ...options, pairName: e.target.value })} />
+              <span>目标表反向字段名</span>
+              <input className="bt-input sm" value={options.pairName ?? ''} onChange={(e) => setOptions({ ...options, pairName: e.target.value })} />
             </label>
           )}
-          <div className="bt-hint">
-            {options.pair ? '对方表格会出现一个关联回本表的字段，两边的关联保持同步。' : '单向关联：只在本表记录关联了哪些记录。'}
-            {wasTwoWay && !options.pair && ' 取消后对方表格中的字段会保留为单向关联。'}
-          </div>
         </>
       )}
     </>
@@ -121,50 +129,60 @@ export function LookupOptions({ model, editing, options, setOptions, type }: Pro
   }, [model, link?.options.table])
   const targets = linkedTable ? (linkedTable.id === t.id ? t.fields : linkedTable.fields) : []
   const target = targets.find((f) => f.id === options.target)
-  if (!links.length) return <div className="bt-hint warn">请先添加一个「关联」字段，{type === 'lookup' ? '查找引用' : '汇总'}会读取关联记录中的字段。</div>
+  if (!links.length) return <div className="bt-hint warn">请先添加「关联」字段后再创建{type === 'lookup' ? '查找引用' : '汇总'}</div>
   return (
     <>
-      <label className="bt-form-row">
-        <span>通过关联字段</span>
-        <select className="bt-input" value={options.link ?? ''} onChange={(e) => setOptions({ ...options, link: e.target.value || undefined, target: undefined })}>
-          <option value="">选择关联字段…</option>
-          {links.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}
-              {f.rt?.table ? `（${f.rt.table.title.trim() || '未命名表格'}）` : ''}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="bt-form-row">
+        <span>关联字段</span>
+        <Select
+          size="sm"
+          aria-label="通过关联字段"
+          placeholder="选择关联字段…"
+          value={options.link ?? ''}
+          options={links.map((f) => ({
+            value: f.id,
+            label: f.name,
+            description: f.rt?.table ? f.rt.table.title.trim() || '未命名表格' : undefined,
+            icon: <FieldTypeIcon type="link" size={13} />,
+          }))}
+          onChange={(v) => setOptions({ ...options, link: v || undefined, target: undefined })}
+        />
+      </div>
       {link && (
-        <label className="bt-form-row">
-          <span>{type === 'lookup' ? '引用的字段' : '汇总的字段'}</span>
-          <select className="bt-input" value={options.target ?? ''} onChange={(e) => setOptions({ ...options, target: e.target.value || undefined })} disabled={!linkedTable}>
-            <option value="">{linkedTable ? '选择字段…' : (link.rt?.error ?? '加载中…')}</option>
-            {targets
+        <div className="bt-form-row">
+          <span>{type === 'lookup' ? '引用字段' : '汇总字段'}</span>
+          <Select
+            size="sm"
+            aria-label={type === 'lookup' ? '引用目标字段' : '汇总目标字段'}
+            placeholder={linkedTable ? '选择字段…' : (link.rt?.error ?? '加载中…')}
+            disabled={!linkedTable}
+            value={options.target ?? ''}
+            options={targets
               .filter((f) => !(linkedTable?.id === t.id && f.id === editing?.id))
-              .map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}（{fieldTypeLabel(f.type)}）
-                </option>
-              ))}
-          </select>
-        </label>
+              .map((f) => ({
+                value: f.id,
+                label: f.name,
+                description: fieldTypeLabel(f.type),
+                icon: <FieldTypeIcon type={f.type} size={13} />,
+              }))}
+            onChange={(v) => setOptions({ ...options, target: v || undefined })}
+          />
+        </div>
       )}
       {type === 'rollup' && (
-        <label className="bt-form-row">
+        <div className="bt-form-row">
           <span>汇总方式</span>
-          <select className="bt-input" value={options.agg ?? 'sum'} onChange={(e) => setOptions({ ...options, agg: e.target.value as FieldOptions['agg'] })}>
-            {ROLLUP_AGGS.map((a) => (
-              <option key={a.agg} value={a.agg}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Select
+            size="sm"
+            aria-label="汇总统计函数"
+            value={options.agg ?? 'sum'}
+            options={ROLLUP_AGGS.map((a) => ({ value: a.agg, label: a.label }))}
+            onChange={(v) => setOptions({ ...options, agg: v as FieldOptions['agg'] })}
+          />
+        </div>
       )}
       {type === 'rollup' && target && ['sum', 'avg', 'min', 'max'].includes(options.agg ?? 'sum') && !['number', 'rating', 'progress', 'autonumber', 'formula', 'rollup', 'lookup'].includes(target.type) && (
-        <div className="bt-hint warn">「{target.name}」不是数字字段，只有能识别为数字的值会参与计算。</div>
+        <div className="bt-hint warn">「{target.name}」非数值列，仅可解析为数字的值参与计算</div>
       )}
       {type === 'rollup' && ['sum', 'avg', 'min', 'max'].includes(options.agg ?? 'sum') && <NumberFormat options={options} setOptions={setOptions} />}
     </>
@@ -174,21 +192,28 @@ export function LookupOptions({ model, editing, options, setOptions, type }: Pro
 export function NumberFormat({ options, setOptions, label = '小数位数' }: { options: FieldOptions; setOptions: (o: FieldOptions) => void; label?: string }) {
   return (
     <>
-      <label className="bt-form-row">
+      <div className="bt-form-row">
         <span>{label}</span>
-        <select className="bt-input" value={options.precision ?? ''} onChange={(e) => setOptions({ ...options, precision: e.target.value === '' ? undefined : Number(e.target.value) })}>
-          <option value="">自动</option>
-          <option value="0">整数</option>
-          {[1, 2, 3, 4].map((n) => (
-            <option key={n} value={n}>
-              {n} 位小数
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="bt-check-row">
-        <input type="checkbox" checked={!!options.thousands} onChange={(e) => setOptions({ ...options, thousands: e.target.checked || undefined })} /> 千分位分隔
-      </label>
+        <Select
+          size="sm"
+          aria-label={label}
+          value={options.precision === undefined ? '' : String(options.precision)}
+          options={[
+            { value: '', label: '自动' },
+            { value: '0', label: '整数' },
+            ...[1, 2, 3, 4].map((n) => ({ value: String(n), label: `${n} 位小数` })),
+          ]}
+          onChange={(v) => setOptions({ ...options, precision: v === '' ? undefined : Number(v) })}
+        />
+      </div>
+      <div className="bt-check-row">
+        <span>千分位分隔符</span>
+        <Switch
+          label="千分位分隔符"
+          checked={!!options.thousands}
+          onChange={(on) => setOptions({ ...options, thousands: on || undefined })}
+        />
+      </div>
     </>
   )
 }
@@ -198,14 +223,12 @@ export function FormulaOptions({ model, editing, options, setOptions }: Props) {
   const t = useTable(model)
   const [text, setText] = useState(() => toDisplayExpr(t, options.expr ?? ''))
   const ref = useRef<HTMLTextAreaElement>(null)
-  // other fields only: a formula cannot reference itself
   const fields = useMemo(() => t.fields.filter((f) => f.id !== editing?.id), [t.fields, editing?.id])
   const stored = toStoredExpr({ fields }, text)
   const check = useMemo(() => {
     if (!text.trim()) return null
     const c = compileFormula({ fields }, stored)
     if (!c.ok) return c
-    // preview on the first records
     const samples = t.records.slice(0, 3).map((r) => toCellValue(c.run(r)))
     return { ok: true as const, samples }
   }, [fields, stored, text, t.records])
@@ -234,7 +257,7 @@ export function FormulaOptions({ model, editing, options, setOptions }: Props) {
   return (
     <>
       <div className="bt-form-row">
-        <span>公式</span>
+        <span>公式表达式</span>
         <textarea
           ref={ref}
           className={'bt-input bt-expr-input' + (check && !check.ok ? ' invalid' : '')}
@@ -246,26 +269,26 @@ export function FormulaOptions({ model, editing, options, setOptions }: Props) {
           onChange={(e) => change(e.target.value)}
         />
         <div className="bt-expr-bar">
-          <button
-            type="button"
-            className="btn ghost sm"
+          <Button
+            size="sm"
+            variant="ghost"
             onClick={(e) =>
               openMenu(
                 e.currentTarget,
-                fields.map((f) => ({ label: f.name, onClick: () => insert(`{${f.name}}`) })),
+                fields.map((f) => ({ label: f.name, icon: <FieldTypeIcon type={f.type} size={13} />, onClick: () => insert(`{${f.name}}`) })),
                 { align: 'left', width: 220 },
               )
             }
           >
-            {'{ }'} 插入字段
-          </button>
-          <button
-            type="button"
-            className="btn ghost sm"
+            {'{ }'} 字段
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
             onClick={(e) => openPopover(e.currentTarget, (close) => <FormulaHelp formula onPick={(name) => (close(), insert(name + '()', 1))} />, { width: 380, align: 'left' })}
           >
             ƒ 函数
-          </button>
+          </Button>
         </div>
         {check && !check.ok && <div className="bt-expr-error">{check.error}</div>}
         {check?.ok && check.samples.length > 0 && (
@@ -279,7 +302,7 @@ export function FormulaOptions({ model, editing, options, setOptions }: Props) {
           </div>
         )}
       </div>
-      <NumberFormat options={options} setOptions={setOptions} label="数字结果的小数位数" />
+      <NumberFormat options={options} setOptions={setOptions} label="数值结果精度" />
     </>
   )
 }
