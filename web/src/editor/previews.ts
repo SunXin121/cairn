@@ -48,9 +48,10 @@ let mermaidP: Promise<MermaidApi> | null = null
 let mermaidInst: MermaidApi | null = null
 let lastConfiguredTheme: 'dark' | 'default' | null = null
 const mermaidThemeListeners = new Set<() => void>()
+let mermaidRenderChain: Promise<void> = Promise.resolve()
 
-function configureMermaid(m: MermaidApi) {
-  const nextTheme = prefersDark() ? 'dark' : 'default'
+function configureMermaid(m: MermaidApi, dark = prefersDark()) {
+  const nextTheme = dark ? 'dark' : 'default'
   if (lastConfiguredTheme === nextTheme) return
   lastConfiguredTheme = nextTheme
   m.initialize({
@@ -116,24 +117,33 @@ export function textDiagramLang(language: string | null | undefined): TextDiagra
   return l === 'mermaid' ? 'mermaid' : null
 }
 
-function diagramCacheKey(lang: TextDiagramLang, code: string): string {
-  return lang + ':' + (prefersDark() ? 'dark:' : 'light:') + code.trim()
+function diagramCacheKey(lang: TextDiagramLang, code: string, dark = prefersDark()): string {
+  return lang + ':' + (dark ? 'dark:' : 'light:') + code.trim()
 }
 
-async function renderMermaid(code: string): Promise<string> {
+async function renderMermaid(code: string, dark = prefersDark()): Promise<string> {
   ensureMermaidThemeSubscription()
-  const mermaid = await getMermaid()
-  configureMermaid(mermaid)
-  const id = `ink-mmd-${++seq}`
-  try {
-    const { svg } = await mermaid.render(id, code)
-    return `<div class="ink-diagram">${svg}</div>`
-  } catch (e: any) {
-    throw new Error(String(e?.message ?? e), { cause: e })
-  } finally {
-    document.getElementById(id)?.remove()
-    document.getElementById('d' + id)?.remove()
+  const run = async () => {
+    const mermaid = await getMermaid()
+    configureMermaid(mermaid, dark)
+    const id = `ink-mmd-${++seq}`
+    try {
+      const { svg } = await mermaid.render(id, code)
+      return `<div class="ink-diagram">${svg}</div>`
+    } catch (e: any) {
+      throw new Error(String(e?.message ?? e), { cause: e })
+    } finally {
+      document.getElementById(id)?.remove()
+      document.getElementById('d' + id)?.remove()
+      if (dark !== prefersDark()) configureMermaid(mermaid, prefersDark())
+    }
   }
+  const task = mermaidRenderChain.then(run, run)
+  mermaidRenderChain = task.then(
+    () => undefined,
+    () => undefined,
+  )
+  return task
 }
 
 /** Start loading Mermaid ahead of the first diagram that needs it. */
@@ -144,6 +154,15 @@ export function warmTextDiagram(lang: TextDiagramLang) {
 /** Synchronous lookup of an already-rendered & sanitized diagram SVG (0ms, zero flicker). */
 export function getCachedSanitizedDiagram(lang: TextDiagramLang, code: string): string | null {
   return sanitizedCache.get(diagramCacheKey(lang, code)) ?? null
+}
+
+/** Theme-pinned synchronous lookup of a sanitized diagram SVG (for Light/Dark PDF preview & export). */
+export function getCachedSanitizedDiagramForTheme(
+  lang: TextDiagramLang,
+  code: string,
+  theme: 'light' | 'dark',
+): string | null {
+  return sanitizedCache.get(diagramCacheKey(lang, code, theme === 'dark')) ?? null
 }
 
 /** Render a Mermaid text diagram to (unsanitised) HTML; rejects with the syntax error. */
@@ -167,6 +186,23 @@ export async function renderSanitizedTextDiagram(
   const hit = sanitizedCache.get(key)
   if (hit !== undefined) return hit
   const rawHtml = await renderTextDiagram(lang, trimmed)
+  return rememberMap(sanitizedCache, key, sanitize(rawHtml))
+}
+
+/** Render and memoize a sanitized diagram SVG pinned to an explicit `'light' | 'dark'` theme without mutating live editor diagrams. */
+export async function renderSanitizedTextDiagramForTheme(
+  lang: TextDiagramLang,
+  code: string,
+  theme: 'light' | 'dark',
+  sanitize: (rawHtml: string) => string,
+): Promise<string> {
+  const dark = theme === 'dark'
+  const trimmed = code.trim()
+  const key = diagramCacheKey(lang, trimmed, dark)
+  const hit = sanitizedCache.get(key)
+  if (hit !== undefined) return hit
+  const rawHit = cache.get(key)
+  const rawHtml = rawHit !== undefined ? rawHit : rememberMap(cache, key, await renderMermaid(trimmed, dark))
   return rememberMap(sanitizedCache, key, sanitize(rawHtml))
 }
 

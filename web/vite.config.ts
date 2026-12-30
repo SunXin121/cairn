@@ -35,7 +35,7 @@ const externalElkPlugin: Plugin = {
     if (id !== VIRTUAL_ELK_ID) return undefined
     return [
       'const ELK_CDN = "https://esm.sh/elkjs@0.12.0/lib/elk.bundled.js";',
-      'const importRemote = new Function("u", "return import(u)");',
+      'const importRemote = (u) => import(/* @vite-ignore */ u);',
       'let elkCtorPromise = null;',
       'export default class LazyELK {',
       '  constructor(opts) { this._opts = opts; this._inst = null; }',

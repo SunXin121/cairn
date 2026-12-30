@@ -670,13 +670,18 @@ function DocPageInstance({
     void copyText(body ? `# ${heading}\n\n${body}\n` : `# ${heading}\n`, '已复制 Markdown 原文')
   }
 
-  const printDocument = () => {
-    if (editMode === 'source') {
-      switchEditMode('wysiwyg')
-      setTimeout(() => window.print(), 120)
-    } else {
-      window.print()
-    }
+  const exportPdfDocument = () => {
+    const currentMarkdown = getMd.current()
+    void import('../components/PdfExportDialog').then((m) =>
+      m.openPdfExportDialog({
+        title: titleRef.current.trim() || '无标题文档',
+        markdown: currentMarkdown,
+        icon: metaRef.current.icon,
+        tags: metaRef.current.tags,
+        properties: metaRef.current.properties,
+        updatedAt: savedAt || doc?.updated_at,
+      }),
+    )
   }
 
   const openCollab = () =>
@@ -744,12 +749,12 @@ function DocPageInstance({
       { label: '分享文档', icon: <IconShare />, hidden: !canRepoEdit, onClick: share },
       { label: '复制 Markdown 原文', icon: <IconCopy />, divider: true, onClick: copyMarkdown },
       {
-        label: '打印 / 导出 PDF',
+        label: '导出 PDF…',
         icon: <IconPrinter />,
-        onClick: printDocument,
+        onClick: exportPdfDocument,
       },
       {
-        label: '导出 Markdown 文件',
+        label: '导出 Markdown (.zip)',
         icon: <IconDownload />,
         onClick: async () => {
           if (!isViewer) await save()
@@ -989,12 +994,31 @@ function DocPageInstance({
 
         <IconButton
           tooltipSide="bottom"
-          label="导出 Markdown"
+          label="导出文档"
           className="@max-xl:hidden"
-          onClick={async () => {
-            if (!isViewer) await save()
-            await exportMarkdown('doc', docId)
-          }}
+          onClick={(e) =>
+            openMenu(e.currentTarget, [
+              {
+                label: '导出 PDF…',
+                icon: <IconPrinter />,
+                onClick: exportPdfDocument,
+              },
+              {
+                label: '导出 Markdown (.zip)',
+                icon: <IconDownload />,
+                onClick: async () => {
+                  if (!isViewer) await save()
+                  await exportMarkdown('doc', docId)
+                },
+              },
+              {
+                label: '复制 Markdown 原文',
+                icon: <IconCopy />,
+                divider: true,
+                onClick: copyMarkdown,
+              },
+            ])
+          }
         >
           <IconDownload width={15} height={15} />
         </IconButton>
@@ -1096,7 +1120,7 @@ function DocPageInstance({
             {showEmptyTemplateBar && quickTemplates.length > 0 && (
               <div
                 aria-label="快速应用模板"
-                className="mb-6 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-subtle bg-surface/70 px-2.5 py-1.5 text-[12px] text-ink-3 backdrop-blur-md"
+                className="qj-no-print mb-6 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-subtle bg-surface/70 px-2.5 py-1.5 text-[12px] text-ink-3 backdrop-blur-md"
               >
                 <span className="inline-grid size-6 place-items-center rounded-lg bg-accent-softer text-accent" aria-hidden>
                   <IconSparkles width={13} height={13} />
@@ -1284,7 +1308,7 @@ function SubpagesSection({
     <section
       aria-label="子页面目录"
       className={cn(
-        'border-t border-line-subtle',
+        'qj-no-print border-t border-line-subtle',
         prominent ? 'mt-4 pt-5' : 'mt-14 pt-6',
       )}
     >

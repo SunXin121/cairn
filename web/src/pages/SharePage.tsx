@@ -268,7 +268,11 @@ export default function SharePage() {
         docId={info!.doc_id!}
         allowIndexing={Boolean(info!.allow_indexing)}
         isCollection={false}
-        header={(extra) => <ShareHeader token={token}>{extra}</ShareHeader>}
+        header={(extra, onExportPdf) => (
+          <ShareHeader token={token} onExportPdf={onExportPdf}>
+            {extra}
+          </ShareHeader>
+        )}
       />
     </div>
   )
@@ -282,6 +286,7 @@ function ShareHeader({
   sidebarCollapsed,
   onExpandSidebar,
   onOpenSearch,
+  onExportPdf,
 }: {
   children: React.ReactNode
   token: string
@@ -290,6 +295,7 @@ function ShareHeader({
   sidebarCollapsed?: boolean
   onExpandSidebar?: () => void
   onOpenSearch?: () => void
+  onExportPdf?: () => void
 }) {
   const [dark, setDark] = useState(isDark)
   const [copying, setCopying] = useState(false)
@@ -326,7 +332,12 @@ function ShareHeader({
           <IconSearch width={15} height={15} />
         </IconButton>
       )}
-      <IconButton tooltipSide="bottom" label="打印 / 导出 PDF" className="max-sm:hidden" onClick={() => window.print()}>
+      <IconButton
+        tooltipSide="bottom"
+        label={onExportPdf ? '导出 PDF' : '打印 / 导出 PDF'}
+        className="max-sm:hidden"
+        onClick={() => (onExportPdf ? onExportPdf() : window.print())}
+      >
         <IconPrinter width={15} height={15} />
       </IconButton>
       <IconButton tooltipSide="bottom" label="复制 Markdown" disabled={copying} onClick={copyMd}>
@@ -424,7 +435,7 @@ function SharedDoc({
   kids?: Map<string | null, PublicNode[]>
   prevDoc?: AdjacentLink | null
   nextDoc?: AdjacentLink | null
-  header: (extra: React.ReactNode) => React.ReactNode
+  header: (extra: React.ReactNode, onExportPdf?: () => void) => React.ReactNode
   onInternalLink?: (docId: string) => boolean
 }) {
   const [doc, setDoc] = useState<PublicDoc | null>(null)
@@ -472,6 +483,21 @@ function SharedDoc({
   const hasChildren = Boolean(childNodes && childNodes.length > 0)
   const isEmptyDoc = Boolean(doc && !doc.markdown.trim())
 
+  const exportPdf = doc
+    ? () => {
+        void import('../components/PdfExportDialog').then((m) =>
+          m.openPdfExportDialog({
+            title: untitled(doc.title),
+            markdown: doc.markdown,
+            icon: doc.icon,
+            tags: doc.tags,
+            updatedAt: doc.updated_at,
+            shareToken: token,
+          }),
+        )
+      }
+    : undefined
+
   return (
     <>
       {header(
@@ -495,6 +521,7 @@ function SharedDoc({
             {fullWidth ? <IconStandardWidth width={15} height={15} /> : <IconFullWidth width={15} height={15} />}
           </IconButton>
         </>,
+        exportPdf,
       )}
       {error ? (
         <main id="main-content">
@@ -853,14 +880,15 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
     )
   }
 
-  const header = (extra: React.ReactNode) => (
+  const header = (extra: React.ReactNode, onExportPdf?: () => void) => (
     <ShareHeader
       token={token}
-      docId={paramDocId}
+      docId={effectiveDocId}
       onMenu={() => setSidebarOpen(true)}
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={() => setSidebarCollapsed(false)}
       onOpenSearch={() => setSearchOpen(true)}
+      onExportPdf={onExportPdf}
     >
       {extra}
     </ShareHeader>
@@ -936,7 +964,7 @@ function SharedRepo({ token, info }: { token: string; info: ShareInfo }) {
         </div>
       </aside>
       <div className={cn('fixed inset-0 z-[25] hidden animate-fade bg-scrim md:hidden', sidebarOpen && 'block')} onClick={() => setSidebarOpen(false)} />
-      <div className={cn('@container flex min-w-0 flex-1 flex-col transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
+      <div className={cn('qj-app-main @container flex min-w-0 flex-1 flex-col transition-[margin] duration-(--dur-base) ease-out', !sidebarCollapsed && 'md:ml-(--side-w)')}>
         {effectiveDocId ? (
           !isRootTarget && ids.size > 0 && !ids.has(effectiveDocId) ? (
             <>

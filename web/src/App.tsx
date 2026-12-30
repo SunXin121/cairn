@@ -122,7 +122,7 @@ function Shell() {
       />
       <div
         className={cn(
-          '@container min-w-0 flex-1',
+          'qj-app-main @container min-w-0 flex-1',
           !sidebarResizing && 'transition-[margin] duration-(--dur-base) ease-out',
           !sidebarCollapsed && 'md:ml-(--side-w)',
         )}

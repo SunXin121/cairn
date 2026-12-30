@@ -1334,25 +1334,55 @@ body:has([data-modal]) .qj-mobile-quickbar {
   margin-top: 8px;
 }
 
-/* ---------- First-Class Print & Export PDF Stylesheet (`@media print`) ---------- */
+/* ---------- First-Class Print & Fallback Browser Print Stylesheet (`@media print`) ---------- */
 @media print {
+  :root,
+  body,
+  *,
+  *::before,
+  *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  :root,
   body {
-    background: #ffffff !important;
-    color: #111827 !important;
+    background-color: var(--bg-editor) !important;
+    color: var(--c-text) !important;
   }
   header,
   footer,
   aside,
-  nav,
+  nav:not(.qj-pdf-toc),
   [role='toolbar'],
+  [role='separator'],
+  [data-split-secondary],
   .backlinks,
   .qj-diagram-hoverbar,
   .qj-image-actions,
   .qj-image-resize,
+  .qj-code-actions,
   .qj-ro-code-copy,
   .qj-heading-anchor,
+  .ink-callout-toggle,
+  .ink-callout-edit,
+  .ink-details-toggle,
+  .ink-details-edit,
+  .ink-html-edit-btn,
+  .bt-embed-open,
   .qj-no-print {
     display: none !important;
+  }
+  .ink-editor:not(.readonly) .ProseMirror p.qj-empty-block::before {
+    display: none !important;
+    content: none !important;
+  }
+  [data-split-primary] {
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .qj-app-main {
+    margin-left: 0 !important;
   }
   main,
   .doc-main,
@@ -1365,18 +1395,28 @@ body:has([data-modal]) .qj-mobile-quickbar {
   .ink-editor.large .ProseMirror > * {
     content-visibility: visible !important;
   }
+  .ink-editor .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .ink-editor .milkdown-code-block pre,
+  .ink-editor .milkdown-code-block .qj-cm-placeholder,
+  .ink-editor .milkdown-code-block .cm-line {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-x: visible !important;
+  }
   /* Auto-expand collapsed callouts & details for print / PDF export */
   blockquote.ink-callout.ink-collapsed > :not(.ink-callout-title),
   .ink-details.ink-collapsed > :not(.ink-details-summary) {
     display: block !important;
   }
-  .milkdown-code-block,
   blockquote.ink-callout,
   .ink-drawing,
   .ink-diagram,
   .qj-image-block,
-  .milkdown-table-block,
-  table {
+  .katex-display,
+  tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
